@@ -1,0 +1,111 @@
+name: Release packages
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-wheel:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.11', '3.12', '3.13']
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Build lean Release wheel
+        run: python -m pip wheel --no-deps . -w build/wheels
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: build/wheels/*.whl
+          if-no-files-found: error
+
+  cpp-sdk:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and install the C++20 SDK
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B build/sdk -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DSLIMCV_BUILD_PYTHON=OFF -DSLIMCV_INSTALL_SDK=ON
+          cmake --build build/sdk --config Release --parallel 2
+          cmake --install build/sdk --config Release --prefix build/sdk-install
+      - name: Pack the SDK
+        working-directory: build/sdk-install
+        run: cmake -E tar czf "../slimcv-sdk-${{ matrix.platform }}.tar.gz" --format=gnutar .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-${{ matrix.platform }}
+          path: build/slimcv-sdk-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+
+  wasm:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: wasm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.73'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: wasm/package-lock.json
+      - run: npm ci
+      - name: Build and pack @slimcv/wasm
+        env:
+          SLIMCV_WASM_BUILD_DIR: /tmp/slimcv-wasm-build
+        run: |
+          bash scripts/build.sh
+          mkdir -p ../build/npm
+          npm pack --pack-destination ../build/npm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-package
+          path: build/npm/*.tgz
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [python-wheel, cpp-sdk, wasm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.whl
+            release-assets/*.tar.gz
+            release-assets/*.tgz

@@ -1,0 +1,42 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      workers:
+        description: Number of benchmark workers
+        type: string
+        default: '1'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Build Release wheel and install test extras
+        run: |
+          python -m pip wheel --no-deps . -w build/wheels
+          python -m venv build/benchmark-env
+          wheel=(build/wheels/*.whl)
+          build/benchmark-env/bin/python -m pip install "${wheel[0]}[test]"
+      - name: Run isolated benchmark
+        env:
+          BENCHMARK_WORKERS: ${{ inputs.workers }}
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+        run: |
+          build/benchmark-env/bin/python benchmarks/run_slimcv_bench.py --workers "$BENCHMARK_WORKERS" --output build/benchmark-result.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-result
+          path: build/benchmark-result.json
+          if-no-files-found: error

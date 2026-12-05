@@ -1,0 +1,63 @@
+name: WebAssembly
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'wasm/**'
+      - 'src/**'
+      - 'include/**'
+      - spec/api.json
+      - .github/workflows/wasm.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - 'wasm/**'
+      - 'src/**'
+      - 'include/**'
+      - spec/api.json
+      - .github/workflows/wasm.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: wasm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.73'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: wasm/package-lock.json
+      - run: npm ci
+      - name: Build WebAssembly SDK
+        env:
+          SLIMCV_WASM_BUILD_DIR: /tmp/slimcv-wasm-build
+        run: bash scripts/build.sh
+      - run: node scripts/verify_api_completeness.mjs
+      - run: node test/run_tests.mjs
+      - name: Smoke test the packed npm package
+        run: |
+          package_dir=$(mktemp -d)
+          tarball=$(npm pack --pack-destination "$package_dir")
+          cd "$package_dir"
+          npm install --no-audit --no-fund "./$tarball"
+          cat > smoke.mjs <<'JS'
+          import assert from 'node:assert/strict';
+          import { initSlimCV } from '@slimcv/wasm';
+
+          const sdk = await initSlimCV();
+          assert.equal(typeof sdk.color.rgb2gray, 'function');
+          await sdk.destroy();
+          JS
+          node smoke.mjs
