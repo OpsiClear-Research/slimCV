@@ -264,15 +264,23 @@ void bind_regionprops_state(nb::module_& m) {
         return scalar_result(result);
     },nb::arg("area"),nb::arg("bbox"));
     nb::class_<Prepared>(m, "_RegionPropsState");
-    m.def("regionprops_state_prepare",[](const slimcv::bindings::array& a)->nb::object {
+    m.def("regionprops_state_prepare",[](const slimcv::bindings::array& a, bool as_slices)->nb::object {
         auto p=std::make_shared<Prepared>();
         slimcv::ComponentsView view;if(!descriptor(a,view))return nb::none();
         slimcv::bindings::check_array_storage(a);p->owner=a;
         bool ok;{nb::gil_scoped_release release;ok=slimcv::detail::prepare_regionprops_state(view,p->state);}
         if(!ok)return nb::none();
         nb::list geometry;
+        const auto rank = static_cast<Py_ssize_t>(view.shape.size());
         for(const auto& r:p->state.regions) {
-            const auto rank = static_cast<Py_ssize_t>(view.shape.size());
+            if (as_slices) {
+                auto slices = slimcv::bindings::sized_tuple(rank);
+                for (Py_ssize_t d = 0; d < rank; ++d) {
+                    slimcv::bindings::tuple_set_item(slices, d, nb::slice(r.start[d], r.stop[d]));
+                }
+                geometry.append(nb::make_tuple(nb::int_(r.label), slices));
+                continue;
+            }
             auto start = slimcv::bindings::sized_tuple(rank);
             auto stop = slimcv::bindings::sized_tuple(rank);
             for (Py_ssize_t d = 0; d < rank; ++d) {
@@ -282,7 +290,7 @@ void bind_regionprops_state(nb::module_& m) {
             geometry.append(nb::make_tuple(nb::int_(r.label),start,stop));
         }
         return nb::make_tuple(p,geometry);
-    },nb::arg("labels").noconvert());
+    },nb::arg("labels").noconvert(),nb::arg("as_slices")=false);
     m.def("regionprops_state_image",[](const std::shared_ptr<Prepared>& p,std::size_t index,const slimcv::bindings::array& labels,slimcv::bindings::array output)->nb::object {
         if(!unchanged(*p,labels) || !region_shape(*p,index,output) || !bool_storage(output) || !output.owndata() || !output.writeable())return nb::none();
         slimcv::bindings::check_array_storage(labels);slimcv::bindings::check_array_storage(output);

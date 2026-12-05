@@ -79,9 +79,8 @@ bool span(CompareInput first,CompareInput second,void* output,std::size_t count,
     return all_finite;
 }
 CompareInput offset(CompareInput input,std::size_t index){input.data=static_cast<const unsigned char*>(input.data)+index*(input.type==PixelType::float32?4:8);return input;}
-}
-bool compare_images_into(CompareInput first,CompareInput second,void* output,std::size_t count,
-    CompareMethod method,const CompareGrid& grid,int workers) {
+bool compare(CompareInput first,CompareInput second,void* output,std::size_t count,
+    CompareMethod method,const CompareGrid& grid,int workers,std::ptrdiff_t second_pitch) {
     if((first.type!=PixelType::float32&&first.type!=PixelType::float64)||(second.type!=PixelType::float32&&second.type!=PixelType::float64)||workers<1)return false;
     if(method!=CompareMethod::diff&&method!=CompareMethod::blend&&method!=CompareMethod::checkerboard)return false;
     if(count&&(!first.data||!second.data||!output))return false;
@@ -106,9 +105,23 @@ bool compare_images_into(CompareInput first,CompareInput second,void* output,std
         Capture caller(refused);if(!caller.ready())return false;
         if(method==CompareMethod::checkerboard&&(!finite(first,count)||!finite(second,count)))return false;
         const int team=count>=parallel_min?workers:1;
-        const std::size_t units=method==CompareMethod::checkerboard?grid.rows:count;
+        const auto units = (method == CompareMethod::checkerboard || second_pitch != 0) ? grid.rows : count;
         partition(units,team,[&](auto begin,auto end,auto){
             Capture worker(refused);if(!worker.ready())return;
+            if (second_pitch) {
+                const auto* second_data = static_cast<const unsigned char*>(second.data);
+                auto* destination = static_cast<unsigned char*>(output);
+                for (auto row = begin; row < end; ++row) {
+                    const auto index = row * grid.columns;
+                    const CompareInput second_row{second_data + std::ptrdiff_t(row) * second_pitch, second.type};
+                    if (!span(offset(first, index), second_row, destination + index * output_size,
+                              grid.columns, output_type, CompareMethod::diff)) {
+                        refused.store(true);
+                        return;
+                    }
+                }
+                return;
+            }
             if(method!=CompareMethod::checkerboard){
                 if(!span(offset(first,begin),offset(second,begin),static_cast<unsigned char*>(output)+begin*output_size,end-begin,output_type,method))refused.store(true);return;
             }
@@ -131,5 +144,28 @@ bool compare_images_into(CompareInput first,CompareInput second,void* output,std
         });
     }
     return !refused.load();
+}
+} // namespace
+
+bool compare_images_into(CompareInput first,CompareInput second,void* output,std::size_t count,
+    CompareMethod method,const CompareGrid& grid,int workers) {
+    return compare(first, second, output, count, method, grid, workers, 0);
+}
+
+bool compare_images_diff_rows_into(const void* first, const void* second, void* output,
+    PixelType type, std::size_t rows, std::size_t columns, std::ptrdiff_t second_pitch, int workers) {
+    if ((type != PixelType::float32 && type != PixelType::float64) || rows <= 1 || columns <= 1)
+        return false;
+    const auto alignment = type == PixelType::float32 ? alignof(float) : alignof(double);
+    if (reinterpret_cast<std::uintptr_t>(first) % alignment ||
+        reinterpret_cast<std::uintptr_t>(second) % alignment ||
+        reinterpret_cast<std::uintptr_t>(output) % alignment) return false;
+    const auto width = type == PixelType::float32 ? sizeof(float) : sizeof(double);
+    const auto limit = std::size_t(std::numeric_limits<std::ptrdiff_t>::max());
+    if (columns > limit / width / rows) return false;
+    const auto pitch = std::ptrdiff_t(columns * width);
+    if (second_pitch != pitch && second_pitch != -pitch) return false;
+    return compare({first, type}, {second, type}, output, rows * columns, CompareMethod::diff,
+                   {rows, columns}, workers, second_pitch);
 }
 }

@@ -262,6 +262,26 @@ double real_value(const ReconstructionView& view,std::size_t index) {
     const auto type=integer_type(view.type);
     return integer_double(load(view,index,type.bytes),type);
 }
+template<class Visit>
+bool visit_double_rows(const ReconstructionView& image,const ReconstructionView& reconstructed,Visit visit) {
+    const auto columns=image.shape.data[1];
+    const auto read=[](const unsigned char* pointer,bool swapped) {
+        double value;
+        if(swapped)std::reverse_copy(pointer,pointer+sizeof(value),reinterpret_cast<unsigned char*>(&value));
+        else std::memcpy(&value,pointer,sizeof(value));
+        return value;
+    };
+    for(std::size_t row=0;row<image.shape.data[0];++row) {
+        const auto* values=static_cast<const unsigned char*>(image.data)+std::ptrdiff_t(row)*image.strides.data[0];
+        const auto* bounds=static_cast<const unsigned char*>(reconstructed.data)+std::ptrdiff_t(row)*reconstructed.strides.data[0];
+        for(std::size_t col=0;col<columns;++col) {
+            const double value=read(values+col*sizeof(double),image.swapped);
+            const double rec=read(bounds+col*sizeof(double),reconstructed.swapped);
+            if(!visit(row*columns+col,value,rec))return false;
+        }
+    }
+    return true;
+}
 bool exact_float32(double value) {
     std::uint64_t bits;std::memcpy(&bits,&value,sizeof(bits));
     const auto exponent=unsigned((bits>>52)&2047);
@@ -300,11 +320,30 @@ HExtremaRealInfo h_extrema_real_mask_into(const ReconstructionView& image,
     environment.check();
     if(!std::isfinite(height) || height<0 || (single && !exact_float32(height)))return {};
     const double bound=single ? double(std::numeric_limits<float>::max())/2. : std::numeric_limits<double>::max()/2.;
+    const auto admissible=[bound](double value,double rec) {
+        return std::isfinite(value) && std::isfinite(rec) && std::abs(value)<=bound && std::abs(rec)<=bound;
+    };
+    const auto store_double=[&](std::size_t i,double value,double rec) {
+        volatile double residue=method==ReconstructionMethod::dilation ? value-rec : rec-value;
+        output.data[i]=static_cast<unsigned char>(residue>=height);
+    };
     // Admission is input-defined and completes before the first store. No
     // candidate/oracle mask or approximate threshold selects this branch.
+    constexpr auto unit=std::ptrdiff_t(sizeof(double));
+    if(image.type==ReconstructionType::float64 && image.shape.size==2 &&
+       image.strides.data[1]==unit && reconstructed.strides.data[1]==unit) {
+        if(!visit_double_rows(image,reconstructed,[&](std::size_t,double value,double rec) {
+            return admissible(value,rec);
+        }))return {};
+        visit_double_rows(image,reconstructed,[&](std::size_t i,double value,double rec) {
+            store_double(i,value,rec);
+            return true;
+        });
+        return {true,{1,false}};
+    }
     for(std::size_t i=0;i<a.samples;++i) {
         const auto value=real_value(image,i),rec=real_value(reconstructed,i);
-        if(!std::isfinite(value) || !std::isfinite(rec) || std::abs(value)>bound || std::abs(rec)>bound)return {};
+        if(!admissible(value,rec))return {};
     }
     if(single) {
         const float threshold=static_cast<float>(height);
@@ -318,8 +357,7 @@ HExtremaRealInfo h_extrema_real_mask_into(const ReconstructionView& image,
     } else {
         for(std::size_t i=0;i<a.samples;++i) {
             const double value=real_value(image,i),rec=real_value(reconstructed,i);
-            volatile double residue=method==ReconstructionMethod::dilation ? value-rec : rec-value;
-            output.data[i]=static_cast<unsigned char>(residue>=height);
+            store_double(i,value,rec);
         }
     }
     return {true,{1,false}};

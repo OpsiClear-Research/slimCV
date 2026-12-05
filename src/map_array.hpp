@@ -1,5 +1,14 @@
 #pragma once
 #include "slimcv/map_array.hpp"
+#include <span>
+
+namespace slimcv::detail {
+// Indices and output are contiguous. Mapping columns may have signed strides.
+// All three source buffers may overlap the output.
+void map_array_u8_u16_into(std::span<const std::uint8_t> indices,
+    const std::uint8_t* keys, std::ptrdiff_t key_stride, const void* values,
+    std::ptrdiff_t value_stride, std::size_t key_count, void* output, int workers);
+}
 
 namespace slimcv::simd {
 // LUT has four padded cells, with uint32 slots for itemsize1/2/4, uint64 for8,

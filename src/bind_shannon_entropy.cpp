@@ -1,5 +1,4 @@
 #include "shannon_entropy.hpp"
-#include "slimcv/histogram_matching.hpp"
 #include "bind_array_storage.hpp"
 #include "bind_numpy.hpp"
 #include <nanobind/nanobind.h>
@@ -7,11 +6,6 @@
 #include <cstring>
 #include <cstdint>
 #include <vector>
-
-namespace slimcv::detail {
-std::vector<std::ptrdiff_t> shannon_sorted_counts(
-    const void* data, std::size_t size, PixelType type, int workers);
-}
 
 namespace nb = nanobind;
 namespace {

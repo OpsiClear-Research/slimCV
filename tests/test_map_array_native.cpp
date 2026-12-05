@@ -53,6 +53,38 @@ std::vector<unsigned char> words(std::size_t count,std::size_t width){
     for(std::size_t k=0;k<count;++k)for(std::size_t j=0;j<width;++j)result[k*width+j]=static_cast<unsigned char>(255-k*17-j*29);
     return result;
 }
+void byte_lookup_aliases(int workers) {
+    for (std::size_t count : {41u, 263177u}) {
+        std::vector<std::uint8_t> storage(2 * count + 9, 0xa5);
+        auto* indices = storage.data() + 2;
+        auto* output = storage.data() + 3;
+        const std::uint8_t pattern[]{3, 17, 255, 1, 0};
+        for (std::size_t i = 0; i < count; ++i) indices[i] = pattern[i % 5];
+        // Shifted indices, backwards keys and unaligned backwards values all
+        // overlap the destination. The first few stores would corrupt live reads.
+        auto* keys = output + 8;
+        auto* values = output + 20;
+        const std::uint8_t supplied_keys[]{255, 3, 17, 3};
+        const std::uint16_t supplied_values[]{65535, 41, 1025, 32769};
+        for (int k = 0; k < 4; ++k) {
+            keys[-2 * k] = supplied_keys[k];
+            std::memcpy(values - 3 * k, &supplied_values[k], sizeof(std::uint16_t));
+        }
+        auto expected = storage;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto index = indices[i];
+            const std::uint16_t value = index == 255 ? 65535 : index == 17 ? 1025 : index == 3 ? 32769 : 0;
+            std::memcpy(expected.data() + 3 + 2 * i, &value, sizeof(value));
+        }
+        map_array_u8_u16_into({indices, count}, keys, -2, values, -3, 4, output, workers);
+        require(storage == expected);
+
+        std::fill_n(expected.data() + 3, 2 * count, std::uint8_t{0});
+        map_array_u8_u16_into({indices, count}, nullptr, 0, nullptr, 0, 0, output, workers);
+        require(storage == expected);
+    }
+}
+
 void controls(std::ofstream& stream,int workers){
     const auto top=std::numeric_limits<std::uint64_t>::max();
     for(std::size_t width:{1u,2u,4u,8u,16u})for(unsigned bits:{8u,16u,32u,64u}){
@@ -129,7 +161,7 @@ int main(int argc,char** argv){
 #ifndef _OPENMP
             if(workers!=1)continue;
 #endif
-            require(get_num_threads()==1);controls(stream,workers);rounding(stream,workers);if(argc==3)fixtures(argv[2],stream,workers);require(get_num_threads()==1);
+            require(get_num_threads()==1);byte_lookup_aliases(workers);controls(stream,workers);rounding(stream,workers);if(argc==3)fixtures(argv[2],stream,workers);require(get_num_threads()==1);
         }
         std::cout<<checks<<" map-array controls PASS\n";return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<"\n";return 1;}

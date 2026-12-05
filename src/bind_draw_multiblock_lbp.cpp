@@ -6,7 +6,9 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 namespace nb = nanobind;
 namespace bindings=slimcv::bindings;
 namespace {
@@ -27,28 +29,70 @@ void bind_draw_multiblock_lbp(nb::module_& m){
         else if(k=='u'){if(n==1)type=P::uint8;else if(n==2)type=P::uint16;else if(n==4)type=P::uint32;else if(n==8)type=P::uint64;else throw nb::type_error("LBP integer width");}
         else if(k=='i'){if(n==1)type=P::int8;else if(n==2)type=P::int16;else if(n==4)type=P::int32;else if(n==8)type=P::int64;else throw nb::type_error("LBP integer width");}
         else throw nb::type_error("LBP conversion dtype");
-        if(type==P::uint8&&a.ndim()==2&&(a.flags()&slimcv::bindings::array::c_style)){
-            const auto size=std::size_t(a.size());
-            if(size>std::size_t(PTRDIFF_MAX)/3)throw std::overflow_error("LBP shape overflow");
-            // The ordinary NumPy allocation owns its storage. Normalize into
-            // its first n slots, then replicate backwards without a second full
-            // RGB vector/allocation/copy. The existing converter and its strict
-            // arithmetic are unchanged; each chunk stays below a worker read.
-            (void)slimcv::get_num_threads();
-            const auto in_dtype=a.dtype();
-            const Py_ssize_t in_shape[]{a.shape(0),a.shape(1)};
-            const Py_ssize_t rgb_shape[]{in_shape[0],in_shape[1],3};
-            auto result=bindings::empty_c_array<double>(rgb_shape);
-            bindings::revalidate_array(a,in_dtype,in_shape,2,true,false,false,false,"LBP input changed during allocation");
-            bindings::revalidate_array(result,slimcv::bindings::dtype::of<double>(),rgb_shape,3,true,true,true,false,"LBP output changed during allocation");
-            auto* target=result.mutable_data();
-            const auto* source=static_cast<const std::uint8_t*>(a.data());
-            constexpr std::size_t chunk=slimcv::detail::parallel_min-1;
-            {nb::gil_scoped_release release;
-                for(std::size_t at=0;at<size;){const auto amount=std::min(chunk,size-at);slimcv::convert_into(source+at,target+at,amount,P::uint8,P::float64);at+=amount;}
-                for(std::size_t at=size;at-->0;){std::uint64_t word;std::memcpy(&word,target+at,8);std::memcpy(target+3*at,&word,8);std::memcpy(target+3*at+1,&word,8);std::memcpy(target+3*at+2,&word,8);}
+        const auto in_dtype = a.dtype();
+        const bool double_gray = type == P::float64 && in_dtype.num() == NPY_DOUBLE &&
+            bindings::is_exact_ndarray(a) && bindings::is_native_byteorder(in_dtype) &&
+            !in_dtype.has_fields() && !bindings::has_metadata(in_dtype);
+        if ((type == P::uint8 || double_gray) && a.ndim() == 2 && bindings::is_c_contiguous(a)) {
+            const auto rows = std::size_t(a.shape(0)), cols = std::size_t(a.shape(1));
+            constexpr auto max_pixels = std::size_t(std::numeric_limits<std::ptrdiff_t>::max()) / (3 * sizeof(double));
+            if (rows && cols > max_pixels / rows) throw std::overflow_error("LBP shape overflow");
+            const auto size = rows * cols;
+            const auto workers = slimcv::get_num_threads();
+            const bindings::ValidatedView input(a, in_dtype, "LBP input changed during allocation",
+                {.allow_buffers=false, .match_strides=true, .match_data=true, .require_aligned=false});
+            const Py_ssize_t rgb_shape[]{a.shape(0), a.shape(1), 3};
+            auto result = bindings::empty_c_array<double>(rgb_shape, 3, double_gray);
+            input.validate();
+            if (!a.dtype().is(in_dtype)) throw nb::value_error("LBP input changed during allocation");
+            bindings::revalidate_array(result, bindings::dtype::of<double>(), rgb_shape, 3,
+                true, true, true, false, "LBP output changed during allocation");
+            if (!result.owndata() || bindings::spans_overlap(a, result))
+                throw nb::value_error("LBP requires an independent output");
+            const auto* source = static_cast<const std::uint8_t*>(a.data());
+            auto* target = result.mutable_data();
+            {
+                nb::gil_scoped_release release;
+                auto replicate = [&](std::size_t at, const void* pixel) {
+                    std::uint64_t word;
+                    std::memcpy(&word, pixel, sizeof(word));
+                    for (std::size_t channel = 0; channel < 3; ++channel)
+                        std::memcpy(target + 3 * at + channel, &word, sizeof(word));
+                };
+                if (double_gray) {
+                    const int threads = size >= slimcv::detail::parallel_min ? workers : 1;
+                    const auto replicate_range = [&](std::size_t begin, std::size_t end, std::size_t) {
+                        if (reinterpret_cast<std::uintptr_t>(source) % alignof(std::uint64_t) == 0 &&
+                            reinterpret_cast<std::uintptr_t>(target) % alignof(std::uint64_t) == 0) {
+                            const auto* src64 = reinterpret_cast<const std::uint64_t*>(source);
+                            auto* dst64 = reinterpret_cast<std::uint64_t*>(target);
+                            for (auto i = begin; i < end; ++i) {
+                                const auto w = src64[i];
+                                dst64[3 * i] = w;
+                                dst64[3 * i + 1] = w;
+                                dst64[3 * i + 2] = w;
+                            }
+                        } else {
+                            for (auto i = begin; i < end; ++i) replicate(i, source + i * sizeof(double));
+                        }
+                    };
+                    if (threads <= 1) {
+                        replicate_range(0, size, 0);
+                    } else {
+                        slimcv::detail::partition(size, threads, replicate_range);
+                    }
+                } else {
+                    // Normalize bytes into the first plane, then expand it backwards in place.
+                    constexpr std::size_t chunk = slimcv::detail::parallel_min - 1;
+                    for (std::size_t at = 0; at < size;) {
+                        const auto amount = std::min(chunk, size - at);
+                        slimcv::convert_into(source + at, target + at, amount, P::uint8, P::float64);
+                        at += amount;
+                    }
+                    for (std::size_t i = size; i-- > 0;) replicate(i, target + i);
+                }
             }
-            return slimcv::bindings::array(std::move(result));
+            return bindings::array(std::move(result));
         }
         slimcv::CropView view;view.data=a.data();view.itemsize=std::size_t(n);for(Py_ssize_t d=0;d<a.ndim();++d){view.shape.push_back(a.shape(d));view.strides.push_back(a.strides(d));}
         slimcv::MultiblockLbpParameters p;p.prepare_only=true;

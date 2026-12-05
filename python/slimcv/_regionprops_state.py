@@ -40,13 +40,12 @@ def regionprops(label_image, intensity_image=None, cache=True, *, extra_properti
         # Both pinned SciPy find_objects implementations perform this reduction
         # before their native traversal. Retain NumPy's exact empty-array error.
         label_image.max()
-    native_result = _core.regionprops_state_prepare(label_image)
+    native_result = _core.regionprops_state_prepare(label_image, as_slices=True)
     if native_result is None:
         return _provider_regionprops(label_image, intensity_image, cache, extra_properties=extra_properties, spacing=spacing, offset=offset)
     prepared, geometry = native_result
     result = []
-    for index, (label, starts, stops) in enumerate(geometry):
-        slices = tuple(slice(a, b) for a, b in zip(starts, stops))
+    for index, (label, slices) in enumerate(geometry):
         region = RegionProperties(slices, label, label_image, None, cache, spacing=spacing, offset=offset_arr)
         region._native_state = prepared
         region._native_index = index

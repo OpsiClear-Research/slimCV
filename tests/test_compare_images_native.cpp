@@ -52,6 +52,59 @@ void fixtures(const char* path,std::ofstream& stream,int workers){
     }
     require(input.peek()==std::ifstream::traits_type::eof());
 }
+template<class T> void row_diffs(int workers) {
+    std::fenv_t saved;
+    require(std::fegetenv(&saved) == 0);
+    for (std::size_t columns : {3u, 7u, 8u, 9u, 515u}) {
+        const std::size_t rows = columns == 515 ? 513 : 5;
+        const auto count = rows * columns;
+        const auto pitch = std::ptrdiff_t(columns * sizeof(T));
+        std::vector<T> first(count), second(count), expected(count), output(count + 2, T(-123));
+        for (std::size_t i = 0; i < count; ++i) {
+            first[i] = i % 5 ? T(int(i % 29) - 14) * T(.25) : T(-0.);
+            second[i] = i % 3 ? T(int(i % 31) - 15) * T(.125) : T(0.);
+        }
+        for (bool reversed : {false, true}) {
+            const auto* row_zero = second.data() + (reversed ? count - columns : 0);
+            for (std::size_t row = 0; row < rows; ++row) {
+                const auto source = (reversed ? rows - 1 - row : row) * columns;
+                for (std::size_t col = 0; col < columns; ++col)
+                    expected[row * columns + col] = std::fabs(second[source + col] - first[row * columns + col]);
+            }
+            std::feclearexcept(FE_ALL_EXCEPT);
+            std::feraiseexcept(FE_DIVBYZERO);
+            const auto flags = std::fetestexcept(FE_ALL_EXCEPT);
+            require(compare_images_diff_rows_into(first.data(), row_zero, output.data() + 1,
+                type<T>(), rows, columns, reversed ? -pitch : pitch, workers));
+            require(std::fetestexcept(FE_ALL_EXCEPT) == flags);
+            require(std::memcmp(output.data() + 1, expected.data(), count * sizeof(T)) == 0);
+            require(output.front() == T(-123) && output.back() == T(-123));
+        }
+    }
+
+    constexpr std::size_t rows = 3, columns = 9;
+    const auto pitch = std::ptrdiff_t(columns * sizeof(T));
+    std::vector<T> first(rows * columns), second(rows * columns), output(rows * columns);
+    auto diff = [&](std::ptrdiff_t stride) {
+        return compare_images_diff_rows_into(first.data(), second.data() + (rows - 1) * columns,
+            output.data(), type<T>(), rows, columns, stride, workers);
+    };
+    require(!diff(-pitch + 1));
+    first.back() = std::numeric_limits<T>::max();
+    second[columns - 1] = -first.back();
+    const auto flags = std::fetestexcept(FE_ALL_EXCEPT);
+    require(!diff(-pitch));
+    require(std::fetestexcept(FE_ALL_EXCEPT) == flags);
+    second[columns - 1] = std::numeric_limits<T>::quiet_NaN();
+    require(!diff(-pitch));
+    require(std::fetestexcept(FE_ALL_EXCEPT) == flags);
+    second[columns - 1] = T(0.);
+    require(std::fesetround(FE_DOWNWARD) == 0);
+    require(!diff(-pitch));
+    require(std::fegetround() == FE_DOWNWARD);
+    require(std::fesetenv(&saved) == 0);
+}
+
 template<class T>void exceptional(){
     using U=std::conditional_t<std::is_same_v<T,float>,std::uint32_t,std::uint64_t>;
     const U exponent=std::is_same_v<T,float>?U(0x7f800000):U(0x7ff0000000000000ULL);
@@ -202,6 +255,8 @@ int main(int argc,char**argv){
             if(workers==4){double a=1,b=2,o=0;require(!compare_images_into({&a,PixelType::float64},{&b,PixelType::float64},&o,1,CompareMethod::diff,{},workers));continue;}
 #endif
             matrix<float,float,float>(stream,workers);matrix<float,double,double>(stream,workers);matrix<double,float,double>(stream,workers);matrix<double,double,double>(stream,workers);matrix<float,double,float>(stream,workers);
+            row_diffs<float>(workers);
+            row_diffs<double>(workers);
             if(argc==3)fixtures(argv[2],stream,workers);grids(stream,workers);
         }
         exceptional<float>();exceptional<double>();cast_controls();

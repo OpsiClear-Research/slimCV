@@ -2,6 +2,7 @@
 #include "slimcv/histogram_matching.hpp"
 #include "slimcv/image.hpp"
 #include <algorithm>
+#include <array>
 #include <cfenv>
 #include <cmath>
 #include <cstdint>
@@ -16,9 +17,23 @@ using namespace slimcv;
 namespace {
 std::size_t checks=0;std::ofstream journal;
 void require(bool b){++checks;if(!b)throw std::runtime_error("Shannon native control "+std::to_string(checks));}
+std::vector<std::ptrdiff_t> shannon_counts(const void* data,std::size_t n,PixelType type,
+                                           const std::vector<std::size_t>& expected,int workers) {
+    std::fenv_t saved;
+    require(std::feholdexcept(&saved)==0);
+    std::feraiseexcept(FE_DIVBYZERO);
+    const int flags=std::fetestexcept(FE_ALL_EXCEPT);
+    auto actual=detail::shannon_sorted_counts(data,n,type,workers);
+    const auto after=std::fetestexcept(FE_ALL_EXCEPT);
+    std::fesetenv(&saved);
+    require(after==flags);
+    require(actual==std::vector<std::ptrdiff_t>(expected.begin(),expected.end()));
+    journal.write(reinterpret_cast<const char*>(actual.data()),std::streamsize(actual.size()*sizeof(std::ptrdiff_t)));
+    return actual;
+}
 void counts(const void* data,std::size_t n,PixelType type,const std::vector<std::size_t>& expected,int workers){
     auto actual=histogram_sorted_counts(data,n,type,workers);require(actual==expected);
-    journal.write(reinterpret_cast<const char*>(actual.data()),std::streamsize(actual.size()*sizeof(std::size_t)));
+    shannon_counts(data,n,type,expected,workers);
 }
 void entropy(const std::vector<std::ptrdiff_t>& c,double expected,int workers){
     std::feclearexcept(FE_ALL_EXCEPT);std::feraiseexcept(FE_DIVBYZERO);
@@ -29,6 +44,69 @@ void entropy(const std::vector<std::ptrdiff_t>& c,double expected,int workers){
     if(expected==0)require(actual==0&&!std::signbit(actual));
     journal.write(reinterpret_cast<const char*>(&actual),sizeof(actual));
 }
+template<class UInt> void floating_histograms(int workers) {
+    constexpr auto type=sizeof(UInt)==4 ? PixelType::float32 : PixelType::float64;
+    constexpr UInt one=static_cast<UInt>(sizeof(UInt)==4 ? 0x3f800000ULL : 0x3ff0000000000000ULL);
+    constexpr UInt infinity=static_cast<UInt>(sizeof(UInt)==4 ? 0x7f800000ULL : 0x7ff0000000000000ULL);
+    constexpr UInt sign=UInt{1}<<(std::numeric_limits<UInt>::digits-1);
+    constexpr UInt quiet=UInt{1}<<(sizeof(UInt)==4 ? 22 : 51);
+    for(std::size_t symbols:{127u,128u,129u,255u,256u,257u}) {
+        for(bool late:{false,true}) {
+            if(late && symbols!=257)continue;
+            std::vector<UInt> input;
+            std::vector<std::size_t> expected(symbols);
+            for(unsigned pass=0;pass<24;++pass) {
+                for(std::size_t i=0;i<symbols;++i) {
+                    const auto id=(73*i+31)%symbols;
+                    if(pass>=8+(11*id)%17 || (late && id==symbols-2))continue;
+                    UInt word;
+                    if(id==0)word=sign|infinity;
+                    else if(id==1)word=sign|one;
+                    else if(id==2)word=pass%2 ? sign : 0;
+                    else if(id==symbols-2)word=infinity;
+                    else if(id==symbols-1)word=infinity|UInt(pass+1)|(pass%2 ? sign : 0)|(pass%4<2 ? quiet : 0);
+                    else word=one+UInt(id-3);
+                    input.push_back(word);
+                    ++expected[id];
+                }
+            }
+            if(late) {
+                // The first new symbol after the full table is the final word.
+                input.push_back(infinity);
+                ++expected[symbols-2];
+            }
+            const auto actual=shannon_counts(input.data(),input.size(),type,expected,workers);
+            if(symbols<=129) {
+                double nats=0.;
+                for(auto count:expected) {
+                    const double probability=double(count)/double(input.size());
+                    nats-=probability*std::log(probability);
+                }
+                entropy(actual,nats,workers);
+                const double serial=detail::shannon_entropy_counts(actual.data(),actual.size(),1);
+                const double parallel=detail::shannon_entropy_counts(actual.data(),actual.size(),workers);
+                require(std::memcmp(&serial,&parallel,sizeof(serial))==0);
+            }
+        }
+    }
+    // Eight ascending positive words whose canonical keys all hash to slot
+    // 511. Probing wraps to slot zero and must still find repeated keys.
+    constexpr std::array<unsigned,8> offsets=sizeof(UInt)==4
+        ? std::array<unsigned,8>{361,971,1348,1958,2568,2945,3555,3932}
+        : std::array<unsigned,8>{89,466,1076,1453,2063,2673,3050,3660};
+    std::vector<UInt> collisions;
+    std::vector<std::size_t> expected(offsets.size());
+    for(std::size_t i=0;i<offsets.size();++i) {
+        const auto id=(5*i+3)%offsets.size();
+        expected[id]=128+9*id;
+        collisions.insert(collisions.end(),expected[id],one+offsets[id]);
+    }
+    shannon_counts(collisions.data(),collisions.size(),type,expected,workers);
+    for(std::size_t length:{1023u,1024u,1025u}) {
+        const std::vector<UInt> only_nan(length,sign|infinity|UInt{1});
+        shannon_counts(only_nan.data(),length,type,{length},workers);
+    }
+}
 }
 int main(int argc,char**argv){
     if(argc!=2)return 2;journal.open(argv[1],std::ios::binary);require(bool(journal));
@@ -37,6 +115,8 @@ int main(int argc,char**argv){
     budgets.push_back(4);
 #endif
     for(int workers:budgets){set_num_threads(workers);
+        floating_histograms<std::uint32_t>(workers);
+        floating_histograms<std::uint64_t>(workers);
         counts(nullptr,0,PixelType::uint8,{},workers);
         const std::uint64_t wide[]={UINT64_C(1)<<63,(UINT64_C(1)<<63)+1,(UINT64_C(1)<<63)+1,UINT64_MAX};
         counts(wide,4,PixelType::uint64,{1,2,1},workers);

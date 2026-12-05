@@ -47,7 +47,7 @@ def _convert(image, dtype, force_copy, name):
         return fallback('util', name, image, force_copy)
     if target is _DTYPE_BOOL:
         # The Boolean threshold kernel has no conversion warnings to replay.
-        result = _core.convert(image, target)[0]
+        result = _core._convert_bool(image)
         return result if image.ndim else result[()]
     result, downcast, nan, overflow, underflow, invalid_cast, maximum = _core.convert(image, target)
     if not (downcast or nan or overflow or underflow or invalid_cast) and image.ndim:

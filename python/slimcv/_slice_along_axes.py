@@ -9,16 +9,20 @@ from . import _core
 def slice_along_axes(image, slices, axes=None, copy=False):
     if not slices:
         return image
+    generated_axes = axes is None and type(image) is np.ndarray and type(slices) in (list, tuple)
     if axes is None:
-        axes = list(range(image.ndim))
+        axes = range(image.ndim)
+        if not generated_axes:
+            axes = list(axes)
         if len(axes) < len(slices):
             raise ValueError("More `slices` than available axes")
     elif len(axes) != len(slices):
         raise ValueError("`axes` and `slices` must have equal length")
-    if len(axes) != len(set(axes)):
-        raise ValueError("`axes` must be unique")
-    if not all(a >= 0 and a < image.ndim for a in axes):
-        raise ValueError(f"axes {axes} out of range; image has only " f"{image.ndim} dimensions")
+    if not generated_axes:
+        if len(axes) != len(set(axes)):
+            raise ValueError("`axes` must be unique")
+        if not all(a >= 0 and a < image.ndim for a in axes):
+            raise ValueError(f"axes {axes} out of range; image has only " f"{image.ndim} dimensions")
     prepared = [slice(None)] * image.ndim
     for (a, b), ax in zip(slices, axes):
         if a < 0:

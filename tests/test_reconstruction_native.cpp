@@ -55,6 +55,18 @@ template<class T> void run_case(const Case& c,ReconstructionQueue queue) {
     auto info=reconstruction_into(c.seed.view(),c.mask.view(),f,c.method,b.get(),c.zero,queue);
     check(info.queue==r.queue,"queue dispatch mismatch");check(!info.parallel_flood,"dependent flood falsely parallel");check(c.expected.size()==r.output_bytes,"expected owner bytes mismatch");
     if(std::memcmp(b.out.data()+1,c.expected.data(),c.expected.size())!=0)throw std::runtime_error("source output mismatch: "+c.id);
+    for(std::size_t i=0;i<r.samples;++i) {
+        auto index=i;
+        std::size_t padded=0,pitch=1;
+        for(auto d=c.seed.shape.size();d-->0;) {
+            padded+=(index%c.seed.shape[d]+c.offset[d])*pitch;
+            index/=c.seed.shape[d];
+            pitch*=c.seed.shape[d]+c.fp.shape[d]-1;
+        }
+        check(b.to[i+1]==padded && b.from[padded+1]==i,"incorrect interior index mapping");
+    }
+    const auto halo=std::count(b.from.begin()+1,b.from.end()-1,std::numeric_limits<std::size_t>::max());
+    check(std::size_t(halo)==r.padded_samples-r.samples,"incorrect halo index mapping");
     ++assertions;b.canaries();check(c.seed.storage==seed&&c.mask.storage==mask&&c.fp.storage==fp,"input mutated");
     if(queue==ReconstructionQueue::automatic && c.zero.supplied) {
         Buffers<T> rejected(r);bool caught=false;
@@ -69,6 +81,113 @@ template<class T> void run_case(const Case& c,ReconstructionQueue queue) {
 }
 Array typed_double(std::size_t h,std::size_t w,double fill) {
     Array a;a.shape={h,w};a.strides={std::ptrdiff_t(w*8),8};a.type=ReconstructionType::float64;std::vector<double>x(h*w,fill);std::vector<unsigned char>b(x.size()*8);std::memcpy(b.data(),x.data(),b.size());a.allocate(b,false);return a;
+}
+
+template<class T> Array unaligned_grid(std::size_t columns,const std::vector<T>& values) {
+    Array a;
+    a.type=sizeof(T)==4 ? ReconstructionType::float32 : ReconstructionType::float64;
+    a.shape={values.size()/columns,columns};
+    a.strides={std::ptrdiff_t(columns*sizeof(T)),std::ptrdiff_t(sizeof(T))};
+    std::vector<unsigned char> bytes(values.size()*sizeof(T));
+    std::memcpy(bytes.data(),values.data(),bytes.size());
+    a.allocate(bytes,true);
+    return a;
+}
+template<class T> void floating_fronts() {
+    constexpr std::size_t rows=11,columns=9,n=rows*columns;
+    Case c;
+    c.fp.type=ReconstructionType::boolean;c.fp.shape={3,3};c.fp.strides={3,1};
+    c.fp.allocate({1,1,1,1,0,1,1,1,1},false);c.offset={1,1};
+    for(bool erosion:{false,true}) {
+        c.method=erosion ? ReconstructionMethod::erosion : ReconstructionMethod::dilation;
+        const T sign=erosion ? T(-1) : T(1);
+        const auto verify=[&](const char* id,const std::vector<T>& seed,const std::vector<T>& mask,
+                              const std::vector<T>& expected,T pad,ReconstructionZero zero={}) {
+            c.id=id;c.zero=zero;c.seed=unaligned_grid(columns,seed);c.mask=unaligned_grid(columns,mask);
+            std::vector<T> owner((rows+2)*(columns+2),pad);
+            for(std::size_t r=0;r<rows;++r)
+                std::copy_n(expected.data()+r*columns,columns,owner.data()+(r+1)*(columns+2)+1);
+            c.expected.resize(owner.size()*sizeof(T));
+            std::memcpy(c.expected.data(),owner.data(),c.expected.size());
+            run_case<T>(c,ReconstructionQueue::automatic);
+            run_case<T>(c,ReconstructionQueue::indexed_heap);
+            run_case<T>(c,sizeof(T)==4 ? ReconstructionQueue::radix32 : ReconstructionQueue::radix64);
+        };
+        std::vector<T> seed(n),mask(n);
+        for(std::size_t i=0;i<n;++i)seed[i]=sign*T(1+i%11);
+        verify("equal operands",seed,seed,seed,sign);
+        seed.assign(n,sign);seed.front()=sign*T(9);
+        mask.assign(n,sign*T(12));mask.back()=sign*T(9);
+        verify("constant at inclusive mask bound",seed,mask,std::vector<T>(n,sign*T(9)),sign);
+
+        // The marker must travel right, left, then right again. Two raster
+        // passes alone leave the lower corridors short of their bounds.
+        for(std::size_t r=0;r<rows;++r)for(std::size_t col=0;col<columns;++col) {
+            const bool corridor=r%2==0 || col==(r%4==1 ? columns-1 : 0);
+            mask[r*columns+col]=sign*(corridor ? T(9-r/2) : T(1));
+        }
+        verify("residual contour",seed,mask,mask,sign);
+        // Both ends now leave residual sources. The stronger front reaches
+        // the queued weaker source before it pops, changing its radix bucket.
+        seed[(rows-1)*columns]=sign*T(6);
+        for(auto& value:mask)if(value!=sign)value=sign*T(9);
+        verify("active residual changes bucket",seed,mask,mask,sign);
+        for(bool negative:{false,true}) {
+            for(std::size_t i=0;i<n;++i){seed[i]=i%2 ? -T(0) : T(0);mask[i]=i%2 ? T(0) : -T(0);}
+            const T zero=negative ? -T(0) : T(0);
+            verify("canonical zero owner",seed,mask,std::vector<T>(n,zero),zero,{true,negative});
+        }
+    }
+}
+
+void floating_admission() {
+    const auto nan=std::numeric_limits<double>::quiet_NaN();
+    auto seed=unaligned_grid<double>(2,{nan,2.,1.,1.});
+    auto mask=unaligned_grid<double>(2,{1.,1.,1.,1.});
+    Array fp;fp.type=ReconstructionType::boolean;fp.shape={3,3};fp.strides={3,1};
+    fp.allocate(std::vector<unsigned char>(9,1),false);
+    const std::size_t center[]={1,1};
+    const ReconstructionFootprint footprint{fp.view(),{center,2}};
+    const auto dilation=ReconstructionMethod::dilation;
+    const auto requirements=reconstruction_requirements(seed.view(),mask.view(),footprint);
+    Buffers<double> guard(requirements);
+    check(!reconstruction_ordered(seed.view(),mask.view(),dilation),"a NaN hid a later strict order violation");
+    bool refused=false;
+    try{reconstruction_into(seed.view(),mask.view(),footprint,dilation,guard.get());}
+    catch(const std::domain_error&){refused=true;}
+    check(refused && guard.untouched(),"nonfinite input must be rejected first");
+    seed=unaligned_grid<double>(2,{2.,nan,1.,1.});
+    refused=false;
+    try{reconstruction_into(seed.view(),mask.view(),footprint,dilation,guard.get());}
+    catch(const std::invalid_argument&){refused=true;}
+    check(refused && guard.untouched(),"earlier strict ordering failure lost precedence");
+    seed=unaligned_grid<double>(2,{nan,1.,1.,-0.});
+    check(reconstruction_ordered(seed.view(),mask.view(),dilation),"NaN should pass the ordering predicate");
+    check(reconstruction_negative_zero(seed.view(),mask.view()),"unaligned final negative zero was missed");
+
+    for(int fault=0;fault<3;++fault) {
+        auto spans=guard.get();
+        if(fault==0)--spans.heads.size;
+        if(fault==1)++spans.mask.data;
+        if(fault==2)spans.position.data=spans.to_padded.data;
+        refused=false;
+        try{reconstruction_into(mask.view(),mask.view(),footprint,dilation,spans);}
+        catch(const std::invalid_argument&){refused=true;}
+        check(refused && guard.untouched(),"equal array bypassed a workspace guard");
+    }
+    const auto single=unaligned_grid<float>(2,{0.f,0.f,0.f,0.f});
+    Buffers<float> conversion(reconstruction_requirements(seed.view(),single.view(),footprint));
+    for(double invalid:{-std::numeric_limits<double>::max(),-std::numeric_limits<double>::denorm_min()}) {
+        seed=unaligned_grid<double>(2,{0.,0.,0.,invalid});
+        refused=false;
+        try{reconstruction_into(seed.view(),single.view(),footprint,dilation,conversion.get());}
+        catch(const std::domain_error& error) {
+            const auto expected=invalid==-std::numeric_limits<double>::max()
+                ? "reconstruction conversion exceeds finite output domain" : "reconstruction conversion requires FP provider";
+            refused=std::string(error.what())==expected;
+        }
+        check(refused && conversion.untouched(),"mixed precision conversion guard or precedence failed");
+    }
 }
 
 void descriptor_alias_guards() {
@@ -153,6 +272,7 @@ int main(int argc,char** argv) {
             set_num_threads(workers);
             for(int arg=1;arg<argc;++arg){Reader input(argv[arg]);char magic[8];input.f.read(magic,8);check(std::memcmp(magic,"RECON01\0",8)==0,"invalid golden schema");auto count=input.integer(4);check(count==259,"incomplete numerical corpus");for(std::size_t i=0;i<count;++i){auto c=read_case(input);auto type=c.mask.type;bool single=type==ReconstructionType::float16||type==ReconstructionType::float32;if(single){run_case<float>(c,ReconstructionQueue::automatic);run_case<float>(c,ReconstructionQueue::indexed_heap);}else{run_case<double>(c,ReconstructionQueue::automatic);run_case<double>(c,ReconstructionQueue::indexed_heap);}++source_cases;}check(input.f.peek()==std::char_traits<char>::eof(),"trailing golden data");}
             descriptor_alias_guards();large_and_guards(workers);integer_fronts();
+            floating_fronts<float>();floating_fronts<double>();floating_admission();
         }
         set_num_threads(1);std::cout<<"PASS assertions="<<assertions<<" source_projections="<<source_cases<<" avx2="<<has_avx2()<<"\n";
     }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<" assertions="<<assertions<<"\n";return 1;}

@@ -63,6 +63,22 @@ void bind_map_array(nb::module_& module) {
         const auto stride=output.strides(0),width=output.itemsize();
         if(output.size()>1 && stride>-width && stride<width)
             throw nb::value_error("overlapping map output elements are outside native coverage");
+        if (indices.dtype().num() == NPY_UINT8 && output.dtype().num() == NPY_UINT16 &&
+            indices.strides(0) == 1 && stride == width) {
+            const std::span<const std::uint8_t> input{
+                static_cast<const std::uint8_t*>(indices.data()), std::size_t(indices.size())};
+            const auto* key_data = static_cast<const std::uint8_t*>(keys.data());
+            const auto* value_data = values.data();
+            auto* destination = output.mutable_data();
+            const auto key_stride = keys.strides(0), value_stride = values.strides(0);
+            const auto key_count = std::size_t(keys.size());
+            {
+                nb::gil_scoped_release release;
+                slimcv::detail::map_array_u8_u16_into(input, key_data, key_stride,
+                    value_data, value_stride, key_count, destination, workers);
+            }
+            return output;
+        }
         const auto input=words(indices),mapping=words(keys);
         const slimcv::detail::MapArrayInput plan{input.data(),input.size(),mapping.data(),values.data(),
             mapping.size(),std::size_t(width),unsigned(indices.itemsize()*8),values.strides(0)};

@@ -1,11 +1,15 @@
 #include "slimcv/reconstruction.hpp"
 #include "bind_helpers.hpp"
 #include "bind_numpy.hpp"
+#include "checked_math.hpp"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/array.h>
 #include <array>
 #include <atomic>
+#include <limits>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 namespace nb = nanobind;
 namespace bindings=slimcv::bindings;
@@ -67,7 +71,6 @@ struct Input {
         const auto& root=owners.nodes.back();v.allocation=root.data;v.allocation_bytes=std::size_t(root.bytes);
     }
 };
-template<class T> slimcv::ReconstructionSpan<T> writable(std::vector<T>& v){return {v.data(),v.size()};}
 }
 void bind_reconstruction(nb::module_& m) {
     m.attr("reconstruction_interface")=slimcv::reconstruction_interface;
@@ -94,13 +97,31 @@ void bind_reconstruction(nb::module_& m) {
         const bool out_f32 = r.output_type==slimcv::ReconstructionType::float32;
         auto dtype=out_f32 ? slimcv::bindings::dtype::of<float>() : slimcv::bindings::dtype::of<double>();
         auto out=bindings::empty_c_array(dtype,padded.data(),int(padded.size()));
-        const std::size_t elem_bytes = out_f32 ? sizeof(float) : sizeof(double);
-        const std::size_t bounds_words = out_f32 ? (r.samples + 1) / 2 : r.samples;
-        std::vector<double> bounds(bounds_words);
-        std::vector<std::size_t> to(r.samples),from(r.padded_samples),nodes(r.samples),positions(r.samples),heads(r.bucket_heads);std::vector<std::ptrdiff_t> neighbors(r.neighbor_capacity);
-        slimcv::ReconstructionBuffers buffers{{static_cast<unsigned char*>(out.mutable_data()),std::size_t(out.nbytes())},{reinterpret_cast<unsigned char*>(bounds.data()),r.samples * elem_bytes},writable(to),writable(from),writable(nodes),writable(positions),writable(heads),writable(neighbors)};
-        sa.check();sb.check();sf.check();so.check();
-        slimcv::ReconstructionInfo result;{nb::gil_scoped_release release;result=slimcv::reconstruction_into(a.v,b.v,f,static_cast<slimcv::ReconstructionMethod>(method),buffers,z,requested);}
+        const auto word_limit=std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/sizeof(std::size_t);
+        std::size_t words=0;
+        for(auto length:{r.samples,r.padded_samples,r.samples,r.samples,r.bucket_heads})
+            if(!slimcv::detail::try_add(words,length,word_limit,words))
+                throw std::overflow_error("reconstruction workspace size overflows");
+        auto slab=std::make_unique_for_overwrite<std::size_t[]>(words);
+        auto neighbors=std::make_unique_for_overwrite<std::ptrdiff_t[]>(r.neighbor_capacity);
+        auto run=[&](auto bounds) {
+            auto* next=slab.get();
+            auto take=[&](std::size_t size) {
+                auto* start=next;
+                next+=size;
+                return slimcv::ReconstructionSpan<std::size_t>{start,size};
+            };
+            slimcv::ReconstructionBuffers buffers{
+                {static_cast<unsigned char*>(out.mutable_data()),std::size_t(out.nbytes())},
+                {reinterpret_cast<unsigned char*>(bounds.get()),r.mask_bytes},
+                take(r.samples),take(r.padded_samples),take(r.samples),take(r.samples),take(r.bucket_heads),
+                {neighbors.get(),r.neighbor_capacity}};
+            sa.check();sb.check();sf.check();so.check();
+            nb::gil_scoped_release release;
+            return slimcv::reconstruction_into(a.v,b.v,f,static_cast<slimcv::ReconstructionMethod>(method),buffers,z,requested);
+        };
+        const auto result=out_f32 ? run(std::make_unique_for_overwrite<float[]>(r.samples))
+                                  : run(std::make_unique_for_overwrite<double[]>(r.samples));
         ++counters[3];nb::dict info;info["queue"]=int(result.queue);info["preprocessing_workers"]=result.preprocessing_workers;info["preprocessing_simd"]=result.preprocessing_simd;info["parallel_flood"]=result.parallel_flood;
         return nb::make_tuple(std::move(out),info);
     },nb::arg("seed").noconvert(),nb::arg("mask").noconvert(),nb::arg("footprint").noconvert(),nb::arg("offset").noconvert(),nb::arg("method"),nb::arg("zero")=nb::none(),nb::arg("queue")=0);

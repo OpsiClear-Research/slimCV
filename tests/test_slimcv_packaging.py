@@ -1,13 +1,146 @@
 import json
+import subprocess
+import sys
+import textwrap
 from importlib import import_module
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 import slimcv
 from slimcv.coverage import class_metadata_providers, native_classes, native_functions
+
+
+def test_compare_images_in_standalone_install():
+    program = textwrap.dedent("""\
+        import sys
+        class NoSkimage:
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.split('.')[0] == 'skimage':
+                    raise ModuleNotFoundError("No module named 'skimage'", name='skimage')
+
+        assert 'skimage' not in sys.modules
+        sys.meta_path.insert(0, NoSkimage())
+        import numpy as np
+        import slimcv
+
+        slimcv.set_fallback_enabled(False)
+        compare = slimcv.util.compare_images
+        u8 = np.arange(256, dtype=np.uint8).reshape(16, 16)
+        zeros = np.zeros_like(u8, dtype=np.float64)
+        expected = u8 * (1.0 / 255)
+        assert compare(u8, zeros).tobytes() == expected.tobytes()
+        signed = np.array([[-128, -127], [-2, 127]], dtype=np.int8)
+        mask = np.array([[True, False], [True, False]])
+        expected = 0.5 * (mask.astype(np.float64) + np.maximum(signed * (1.0 / 127), -1.0))
+        assert compare(signed, mask, method='blend').tobytes() == expected.tobytes()
+        for dtype in (np.float16, np.float32, np.float64):
+            image = u8.astype(dtype)
+            expected = np.abs(image[::-1] - image)
+            result = compare(image, image[::-1])
+            assert result.dtype == expected.dtype and result.tobytes() == expected.tobytes()
+        scalar = compare(np.uint16(1), np.uint16(0))
+        assert type(scalar) is np.float64 and scalar == 1.0 / 65535
+        """)
+    subprocess.run([sys.executable, "-c", program], check=True)
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_compare_images_row_layout_ownership_and_exception_delivery(dtype, monkeypatch):
+    first = np.arange(45, dtype=dtype).reshape(5, 9)
+    second = first.copy()
+    first[0, 0] = -0.0
+    second[0, 0] = 0.0
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("row diff used the packed comparison path")
+
+    monkeypatch.setattr(np, 'require', unexpected)
+    monkeypatch.setattr(slimcv._core, 'compare_images', unexpected)
+    for other in (second, second[::-1]):
+        expected = np.abs(other - first)
+        result = slimcv.util.compare_images(first, other)
+        assert result.dtype == expected.dtype and result.tobytes() == expected.tobytes()
+        assert result.strides == expected.strides and result.base is None
+        assert result.flags.owndata and result.flags.writeable
+        assert not np.shares_memory(result, first) and not np.shares_memory(result, other)
+
+    first[0, 0] = np.finfo(dtype).max
+    second[-1, 0] = -np.finfo(dtype).max
+    first[-1, 1] = second[0, 1] = np.inf
+    first.flags.writeable = second.flags.writeable = False
+    other = second[::-1]
+
+    def observe(operation):
+        events = []
+        previous = np.seterrcall(lambda error, flags: events.append((error, flags)))
+        try:
+            with np.errstate(over='call', invalid='call'):
+                return operation().tobytes(), events
+        finally:
+            np.seterrcall(previous)
+
+    expected = observe(lambda: np.abs(other - first))
+    assert len(expected[1]) == 2
+    assert observe(lambda: slimcv.util.compare_images(first, other)) == expected
+    with np.errstate(over='raise', invalid='raise'), pytest.raises(FloatingPointError):
+        slimcv.util.compare_images(first, other)
+
+
+def test_compare_images_diff_admits_only_full_native_rows():
+    image = np.arange(24, dtype=np.float64).reshape(4, 6)
+    tagged = image.view(np.dtype(np.float64, metadata={'unit': 'gray'}))
+    swapped = image.astype(image.dtype.newbyteorder('S'))
+    unaligned = np.ndarray(image.shape, np.float64, buffer=bytearray(image.nbytes + 1), offset=1)
+    unaligned[...] = image
+    for first, second in ((image.T, image.T), (image, image[:, ::-1]), (image, image.astype(np.float32)),
+                          (image[:1], image[:1]), (image, tagged), (swapped, swapped), (unaligned, image)):
+        assert slimcv._core._compare_images_diff_rows(first, second, 1) is NotImplemented
+        expected = np.abs(second - first)
+        result = slimcv.util.compare_images(first, second)
+        assert result.strides == expected.strides and type(result.base) is type(expected.base)
+        assert result.dtype == expected.dtype and result.dtype.metadata == expected.dtype.metadata
+        assert result.tobytes() == expected.tobytes()
+
+
+def test_compare_images_conversion_and_argument_order():
+    events = []
+
+    class Image:
+        def __init__(self, name, array):
+            self.name, self.array = name, array
+
+        @property
+        def shape(self):
+            events.append(('shape', self.name))
+            return self.array.shape
+
+        def __array__(self, dtype=None, copy=None):
+            events.append(('array', self.name))
+            return self.array
+
+    left = Image('left', np.array([0, 255], np.uint8))
+    right = Image('right', np.array([True, False]))
+    compare = slimcv.util.compare_images
+    np.testing.assert_array_equal(compare(left, right), [1., 1.])
+    assert events == [('shape', 'right'), ('shape', 'left'), ('array', 'left'), ('array', 'right')]
+    events.clear()
+    with pytest.raises(ValueError, match="image0 passed both"):
+        compare(left, right, image0=left)
+    assert not events
+    left.array = left.array.astype(np.complex64)
+    with pytest.raises(ValueError, match=r"Cannot convert from complex64 to float64\."):
+        compare(left, right)
+    assert events == [('shape', 'right'), ('shape', 'left'), ('array', 'left')]
+    value = np.multiply(np.int16(-1), 1.0 / 32767, dtype=np.float64)
+    with pytest.raises(TypeError) as expected:
+        np.maximum(value, -1.0, out=value)
+    with pytest.raises(TypeError) as actual:
+        compare(np.int16(-1), np.int16(0))
+    assert str(actual.value) == str(expected.value)
 
 
 def test_package_identity_and_native_thread_controls():

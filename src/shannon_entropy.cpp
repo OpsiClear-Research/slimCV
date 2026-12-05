@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <vector>
 namespace slimcv::detail {
@@ -27,19 +28,44 @@ UInt float_key(UInt bits) {
     return bits ^ ((bits & sign) ? std::numeric_limits<UInt>::max() : sign);
 }
 
+template<class UInt> struct SymbolCount {
+    UInt key;
+    std::ptrdiff_t count;
+};
+
 template<class UInt>
-std::vector<std::ptrdiff_t> radix_counts(const void* input, std::size_t size) {
+UInt read_key(const unsigned char* bytes, std::size_t i) {
+    UInt bits;
+    std::memcpy(&bits, bytes + i * sizeof(UInt), sizeof(UInt));
+    return float_key(bits);
+}
+
+template<class UInt>
+std::vector<std::ptrdiff_t> radix_counts(const unsigned char* bytes, std::size_t size,
+    std::span<const SymbolCount<UInt>> prefix = {}, UInt spill_key = 0) {
     constexpr std::size_t bins = 256;
     std::array<std::array<std::size_t, bins>, sizeof(UInt)> offsets{};
     std::unique_ptr<UInt[]> keys{new UInt[size]};
-    const auto* bytes = static_cast<const unsigned char*>(input);
-    for (std::size_t i = 0; i < size; ++i) {
-        UInt bits;
-        std::memcpy(&bits, bytes + i * sizeof(UInt), sizeof(UInt));
-        const auto key = float_key(bits);
-        keys[i] = key;
+    const auto tally_bytes = [&](UInt key, std::size_t count) {
         for (std::size_t digit = 0; digit < sizeof(UInt); ++digit)
-            ++offsets[digit][(key >> (digit * 8)) & 255];
+            offsets[digit][(key >> (digit * 8)) & 255] += count;
+    };
+    std::size_t written = 0;
+    if (!prefix.empty()) {
+        // The counted prefix and the triggering key have already been read.
+        for (const auto& symbol : prefix) {
+            if (!symbol.count) continue;
+            const auto count = static_cast<std::size_t>(symbol.count);
+            std::fill_n(keys.get() + written, count, symbol.key);
+            written += count;
+            tally_bytes(symbol.key, count);
+        }
+        keys[written++] = spill_key;
+        tally_bytes(spill_key, 1);
+    }
+    for (std::size_t i = written; i < size; ++i) {
+        keys[i] = read_key<UInt>(bytes, i);
+        tally_bytes(keys[i], 1);
     }
 
     std::unique_ptr<UInt[]> scratch;
@@ -73,6 +99,36 @@ std::vector<std::ptrdiff_t> radix_counts(const void* input, std::size_t size) {
         }
     }
     counts.push_back(static_cast<std::ptrdiff_t>(size - begin));
+    return counts;
+}
+
+template<class UInt>
+std::vector<std::ptrdiff_t> float_counts(const void* input, std::size_t size) {
+    const auto* bytes = static_cast<const unsigned char*>(input);
+    if (size < 1024) return radix_counts<UInt>(bytes, size);
+
+    constexpr std::size_t slots = 512;
+    // Take the high nine bits of a full-width Fibonacci hash.
+    constexpr UInt multiplier = static_cast<UInt>(sizeof(UInt) == 4 ? 0x9e3779b9ULL : 0x9e3779b97f4a7c15ULL);
+    std::array<SymbolCount<UInt>, slots> table{};
+    std::size_t occupied = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        const UInt key = read_key<UInt>(bytes, i);
+        std::size_t slot = static_cast<std::size_t>((key * multiplier) >> (std::numeric_limits<UInt>::digits - 9));
+        while (table[slot].count && table[slot].key != key) slot = (slot + 1) & (slots - 1);
+        auto& symbol = table[slot];
+        if (!symbol.count) {
+            if (occupied == 256) return radix_counts<UInt>(bytes, size, table, key);
+            symbol.key = key;
+            ++occupied;
+        }
+        ++symbol.count;
+    }
+    const auto end = std::remove_if(table.begin(), table.end(), [](const auto& symbol) { return !symbol.count; });
+    std::sort(table.begin(), end, [](const auto& a, const auto& b) { return a.key < b.key; });
+    std::vector<std::ptrdiff_t> counts;
+    counts.reserve(occupied);
+    for (auto it = table.begin(); it != end; ++it) counts.push_back(it->count);
     return counts;
 }
 
@@ -134,8 +190,8 @@ std::vector<std::ptrdiff_t> shannon_sorted_counts(
         throw std::invalid_argument("entropy input extent overflow or null storage");
     if (size == 0) return {};
     switch (type) {
-        case PixelType::float64: return radix_counts<std::uint64_t>(data, size);
-        case PixelType::float32: return radix_counts<std::uint32_t>(data, size);
+        case PixelType::float64: return float_counts<std::uint64_t>(data, size);
+        case PixelType::float32: return float_counts<std::uint32_t>(data, size);
         case PixelType::uint8: return small_integer_counts(static_cast<const std::uint8_t*>(data), size);
         case PixelType::int16: return small_integer_counts(static_cast<const std::int16_t*>(data), size);
         case PixelType::uint16: return small_integer_counts(static_cast<const std::uint16_t*>(data), size);

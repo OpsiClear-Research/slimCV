@@ -86,7 +86,7 @@ template<class T> void rounding(ReconstructionType image_type) {
     admitted(h_extrema_real_mask_into(a,b,4.,ReconstructionMethod::dilation,{out,3}));
     check(out[0]==1 && out[1]==1 && out[2]==0);
     if constexpr(sizeof(T)==4) {
-        std::fill(std::begin(out),std::end(out),0xcc);
+        std::fill(std::begin(out),std::end(out),std::uint8_t{0xcc});
         for(double height:{4.+std::ldexp(1.,-23),4.-std::ldexp(1.,-23)}) {
             check(!h_extrema_real_mask_into(a,b,height,ReconstructionMethod::dilation,{out,3}).admitted);
             check(out[0]==0xcc && out[1]==0xcc && out[2]==0xcc);
@@ -107,7 +107,7 @@ template<class T> void subnormal_and_state() {
     check(out[0]==1 && out[1]==1 && out[2]==0 && out[3]==0);
     check(std::fetestexcept(FE_ALL_EXCEPT)==flags && std::fegetround()==round);
     std::feclearexcept(FE_ALL_EXCEPT);
-    std::fill(std::begin(out),std::end(out),0xcc);
+    std::fill(std::begin(out),std::end(out),std::uint8_t{0xcc});
     for(int mode:{FE_DOWNWARD,FE_UPWARD,FE_TOWARDZERO}) {
         check(std::fesetround(mode)==0);
         check(!h_extrema_real_mask_into(a,b,0.,ReconstructionMethod::dilation,{out,4}).admitted);
@@ -137,6 +137,58 @@ void wide_integer_rounding() {
     admitted(h_extrema_real_mask_into(a,b,1.,ReconstructionMethod::dilation,{out,2}));
     check(out[0]==0 && out[1]==1);check(std::fetestexcept(FE_ALL_EXCEPT)==flags);
     std::feclearexcept(FE_ALL_EXCEPT);
+}
+void double_rows(bool image_swapped,bool rec_swapped) {
+    constexpr std::size_t rows=3,cols=4,n=rows*cols;
+    constexpr double bound=std::numeric_limits<double>::max()/2,q=0x1p-53;
+    const double x[n]={4,4,4,4,bound,-bound,0.,-0.,3,8,2,6};
+    const double y[n]={q,2*q,3*q,0,-bound,bound,-0.,0.,1,4,-2,3};
+    const unsigned char at_four[n]={1,1,0,1,1,0,0,0,0,1,1,0};
+    const std::size_t shape[]={rows,cols};
+    for(bool reverse_image:{false,true})for(bool reverse_rec:{false,true}) {
+        constexpr std::size_t image_pitch=cols*8+3,rec_pitch=cols*8+9;
+        std::array<unsigned char,rows*image_pitch+1> image{};
+        std::array<unsigned char,rows*rec_pitch+1> rec{};
+        const auto cell=[&](auto& data,std::size_t pitch,bool reverse,std::size_t i) {
+            const auto row=reverse ? rows-1-i/cols : i/cols;
+            return data.data()+1+row*pitch+(i%cols)*8;
+        };
+        const std::ptrdiff_t si[]={std::ptrdiff_t(image_pitch)*(reverse_image ? -1 : 1),8};
+        const std::ptrdiff_t sr[]={std::ptrdiff_t(rec_pitch)*(reverse_rec ? -1 : 1),8};
+        const ReconstructionView a{cell(image,image_pitch,reverse_image,0),image.data(),image.size(),
+                                   {shape,2},{si,2},ReconstructionType::float64,image_swapped};
+        const ReconstructionView b{cell(rec,rec_pitch,reverse_rec,0),rec.data(),rec.size(),
+                                   {shape,2},{sr,2},ReconstructionType::float64,rec_swapped};
+        for(auto method:{ReconstructionMethod::dilation,ReconstructionMethod::erosion}) {
+            const bool erosion=method==ReconstructionMethod::erosion;
+            for(std::size_t i=0;i<n;++i) {
+                put(cell(image,image_pitch,reverse_image,i),bits(erosion ? y[i] : x[i]),8,image_swapped);
+                put(cell(rec,rec_pitch,reverse_rec,i),bits(erosion ? x[i] : y[i]),8,rec_swapped);
+            }
+            std::array<unsigned char,n+2> out;
+            out.fill(0xcc);
+            for(double height:{0.,4.,std::numeric_limits<double>::max()}) {
+                const auto flags=std::fetestexcept(FE_ALL_EXCEPT);
+                admitted(h_extrema_real_mask_into(a,b,height,method,{out.data()+1,n}));
+                check(std::fetestexcept(FE_ALL_EXCEPT)==flags);
+                for(std::size_t i=0;i<n;++i)
+                    check(out[i+1]==(height==0. ? i!=5 : height==4. ? at_four[i] : i==4));
+                check(out.front()==0xcc && out.back()==0xcc);
+            }
+            out.fill(0xcc);
+            for(bool change_rec:{false,true}) {
+                auto* last=change_rec ? cell(rec,rec_pitch,reverse_rec,n-1) : cell(image,image_pitch,reverse_image,n-1);
+                std::uint64_t original;std::memcpy(&original,last,8);
+                for(double bad:{std::nextafter(bound,std::numeric_limits<double>::max()),-std::numeric_limits<double>::max(),
+                                std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}) {
+                    put(last,bits(bad),8,change_rec ? rec_swapped : image_swapped);
+                    check(!h_extrema_real_mask_into(a,b,4.,method,{out.data()+1,n}).admitted);
+                    check(std::all_of(out.begin(),out.end(),[](auto byte){return byte==0xcc;}));
+                }
+                std::memcpy(last,&original,8);
+            }
+        }
+    }
 }
 void refusal_and_metadata() {
     double value=6.,rec=5.;const std::size_t shape[]={1};const std::ptrdiff_t stride[]={8};
@@ -199,6 +251,7 @@ int main() {
             for(std::size_t n=1;n<=33;++n)layouts(item.type,item.bytes,item.six,item.single,swap,reverse,n);
         rounding<float>(ReconstructionType::float16);rounding<float>(ReconstructionType::float32);rounding<double>(ReconstructionType::float64);
         subnormal_and_state<float>();subnormal_and_state<double>();wide_integer_rounding();refusal_and_metadata();
+        for(bool image_swap:{false,true})for(bool rec_swap:{false,true})double_rows(image_swap,rec_swap);
     }
     set_num_threads(1);
     std::cout<<"H-extrema real native assertions "<<assertions<<" PASS; exact rounded thresholds, all lengths1..33, endian/unaligned/reverse/broadcast, subnormals, refusal before writes, descriptor/extent and preserved FEnv; serial mask, default1; AVX2="<<has_avx2()<<'\n';

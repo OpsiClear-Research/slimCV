@@ -42,6 +42,49 @@ const std::vector<Original> originals={
 void same_plan(const DrawPolygonPlan& a,const DrawPolygonPlan& b) {
     check(a.first==b.first&&a.shape==b.shape&&a.labels==b.labels&&a.row_offsets==b.row_offsets&&a.count==b.count);
 }
+void small_plans(int workers) {
+    // 63, 64 and 65 cells. Repeating the first corner preserves the exact
+    // rectangle labels on both sides of the separate vertex limit.
+    const std::array<std::array<std::intptr_t,2>,3> shapes={{{7,9},{8,8},{5,13}}};
+    for(auto shape:shapes)for(std::size_t vertices:{7u,8u,9u}) {
+        std::vector<double> vr{3,3,5,5},vc{4,8,8,4};
+        vr.resize(vertices,3);vc.resize(vertices,4);
+        const DrawPolygonScan scan{{2,3},{2+shape[0]-1,3+shape[1]-1}};
+        DrawPolygonPlan plan;
+        const auto flags=std::fetestexcept(FE_ALL_EXCEPT);
+        check(draw_polygon_prepare({vr.data(),vc.data(),vertices},scan,plan,workers));
+        check(std::fetestexcept(FE_ALL_EXCEPT)==flags);
+        std::vector<std::intptr_t> expected_rows,expected_cols;
+        for(std::intptr_t r=0;r<shape[0];++r) {
+            check(plan.row_offsets[r]==expected_rows.size());
+            for(std::intptr_t c=0;c<shape[1];++c) {
+                const auto row=r+2,col=c+3;
+                std::uint8_t label=0;
+                if(row>=3 && row<=5 && col>=4 && col<=8) {
+                    const bool end_row=row==3 || row==5,end_col=col==4 || col==8;
+                    label=end_row && end_col ? 2 : end_row || end_col ? 3 : 1;
+                    expected_rows.push_back(row);expected_cols.push_back(col);
+                }
+                check(plan.labels[r*shape[1]+c]==label);
+            }
+        }
+        check(plan.row_offsets.back()==expected_rows.size() && plan.count==expected_rows.size());
+        std::vector<std::intptr_t> rows(plan.count),columns(plan.count);
+        draw_polygon_coords_into(plan,rows.data(),columns.data(),workers);
+        check(rows==expected_rows && columns==expected_cols);
+    }
+    const double line_rows[]={4,4,4},line_cols[]={4,6,8};
+    DrawPolygonPlan line;
+    check(draw_polygon_prepare({line_rows,line_cols,3},{{4,4},{4,9}},line,workers));
+    check(line.labels==std::vector<std::uint8_t>({2,0,2,0,2,0}));
+    check(line.row_offsets==std::vector<std::size_t>({0,3}));
+    // Nonintegral crossings raise inexact inside the classifier.
+    const double corners[]={0,3,0},columns[]={0,1,2};
+    const auto flags=std::fetestexcept(FE_ALL_EXCEPT);
+    DrawPolygonPlan triangle;
+    check(draw_polygon_prepare({corners,columns,3},{{0,0},{3,2}},triangle,workers));
+    check(std::fetestexcept(FE_ALL_EXCEPT)==flags);
+}
 void saved(int workers) {
     for(const auto& spec:originals) {
         std::cout<<"saved "<<spec.id<<" worker="<<workers<<'\n';
@@ -174,7 +217,7 @@ int main(int argc,char** argv) {
 #endif
     }) {
         set_num_threads(workers);const auto snapshot=get_num_threads();
-        if(argc==1){saved(snapshot);analytic(snapshot);refusals(snapshot);}
+        if(argc==1){saved(snapshot);analytic(snapshot);small_plans(snapshot);refusals(snapshot);}
         mxcsr_boundary(snapshot);
         check(get_num_threads()==workers&&std::fegetround()==FE_TONEAREST&&std::fetestexcept(FE_ALL_EXCEPT)==flags);
     }

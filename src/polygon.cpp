@@ -68,6 +68,23 @@ template<class F> void run(std::size_t count, int workers, F body) {
 }
 
 void rasterize_polygon(const PolygonView& polygon, DrawPolygonPlan& plan, int workers) {
+    if (workers == 1 && plan.labels.size() <= 64 && polygon.vertices <= 8) {
+        Capture capture(FE_TONEAREST);
+        if (!capture.valid()) throw std::runtime_error("cannot capture polygon floating environment");
+        const auto width = plan.shape[1];
+        for (std::size_t row = 0; row < plan.shape[0]; ++row) {
+            const double y = double(plan.first[0] + std::intptr_t(row));
+            std::size_t found = 0;
+            for (std::size_t col = 0; col < width; ++col) {
+                const double x = double(plan.first[1] + std::intptr_t(col));
+                const auto label = polygon_label(polygon, x, y);
+                plan.labels[row * width + col] = label;
+                found += label != 0;
+            }
+            plan.row_offsets[row + 1] = found;
+        }
+        return;
+    }
     struct Edge {
         std::size_t low, high;
     };

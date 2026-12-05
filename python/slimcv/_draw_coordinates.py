@@ -6,10 +6,13 @@ the source bounding-box and scalar NumPy trig stages; C++ owns the admitted
 distance predicate and ordered emission. BSD source attribution is retained
 in third_party/scikit-image-LICENSE.txt.
 """
+import sys
 import numpy as np
 from . import _core
 
 _INTEGER_TYPES=(int,bool,np.int8,np.int16,np.int32,np.int64,np.uint8,np.uint16,np.uint32,np.uint64)
+_COORD_MAX = sys.maxsize
+_COORD_MIN = -sys.maxsize - 1
 
 
 def _numpy_profile():
@@ -23,13 +26,18 @@ def _numpy_profile():
 
 
 def line(r0,c0,r1,c1):
-    native_result=None
-    if all(type(value)in _INTEGER_TYPES for value in(r0,c0,r1,c1)):
+    native_result = None
+    if type(r0) is int and type(c0) is int and type(r1) is int and type(c1) is int:
+        if (_COORD_MIN <= r0 <= _COORD_MAX and _COORD_MIN <= c0 <= _COORD_MAX
+                and _COORD_MIN <= r1 <= _COORD_MAX and _COORD_MIN <= c1 <= _COORD_MAX):
+            native_result = _core.draw_line(r0, c0, r1, c1, _core.get_num_threads())
+    elif all(type(value)in _INTEGER_TYPES for value in(r0,c0,r1,c1)):
         prepared=tuple(int(value)for value in(r0,c0,r1,c1))
         if all(-(1<<63)<=value<(1<<63)for value in prepared):
             native_result=_core.draw_line(*prepared,_core.get_num_threads())
-            if native_result is not None:
-                return tuple(np.asarray(memoryview(value))for value in native_result)
+    if native_result is not None:
+        rows, columns = native_result
+        return np.asarray(memoryview(rows)), np.asarray(memoryview(columns))
     # Explicit provider for unassessed conversion/protocol/unsafe arithmetic
     # partitions, not forwarding of an admitted native line.
     from skimage.draw._draw import _line

@@ -67,14 +67,19 @@ def draw_multiblock_lbp(image,r,c,width,height,lbp_code=0,
                        color_less_block=(0,0.69,0.96),alpha=0.5):
     greater=np.asarray(color_greater_block,dtype=np.float64)
     less=np.asarray(color_less_block,dtype=np.float64)
-    copied=np.copy(image)
-    gray=len(image.shape)<3
-    if gray:
-        # Source np.stack asks each of its three argument protocols in order;
-        # only coercion is provided here, C++ owns actual gray replication.
-        planes=[np.asanyarray(image)for _ in range(3)]
-        source=planes[0]
-    else:source=copied
+    if type(image) is np.ndarray and len(image.shape) < 3:
+        gray = True
+        copied = None
+        source = image
+    else:
+        copied = np.copy(image)
+        gray = len(image.shape) < 3
+        if gray:
+            # Match np.stack's three ordered coercions for array-like inputs.
+            planes = [np.asanyarray(image) for _ in range(3)]
+            source = planes[0]
+        else:
+            source = copied
     if source.dtype.kind not in 'biuf':raise ValueError(f'Cannot convert from {source.dtype.name} to float64.')
     # Plain native RGB buffers can keep NumPy's already-owned K-order copy.
     # Tagged/swapped/half/subclass/protocol storage keeps the general path.

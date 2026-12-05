@@ -2,6 +2,7 @@
 #include "execution.hpp"
 #include "slimcv/runtime.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -22,6 +23,27 @@ void small_scalar(const MapArrayInput& input,MapArrayOutput output,
         std::memcpy(static_cast<char*>(output.data)+std::ptrdiff_t(i)*output.stride,value,Bytes);
     }
 }
+}
+
+void map_array_u8_u16_into(std::span<const std::uint8_t> indices,
+    const std::uint8_t* keys, std::ptrdiff_t key_stride, const void* values,
+    std::ptrdiff_t value_stride, std::size_t key_count, void* output, int workers) {
+    if (indices.empty()) return;
+    const std::vector<std::uint8_t> snapshot(indices.begin(), indices.end());
+    std::array<std::uint16_t, 256> lut{};
+    const auto* value_data = static_cast<const unsigned char*>(values);
+    for (std::size_t k = 0; k < key_count; ++k) {
+        const auto key = keys[std::ptrdiff_t(k) * key_stride];
+        std::memcpy(&lut[key], value_data + std::ptrdiff_t(k) * value_stride, sizeof(lut[key]));
+    }
+    auto* destination = static_cast<unsigned char*>(output);
+    const int threads = indices.size() >= parallel_min ? workers : 1;
+    partition(indices.size(), threads, [&](auto begin, auto end, auto) {
+        for (auto i = begin; i < end; ++i) {
+            const auto value = lut[snapshot[i]];
+            std::memcpy(destination + i * sizeof(value), &value, sizeof(value));
+        }
+    });
 }
 
 void map_array_into(const MapArrayInput& input,MapArrayOutput output,int workers) {

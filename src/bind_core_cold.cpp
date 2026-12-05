@@ -367,6 +367,37 @@ bindings::array allocate_distance_result(const bindings::array& first, const bin
     return out;
 }
 
+bindings::array convert_array(const bindings::array& image, const bindings::dtype& dtype,
+                              slimcv::ConversionInfo& info) {
+    bindings::check_array_storage_with_buffers(image);
+    const auto in_dtype = image.dtype();
+    const auto source_type = pixel_type(in_dtype), target_type = pixel_type(dtype);
+    const bool physical_fortran = (image.flags() & bindings::array::f_style) &&
+        !bindings::is_c_contiguous(image) && (target_type == slimcv::PixelType::boolean ||
+        (source_type == slimcv::PixelType::uint16 && target_type == slimcv::PixelType::int16));
+    auto input = physical_fortran ? image : bindings::array::ensure(image, bindings::array::c_style);
+    if (!input) throw nb::type_error("unable to make input contiguous");
+    if (!bindings::is_aligned(input))
+        input = bindings::copy_array(input, physical_fortran ? bindings::ArrayOrder::fortran : bindings::ArrayOrder::c);
+    const bindings::ValidatedView view(input, in_dtype, "convert input changed during allocation",
+        {.match_strides=true, .match_data=true, .require_c_style=!physical_fortran});
+    const int rank = int(view.ndim());
+    auto output = physical_fortran ? bindings::empty_f_array(dtype, view.shape_data(), rank, true)
+                                   : bindings::empty_c_array(dtype, view.shape_data(), rank);
+    view.validate();
+    const auto* source = input.data();
+    auto* destination = output.mutable_data();
+    const auto count = std::size_t(input.size());
+    {
+        nb::gil_scoped_release release;
+        info = slimcv::convert_into(source, destination, count, source_type, target_type);
+    }
+    // Only scaled uint16 -> int16 changes from physical F order to C order.
+    if (physical_fortran && target_type == slimcv::PixelType::int16 && !info.downcast_without_scaling)
+        output = bindings::copy_array(output);
+    return output;
+}
+
 } // namespace
 
 void bind_core_cold(nb::module_& m) {
@@ -875,35 +906,16 @@ void bind_core_cold(nb::module_& m) {
         return output;
     },nb::arg("image"),nb::arg("operation"));
     m.def("convert", [](slimcv::bindings::array image, slimcv::bindings::dtype dtype) {
-        check_array_storage_with_buffers(image);
-        const auto in_dtype = image.dtype();
-        const auto source_type = pixel_type(in_dtype), target_type = pixel_type(dtype);
-        const bool physical_fortran = (image.flags()&slimcv::bindings::array::f_style) && !(image.flags()&slimcv::bindings::array::c_style)
-            && (target_type==slimcv::PixelType::boolean ||
-                (source_type==slimcv::PixelType::uint16 && target_type==slimcv::PixelType::int16));
-        auto input = physical_fortran ? image : slimcv::bindings::array::ensure(image,slimcv::bindings::array::c_style);
-        if (!input) throw nb::type_error("unable to make input contiguous");
-        if (!bindings::is_aligned(input))
-            input = bindings::copy_array(input, physical_fortran ? bindings::ArrayOrder::fortran : bindings::ArrayOrder::c);
-        const bindings::ValidatedView input_view(input, in_dtype, "convert input changed during allocation",
-            {.require_c_style=!physical_fortran});
-        // Allocate in the input's physical order without reading any pixels.
-        // Boolean comparison and unscaled narrowing preserve upstream F order.
-        slimcv::bindings::array output = physical_fortran
-            ? bindings::empty_f_array(dtype, input_view.shape_data(), int(input_view.ndim()), true)
-            : bindings::empty_c_array(dtype, input_view.shape_data(), int(input_view.ndim()));
-        input_view.validate();
-        const auto* source = input.data(); auto* destination = output.mutable_data();
-        const auto n = static_cast<std::size_t>(input.size());
         slimcv::ConversionInfo info;
-        { nb::gil_scoped_release release; info = slimcv::convert_into(source,destination,n,source_type,target_type); }
-        // Upstream's scaled uint16 -> int16 branch explicitly allocates C order.
-        if(physical_fortran && target_type==slimcv::PixelType::int16 && !info.downcast_without_scaling)
-            output=bindings::copy_array(output);
-        const bool unsigned_input = input.dtype().kind() == 'u';
+        const bool unsigned_input = image.dtype().kind() == 'u';
+        auto output = convert_array(image, dtype, info);
         nb::object maximum = unsigned_input ? nb::object(nb::int_(info.maximum_unsigned)) : nb::object(nb::int_(info.maximum_signed));
         return nb::make_tuple(std::move(output),info.downcast_without_scaling,info.nan_to_integer,info.floating_overflow,info.floating_underflow,info.invalid_float_cast,maximum);
     },nb::arg("image"),nb::arg("dtype"));
+    m.def("_convert_bool", [](const bindings::array& image) {
+        slimcv::ConversionInfo info;
+        return convert_array(image, bindings::dtype::of<bool>(), info);
+    },nb::arg("image").noconvert());
     m.def("histogram_u8", [](slimcv::bindings::array image, bool full_range, bool normalize, bool cumulative) -> nb::tuple {
         check_array_storage_with_buffers(image);
         if (!image.size()) throw nb::value_error("image must be nonempty");

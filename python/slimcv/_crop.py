@@ -10,6 +10,10 @@ from . import _core
 
 def crop(ar, crop_width, copy=False, order='K'):
     ar = np.array(ar, copy=False)
+    if (type(crop_width) is int and crop_width == 0 and copy is False
+            and type(ar) is np.ndarray and ar.ndim and ar.size
+            and ar.flags.c_contiguous and ar.dtype.kind in 'biufc'):
+        return _core.crop_view(ar, (slice(None),) * ar.ndim)
 
     if isinstance(crop_width, Integral):
         crops = [[crop_width, crop_width]] * ar.ndim

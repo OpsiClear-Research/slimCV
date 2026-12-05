@@ -3,6 +3,7 @@ import importlib.util
 import inspect
 import json
 import sys
+import warnings
 from pathlib import Path
 import numpy as np
 import pytest
@@ -862,3 +863,151 @@ def test_installed_haar_pipeline_can_swap_backend():
             assert_default_parity(api, image.dtype, value, reference)
     finally:
         xx.set_fallback_enabled(previous)
+
+
+def test_map_array_byte_lookup_aliasing_and_shape_warning():
+    storage = np.arange(56, dtype=np.uint8)
+    indices = storage[2:26].reshape(4, 6)
+    output = np.ndarray(indices.shape, dtype=np.uint16, buffer=storage, offset=3)
+    keys = np.array([3, 17, 3, 255], dtype=np.uint8)[::-1]
+    values = output.ravel()[6:2:-1]
+    values[:] = [65535, 41, 1025, 32769]
+    table = np.zeros(256, np.uint16)
+    for key, value in zip(keys, values):
+        table[key] = value
+    expected = table[indices]
+    before = storage.copy()
+
+    with warnings.catch_warnings(record=True) as reference_notices:
+        warnings.simplefilter('always')
+        view = output.view()
+        view.shape = (-1,)
+    with warnings.catch_warnings(record=True) as notices:
+        warnings.simplefilter('always')
+        result = xx.util.map_array(indices, keys, values, out=output)
+    assert [(w.category, str(w.message)) for w in notices] == [
+        (w.category, str(w.message)) for w in reference_notices]
+    assert result is output
+    np.testing.assert_array_equal(result, expected)
+    np.testing.assert_array_equal(storage[:3], before[:3])
+    np.testing.assert_array_equal(storage[3 + output.nbytes:], before[3 + output.nbytes:])
+
+    overlapping = np.ndarray((indices.size,), np.uint16, buffer=storage, strides=(1,))
+    before = storage.copy()
+    with pytest.raises(ValueError, match='overlapping map output'):
+        xx.util.map_array(indices.ravel(), keys, values, out=overlapping)
+    np.testing.assert_array_equal(storage, before)
+
+
+def test_slice_default_axes_indexes_once_before_copy_truth(monkeypatch):
+    image = np.arange(20).reshape(4, 5)
+    events = []
+    original = xx._core.util_slice_view
+
+    def view(array, slices):
+        events.append('index')
+        return original(array, slices)
+
+    class Copy:
+        def __bool__(self):
+            events.append('copy')
+            return True
+
+    monkeypatch.setattr(xx._core, 'util_slice_view', view)
+    assert xx.util.slice_along_axes(image, [], copy=Copy()) is image and not events
+    result = xx.util.slice_along_axes(image, [(-3, -1)], copy=Copy())
+    assert events == ['index', 'copy']
+    np.testing.assert_array_equal(result, image[1:3])
+    assert result.flags.owndata
+    with pytest.raises(ZeroDivisionError):
+        xx.util.slice_along_axes(image[:0], ((-1, 0),), copy=Copy())
+    with pytest.raises(ValueError, match='More .* than available axes'):
+        xx.util.slice_along_axes(image, [(0, 1)] * 3, copy=Copy())
+    assert events == ['index', 'copy']
+
+
+def test_crop_zero_preserves_view_scalar_and_copy_protocol(monkeypatch):
+    image = np.arange(30, dtype=np.int16).reshape(6, 5)[1:5]
+    image.flags.writeable = False
+    original = xx._core.crop_view
+    indices = []
+
+    def view(array, slices):
+        indices.append(slices)
+        return original(array, slices)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(xx._core, 'crop_view', view)
+        result = xx.util.crop(image, 0, order=object())
+    assert indices == [(slice(None), slice(None))]
+    assert result is not image and result.base is image.base
+    assert result.strides == image.strides and not result.flags.writeable
+    np.testing.assert_array_equal(result, image)
+    scalar = xx.util.crop(np.array(7, np.int16), 0)
+    assert type(scalar) is np.int16 and scalar == 7
+    calls = []
+
+    class Copy:
+        def __bool__(self):
+            calls.append(True)
+            return True
+
+    copied = xx.util.crop(image, 0, copy=Copy(), order='F')
+    assert calls == [True] and copied.flags.owndata and copied.flags.f_contiguous
+    np.testing.assert_array_equal(copied, image)
+
+
+@pytest.mark.parametrize('coordinates', [
+    (0, 0, 0, 0), (-3, 6, 3, 3), (0, 0, 2, 4), (2, 4, 0, 0),
+    (True, np.int16(3), 5, np.uint8(1)),
+])
+def test_line_integer_views_and_endpoint_ties(coordinates):
+    actual = xx.draw.line(*coordinates)
+    expected = reference_draw.line(*coordinates)
+    assert type(actual) is tuple and len(actual) == 2
+    for values, reference in zip(actual, expected):
+        np.testing.assert_array_equal(values, reference)
+        assert values.dtype == np.intp and values.flags.writeable and not values.flags.owndata
+        assert type(values.base) is memoryview
+    actual[0][0] = 19
+    assert actual[1][0] == coordinates[1]
+
+
+@pytest.mark.parametrize('coordinate', [1 << 100, object()])
+def test_line_outside_native_coordinates_calls_provider_once(coordinate, monkeypatch):
+    from skimage.draw import _draw
+    calls = []
+    marker = object()
+
+    def provider(*args):
+        calls.append(args)
+        return marker
+
+    monkeypatch.setattr(_draw, '_line', provider)
+    assert xx.draw.line(coordinate, 1, 2, 3) is marker
+    assert calls == [(coordinate, 1, 2, 3)]
+
+
+@pytest.mark.parametrize('rank', [2, 3])
+def test_regionprops_slice_geometry_and_mutable_public_region(rank):
+    labels = np.array([[0, 3, 0, 0], [1, 3, 0, 1], [0, 0, 0, 0]], dtype=np.int16)
+    if rank == 3:
+        labels = np.stack((labels, labels))
+    prepare = xx._core.regionprops_state_prepare
+    _, bounds = prepare(labels)
+    _, geometry = prepare(labels, as_slices=True)
+    _, again = prepare(labels, as_slices=True)
+    expected = [(label, tuple(slice(a, b) for a, b in zip(start, stop))) for label, start, stop in bounds]
+    assert geometry == again == expected and [label for label, _ in geometry] == [1, 3]
+    for (_, slices), (_, others) in zip(geometry, again):
+        assert slices is not others and all(a is not b and a.step is None for a, b in zip(slices, others))
+    options = dict(cache=False, spacing=(2,) * rank, offset=(1,) * rank)
+    actual = xx.measure.regionprops(labels, **options)
+    reference = reference_measure.regionprops(labels, **options)
+    assert [(p.label, p.slice) for p in actual] == expected
+    assert actual[0]._label_image is labels
+    for regions in (actual, reference):
+        regions[0].label = regions[1].label
+        regions[0].slice = regions[1].slice
+    np.testing.assert_array_equal(actual[0].image, reference[0].image)
+    np.testing.assert_array_equal(actual[0].coords, reference[0].coords)

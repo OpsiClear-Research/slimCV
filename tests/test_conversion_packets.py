@@ -79,3 +79,39 @@ def test_fortran_signed_conversion_output_layout(maximum,unaligned):
         warnings.simplefilter('ignore')
         expected=reference.img_as_int(image);actual=xx.util.img_as_int(image)
     assert actual.strides==expected.strides
+
+
+def test_bool_array_only_entry_scalar_and_identity(monkeypatch):
+    def boxed(*args):
+        pytest.fail("img_as_bool called the boxed conversion entry")
+
+    monkeypatch.setattr(xx._core, 'convert', boxed)
+    image = np.asfortranarray([[0.5, np.nextafter(0.5, 1.)], [np.nan, -1.]])
+    expected = image > 0.5
+    native = xx._core._convert_bool(image)
+    actual = xx.util.img_as_bool(image, force_copy=True)
+    for result in (native, actual):
+        assert type(result) is np.ndarray and result.flags.owndata
+        assert result.strides == expected.strides
+        np.testing.assert_array_equal(result, expected)
+    scalar = xx.util.img_as_bool(np.array(0.5))
+    assert type(scalar) is np.bool_ and not scalar
+    assert xx.util.img_as_bool(expected) is expected
+    copied = xx.util.img_as_bool(expected, force_copy=True)
+    assert not np.shares_memory(copied, expected)
+    np.testing.assert_array_equal(copied, expected)
+
+
+@pytest.mark.parametrize('dtype', [np.dtype('f8').newbyteorder('S'), np.float16, np.complex64])
+def test_bool_unadmitted_input_keeps_provider(dtype, monkeypatch):
+    image = np.array([0, 1], dtype=dtype)
+    calls = []
+    marker = object()
+
+    def provider(module, name, argument, force_copy):
+        calls.append((module, name, argument is image, force_copy))
+        return marker
+
+    monkeypatch.setattr(xx.util, 'fallback', provider)
+    assert xx.util.img_as_bool(image, force_copy=True) is marker
+    assert calls == [('util', 'img_as_bool', True, True)]

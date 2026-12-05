@@ -7,6 +7,7 @@
 #include <cfenv>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -144,6 +145,31 @@ bool contiguous(const ReconstructionView& v) {
     for(std::size_t d=v.shape.size;d-->0;){if(v.shape.data[d]>1 && v.strides.data[d]!=std::ptrdiff_t(step))return false;step=mul(step,v.shape.data[d]);}
     return true;
 }
+template<class T> T contiguous_value(const ReconstructionView& view,std::size_t i) {
+    T value;
+    std::memcpy(&value,static_cast<const unsigned char*>(view.data)+i*sizeof(T),sizeof(T));
+    return value;
+}
+template<class T> bool ordered_floats(const ReconstructionView& seed,const ReconstructionView& mask,
+                                      std::size_t size,bool erosion) {
+    for(std::size_t i=0;i<size;++i) {
+        const T a=contiguous_value<T>(seed,i),b=contiguous_value<T>(mask,i);
+        // The source rejects a strict violation. Either operand may be NaN.
+        if(erosion ? b>a : a>b)return false;
+    }
+    return true;
+}
+template<class UInt> bool has_negative_zero(const ReconstructionView& view,std::size_t size) {
+    constexpr UInt negative_zero=UInt{1}<<(std::numeric_limits<UInt>::digits-1);
+    for(std::size_t i=0;i<size;++i)
+        if(contiguous_value<UInt>(view,i)==negative_zero)return true;
+    return false;
+}
+[[noreturn]] void reject_order(bool erosion) {
+    throw std::invalid_argument(erosion
+        ? "Intensity of seed image must be greater than that of the mask image for reconstruction by erosion."
+        : "Intensity of seed image must be less than that of the mask image for reconstruction by dilation.");
+}
 bool byte_type(ReconstructionType t){return t==ReconstructionType::uint8 || t==ReconstructionType::boolean;}
 struct Environment {
     fenv_t saved{};
@@ -169,6 +195,8 @@ template<class T> std::uint64_t key(T v,bool erosion) {
 }
 unsigned bit_width(std::uint64_t u) {unsigned n=0;if(u>>32){u>>=32;n+=32;}if(u>>16){u>>=16;n+=16;}if(u>>8){u>>=8;n+=8;}if(u>>4){u>>=4;n+=4;}if(u>>2){u>>=2;n+=2;}if(u>>1){u>>=1;++n;}return n+unsigned(u!=0);}
 template<class T> struct Queue {
+    // A bucket head has no predecessor, but is still active.
+    static constexpr std::size_t bucket_head=absent-1;
     T* out;const std::size_t* map;std::size_t* nodes;std::size_t* prev;std::size_t* heads;
     std::size_t count,head_count;std::uint64_t last=0;ReconstructionQueue kind;bool erosion;
     T value(std::size_t n)const{return out[map[n]];}
@@ -182,9 +210,29 @@ template<class T> struct Queue {
     bool better(std::size_t a,std::size_t b)const {auto x=priority(a),y=priority(b);return x>y || (x==y && a<b);}
     void exchange(std::size_t a,std::size_t b){std::swap(nodes[a],nodes[b]);prev[nodes[a]]=a;prev[nodes[b]]=b;}
     void down(std::size_t i){for(;;){auto c=2*i+1;if(c>=count)return;if(c+1<count && better(nodes[c+1],nodes[c]))++c;if(!better(nodes[c],nodes[i]))return;exchange(i,c);i=c;}}
-    void link(std::size_t n){auto b=bucket(n);nodes[n]=heads[b];prev[n]=absent;if(heads[b]!=absent)prev[heads[b]]=n;heads[b]=n;}
-    void unlink(std::size_t n){auto b=bucket(n),p=prev[n],q=nodes[n];if(p==absent)heads[b]=q;else nodes[p]=q;if(q!=absent)prev[q]=p;nodes[n]=prev[n]=absent;}
-    void initialize() {
+    void link(std::size_t n) {
+        const auto b=bucket(n);
+        nodes[n]=heads[b];
+        prev[n]=bucket_head;
+        if(heads[b]!=absent)prev[heads[b]]=n;
+        heads[b]=n;
+    }
+    void unlink(std::size_t n,std::size_t b) {
+        const auto previous=prev[n],next=nodes[n];
+        if(previous==bucket_head)heads[b]=next;
+        else nodes[previous]=next;
+        if(next!=absent)prev[next]=previous;
+        nodes[n]=prev[n]=absent;
+    }
+    void insert(std::size_t n){link(n);++count;}
+    void initialize_sparse(std::size_t size,std::uint64_t highest_priority) {
+        count=0;
+        last=highest_priority;
+        std::fill_n(heads,head_count,absent);
+        std::fill_n(prev,size,absent);
+    }
+    void initialize(std::size_t size) {
+        count=size;
         if(kind==ReconstructionQueue::indexed_heap){for(std::size_t i=0;i<count;++i){nodes[i]=i;prev[i]=i;}for(auto i=count/2;i-->0;)down(i);return;}
         std::fill(heads,heads+head_count,absent);
         for(std::size_t i=0;i<count;++i)last=std::max(last,(kind==ReconstructionQueue::bucket8 || kind==ReconstructionQueue::bucket16) ? std::uint64_t(bucket(i)) : priority(i));
@@ -200,11 +248,17 @@ template<class T> struct Queue {
             auto n=heads[b];heads[b]=absent;last=next_last;
             while(n!=absent){auto following=nodes[n];link(n);n=following;}b=0;
         }
-        auto n=heads[b];unlink(n);--count;return n;
+        const auto n=heads[b];
+        unlink(n,b);
+        --count;
+        return n;
     }
-    void raise(std::size_t n,T v) {
-        if(kind==ReconstructionQueue::indexed_heap){auto i=prev[n];out[map[n]]=v;while(i && better(nodes[i],nodes[(i-1)/2])){auto p=(i-1)/2;exchange(i,p);i=p;}return;}
-        unlink(n);out[map[n]]=v;link(n);
+    void raise(std::size_t n,std::size_t padded,T v) {
+        if(kind==ReconstructionQueue::indexed_heap){auto i=prev[n];out[padded]=v;while(i && better(nodes[i],nodes[(i-1)/2])){auto p=(i-1)/2;exchange(i,p);i=p;}return;}
+        if(prev[n]==absent)++count;
+        else unlink(n,bucket(n)); // The old value identifies the bucket to unlink from.
+        out[padded]=v;
+        link(n);
     }
 };
 }
@@ -214,6 +268,12 @@ bool reconstruction_ordered(const ReconstructionView& seed,const ReconstructionV
     if(seed.shape.size!=mask.shape.size)throw std::invalid_argument("reconstruction seed/mask shape mismatch");
     for(std::size_t d=0;d<seed.shape.size;++d)if(seed.shape.data[d]!=mask.shape.data[d])throw std::invalid_argument("reconstruction seed/mask shape mismatch");
     if(method!=ReconstructionMethod::dilation && method!=ReconstructionMethod::erosion)throw std::invalid_argument("invalid reconstruction method");
+    if(seed.type==mask.type && (seed.type==ReconstructionType::float32 || seed.type==ReconstructionType::float64)
+       && contiguous(seed) && contiguous(mask)) {
+        const bool erosion=method==ReconstructionMethod::erosion;
+        return seed.type==ReconstructionType::float32 ? ordered_floats<float>(seed,mask,n,erosion)
+                                                      : ordered_floats<double>(seed,mask,n,erosion);
+    }
     for(std::size_t i=0;i<n;++i){auto a=number(seed,i),b=number(mask,i);if(method==ReconstructionMethod::dilation ? greater(a,b) : greater(b,a))return false;}
     return true;
 }
@@ -223,6 +283,11 @@ bool reconstruction_negative_zero(const ReconstructionView& seed,const Reconstru
     for(const auto* v:{&seed,&mask}) {
         const auto n=elements(*v);extent(*v);
         if(v->type!=ReconstructionType::float16 && v->type!=ReconstructionType::float32 && v->type!=ReconstructionType::float64)continue;
+        if(seed.type==mask.type && v->type!=ReconstructionType::float16 && contiguous(*v)) {
+            if(v->type==ReconstructionType::float32 ? has_negative_zero<std::uint32_t>(*v,n)
+                                                    : has_negative_zero<std::uint64_t>(*v,n))return true;
+            continue;
+        }
         for(std::size_t i=0;i<n;++i){auto x=number(*v,i).f;if(x==0 && std::signbit(x))return true;}
     }
     return false;
@@ -247,7 +312,68 @@ ReconstructionRequirements reconstruction_requirements(const ReconstructionView&
     r.queue=requested;return r;
 }
 namespace {
-template<class T> ReconstructionInfo execute(const ReconstructionView& seed,const ReconstructionView& mask,const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& b,ReconstructionZero z,const ReconstructionRequirements& r,int limit) {
+// "weaker" orders finite canonical values by propagation priority. With that
+// order, max spreads a value and min clips it to the destination's mask.
+template<class T,class Compare>
+void prepare_eight_neighbors(Queue<T>& queue,const T* bounds,const ReconstructionBuffers& b,
+                             std::size_t rows,std::size_t columns,Compare weaker) {
+    const auto pitch=columns+2;
+    auto* interior=queue.out+pitch+1;
+    T strongest_seed=interior[0],weakest_mask=bounds[0];
+    bool equal=true;
+    for(std::size_t r=0;r<rows;++r) {
+        const T* row=interior+r*pitch;
+        const T* mask=bounds+r*columns;
+        for(std::size_t c=0;c<columns;++c) {
+            equal &= row[c]==mask[c];
+            strongest_seed=std::max(strongest_seed,row[c],weaker);
+            weakest_mask=std::min(weakest_mask,mask[c],weaker);
+        }
+    }
+    if(equal)return;
+    if(!weaker(weakest_mask,strongest_seed)) {
+        for(std::size_t r=0;r<rows;++r)std::fill_n(interior+r*pitch,columns,strongest_seed);
+        return;
+    }
+
+    // Each Vincent pass reads only the real neighbors preceding the pixel
+    // in that traversal, including the two diagonals on the preceding row.
+    for(bool reverse:{false,true}) {
+        for(std::size_t i=0;i<rows;++i) {
+            const auto r=reverse ? rows-1-i : i;
+            T* row=interior+r*pitch;
+            const T* preceding=i==0 ? nullptr : (reverse ? row+pitch : row-pitch);
+            const T* mask=bounds+r*columns;
+            for(std::size_t j=0;j<columns;++j) {
+                const auto c=reverse ? columns-1-j : j;
+                T value=row[c];
+                if(j)value=std::max(value,row[reverse ? c+1 : c-1],weaker);
+                if(preceding) {
+                    value=std::max(value,preceding[c],weaker);
+                    if(c)value=std::max(value,preceding[c-1],weaker);
+                    if(c+1<columns)value=std::max(value,preceding[c+1],weaker);
+                }
+                row[c]=std::min(value,mask[c],weaker);
+            }
+        }
+    }
+
+    queue.initialize_sparse(rows*columns,key(strongest_seed,queue.erosion));
+    for(std::size_t node=0;node<rows*columns;++node) {
+        const auto p=std::ptrdiff_t(queue.map[node]);
+        const T current=queue.out[p];
+        for(std::size_t k=0;k<8;++k) {
+            const auto dest=p+b.neighbors.data[k];
+            const auto other=b.from_padded.data[dest];
+            if(other!=absent && weaker(queue.out[dest],current) && weaker(queue.out[dest],bounds[other])) {
+                queue.insert(node);
+                break;
+            }
+        }
+    }
+}
+
+template<class T> ReconstructionInfo execute(const ReconstructionView& seed,const ReconstructionView& mask,const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& b,ReconstructionZero z,const ReconstructionRequirements& r,int limit,bool automatic) {
     Environment environment;environment.check();const bool erosion=method==ReconstructionMethod::erosion;
     std::array<Range,8> writable={span(b.output,r.output_bytes),span(b.mask,r.mask_bytes),span(b.to_padded,r.samples),span(b.from_padded,r.padded_samples),span(b.queue,r.samples),span(b.position,r.samples),span(b.heads,r.bucket_heads),span(b.neighbors,r.neighbor_capacity)};
     if(reinterpret_cast<std::uintptr_t>(b.output.data)%alignof(T) || reinterpret_cast<std::uintptr_t>(b.mask.data)%alignof(T))throw std::invalid_argument("unaligned reconstruction floating workspace");
@@ -257,23 +383,44 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
     bool integer_fast=false;
     bool order_simd=false;
 #ifdef SLIMCV_AVX2
-    if(std::is_same<T,double>::value && has_avx2() && seed.type==mask.type && contiguous(seed) && contiguous(mask)) {
-        bool ordered=true;
-        if(seed.type==ReconstructionType::uint8) {integer_fast=true;ordered=detail::reconstruction_order_u8(static_cast<const std::uint8_t*>(seed.data),static_cast<const std::uint8_t*>(mask.data),r.samples,erosion);}
-        else if(seed.type==ReconstructionType::uint16 && reinterpret_cast<std::uintptr_t>(seed.data)%2==0 && reinterpret_cast<std::uintptr_t>(mask.data)%2==0) {integer_fast=true;ordered=detail::reconstruction_order_u16(static_cast<const std::uint16_t*>(seed.data),static_cast<const std::uint16_t*>(mask.data),r.samples,erosion);}
-        if(!ordered)throw std::invalid_argument(erosion ? "Intensity of seed image must be greater than that of the mask image for reconstruction by erosion." : "Intensity of seed image must be less than that of the mask image for reconstruction by dilation.");
-        order_simd=integer_fast && r.samples>=(seed.type==ReconstructionType::uint8 ? 32u : 16u);
+    if constexpr(std::is_same_v<T,double>) {
+        if(has_avx2() && seed.type==mask.type && contiguous(seed) && contiguous(mask)) {
+            bool ordered=true;
+            if(seed.type==ReconstructionType::uint8) {
+                integer_fast=true;
+                ordered=detail::reconstruction_order_u8(static_cast<const std::uint8_t*>(seed.data),
+                    static_cast<const std::uint8_t*>(mask.data),r.samples,erosion);
+            } else if(seed.type==ReconstructionType::uint16 && reinterpret_cast<std::uintptr_t>(seed.data)%2==0
+                      && reinterpret_cast<std::uintptr_t>(mask.data)%2==0) {
+                integer_fast=true;
+                ordered=detail::reconstruction_order_u16(static_cast<const std::uint16_t*>(seed.data),
+                    static_cast<const std::uint16_t*>(mask.data),r.samples,erosion);
+            }
+            if(!ordered)reject_order(erosion);
+            order_simd=integer_fast && r.samples>=(seed.type==ReconstructionType::uint8 ? 32u : 16u);
+        }
     }
 #endif
+    const bool native_floats=seed.type==r.output_type && mask.type==r.output_type && contiguous(seed) && contiguous(mask);
     bool negative_zero=false;T pad=0;
-    if(!integer_fast)for(std::size_t i=0;i<r.samples;++i) {
+    auto record_seed_and_zeros=[&](std::size_t i,T x,T y) {
+        negative_zero|=(x==T(0) && std::signbit(x)) || (y==T(0) && std::signbit(y));
+        x=canonical(x,z);
+        if(!i || (erosion ? x>pad : x<pad))pad=x;
+    };
+    if(native_floats)for(std::size_t i=0;i<r.samples;++i) {
+        // Both inputs already have the exact output precision.
+        const T x=contiguous_value<T>(seed,i),y=contiguous_value<T>(mask,i);
+        if(!std::isfinite(x) || !std::isfinite(y))throw std::domain_error("nonfinite reconstruction input requires source provider");
+        if(erosion ? y>x : x>y)reject_order(erosion);
+        record_seed_and_zeros(i,x,y);
+    } else if(!integer_fast)for(std::size_t i=0;i<r.samples;++i) {
         const auto a=number(seed,i),c=number(mask,i);
         if((!a.integral && !std::isfinite(a.f)) || (!c.integral && !std::isfinite(c.f)))throw std::domain_error("nonfinite reconstruction input requires source provider");
-        if(erosion ? greater(c,a) : greater(a,c))throw std::invalid_argument(erosion ? "Intensity of seed image must be greater than that of the mask image for reconstruction by erosion." : "Intensity of seed image must be less than that of the mask image for reconstruction by dilation.");
+        if(erosion ? greater(c,a) : greater(a,c))reject_order(erosion);
         T x=cast<T>(a),y=cast<T>(c);
         if(!std::isfinite(x) || !std::isfinite(y))throw std::domain_error("reconstruction conversion exceeds finite output domain");
-        negative_zero|=(x==T(0) && std::signbit(x)) || (y==T(0) && std::signbit(y));
-        x=canonical(x,z);if(!i || (erosion ? x>pad : x<pad))pad=x;
+        record_seed_and_zeros(i,x,y);
     }
     if(integer_fast) {
         for(std::size_t i=0;i<r.samples;++i) {T x=seed.type==ReconstructionType::uint8 ? T(static_cast<const std::uint8_t*>(seed.data)[i]) : T(static_cast<const std::uint16_t*>(seed.data)[i]);if(!i || (erosion ? x>pad : x<pad))pad=x;}
@@ -291,13 +438,13 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
         for(std::size_t d=seed.shape.size;d-->0;) {auto c=index%f.values.shape.data[d];index/=f.values.shape.data[d];auto off=std::ptrdiff_t(c)-std::ptrdiff_t(f.offset.data[d]);center&=off==0;delta+=off*std::ptrdiff_t(stride);stride=mul(stride,seed.shape.data[d]+f.values.shape.data[d]-1);}
         if(!center)b.neighbors.data[neighbors++]=delta;
     }
-    int team=1;
 #ifdef _OPENMP
+    int team=1;
     if(r.padded_samples>=16384)team=std::min(limit,int(std::min<std::size_t>(r.padded_samples,32768)));
 #else
     (void)limit;
 #endif
-    const bool direct_copy=!negative_zero && seed.type==r.output_type && mask.type==r.output_type && contiguous(seed) && contiguous(mask);
+    const bool direct_copy=!negative_zero && native_floats;
     const auto columns = rank == 0 ? std::size_t(1) : seed.shape.data[rank - 1];
     std::atomic<bool> simd_copy_ran{false};
     auto copy_span = [&](std::size_t first, std::size_t interior, std::size_t len) {
@@ -403,16 +550,32 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
     // Potentially rounding conversions stay on the checked caller thread.
     // Worker stages perform only index stores, bit copies, and exact small-
     // unsigned-to-double conversions; stale worker FP modes cannot affect bits.
-    if(!integer_fast && !direct_copy)for(std::size_t i=0;i<r.samples;++i){out[b.to_padded.data[i]]=canonical(cast<T>(number(seed,i)),z);bounds[i]=canonical(cast<T>(number(mask,i)),z);}
-    Queue<T> q{out,b.to_padded.data,b.queue.data,b.position.data,b.heads.data,r.samples,r.bucket_heads,0,r.queue,erosion};q.initialize();
+    if(!integer_fast && !direct_copy)for(std::size_t i=0;i<r.samples;++i) {
+        const T x=native_floats ? contiguous_value<T>(seed,i) : cast<T>(number(seed,i));
+        const T y=native_floats ? contiguous_value<T>(mask,i) : cast<T>(number(mask,i));
+        out[b.to_padded.data[i]]=canonical(x,z);
+        bounds[i]=canonical(y,z);
+    }
+    Queue<T> q{out,b.to_padded.data,b.queue.data,b.position.data,b.heads.data,0,r.bucket_heads,0,r.queue,erosion};
+    if(automatic && native_floats && rank==2 && neighbors==8 &&
+       f.values.shape.data[0]==3 && f.values.shape.data[1]==3 && f.offset.data[0]==1 && f.offset.data[1]==1) {
+        if(erosion)prepare_eight_neighbors(q,bounds,b,seed.shape.data[0],columns,std::greater<T>{});
+        else prepare_eight_neighbors(q,bounds,b,seed.shape.data[0],columns,std::less<T>{});
+    } else {
+        q.initialize(r.samples);
+    }
     const auto floor=key(pad,erosion);
     while(q.count) {
-        auto node=q.pop();const T current=out[b.to_padded.data[node]];
+        const auto node=q.pop();
+        const auto p=std::ptrdiff_t(b.to_padded.data[node]);
+        const T current=out[p];
         if(key(current,erosion)==floor)break;
         for(std::size_t k=0;k<neighbors;++k) {
-            auto p=std::ptrdiff_t(b.to_padded.data[node])+b.neighbors.data[k];auto neighbor=b.from_padded.data[std::size_t(p)];if(neighbor==absent)continue;
-            T candidate=erosion ? std::max(current,bounds[neighbor]) : std::min(current,bounds[neighbor]);T previous=out[b.to_padded.data[neighbor]];
-            if(erosion ? candidate<previous : candidate>previous)q.raise(neighbor,candidate);
+            const auto dest=std::size_t(p+b.neighbors.data[k]);
+            const auto neighbor=b.from_padded.data[dest];
+            if(neighbor==absent)continue;
+            const T candidate=erosion ? std::max(current,bounds[neighbor]) : std::min(current,bounds[neighbor]);
+            if(erosion ? candidate<out[dest] : candidate>out[dest])q.raise(neighbor,dest,candidate);
         }
     }
     const bool simd_used=order_simd || simd_copy_ran.load(std::memory_order_relaxed);
@@ -422,6 +585,7 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
 ReconstructionInfo reconstruction_into(const ReconstructionView& seed,const ReconstructionView& mask,const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& buffers,ReconstructionZero zero,ReconstructionQueue requested) {
     if(method!=ReconstructionMethod::dilation && method!=ReconstructionMethod::erosion)throw std::invalid_argument("invalid reconstruction method");
     const int limit=get_num_threads();const auto r=reconstruction_requirements(seed,mask,f,requested);
-    return r.output_type==ReconstructionType::float32 ? execute<float>(seed,mask,f,method,buffers,zero,r,limit) : execute<double>(seed,mask,f,method,buffers,zero,r,limit);
+    const bool automatic=requested==ReconstructionQueue::automatic;
+    return r.output_type==ReconstructionType::float32 ? execute<float>(seed,mask,f,method,buffers,zero,r,limit,automatic) : execute<double>(seed,mask,f,method,buffers,zero,r,limit,automatic);
 }
 }

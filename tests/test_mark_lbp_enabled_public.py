@@ -31,6 +31,38 @@ def test_mark_real_public_numeric_dtype_binary_label_ownership(dtype,modules):
     assert actual.tolist()==[[[1,1,0],[1,1,0]],[[1,1,0],[1,1,0]]]and actual.flags.owndata
     assert not np.shares_memory(actual,image)and not np.shares_memory(actual,labels)
 
+
+@pytest.mark.parametrize('unaligned', [False, True])
+def test_lbp_float64_gray_replicates_raw_words_into_independent_channels(modules, unaligned):
+    _, lbp = modules
+    words = np.array([[0, 0x8000000000000000, 1],
+                      [0x7ff8000000012345, 0xfff8000000004321, 0x7ff0000000000001]],
+                     dtype=np.uint64)
+    storage = np.empty(words.nbytes + 1, np.uint8)
+    image = np.ndarray(words.shape, np.float64, buffer=storage, offset=int(unaligned))
+    image.view(np.uint64)[...] = words
+    image.flags.writeable = False
+    with np.errstate(all='raise'):
+        result = lbp.draw_multiblock_lbp(image, 0, 0, 0, 0)
+    assert result.dtype == np.float64 and result.shape == (*image.shape, 3)
+    assert result.flags.owndata and result.flags.c_contiguous and result.flags.writeable
+    assert result.base is None and not np.shares_memory(result, image)
+    for channel in range(3):
+        np.testing.assert_array_equal(result.view(np.uint64)[..., channel], words)
+    result.view(np.uint64)[0, 0, 0] = 7
+    np.testing.assert_array_equal(result.view(np.uint64)[0, 0], [7, 0, 0])
+    np.testing.assert_array_equal(image.view(np.uint64), words)
+
+
+@pytest.mark.parametrize('shape', [(0, 4), (3, 0)])
+def test_lbp_empty_float64_gray_layout(shape, modules):
+    _, lbp = modules
+    image = np.empty(shape, np.float64)
+    result = lbp.draw_multiblock_lbp(image, 0, 0, 0, 0)
+    expected = np.stack((image, image, image), axis=-1)
+    assert result.shape == expected.shape and result.strides == expected.strides
+    assert result.dtype == expected.dtype and result.flags.owndata and result.flags.writeable
+
 @pytest.mark.parametrize('partition',('rank5','swapped-labels','nonexact-wide-labels'))
 def test_mark_explicit_platform_neutral_refused_partitions(partition,modules):
     mark,_=modules;image=np.zeros((2,2),dtype=np.uint8);labels=np.array([[0,1],[1,0]],dtype=np.uint8)
