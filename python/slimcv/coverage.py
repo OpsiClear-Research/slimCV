@@ -1,0 +1,2390 @@
+"""Reviewed native dispatch entry points. Partial coverage is not full API parity."""
+
+if globals().get("__package__"):
+    from ._registry import NATIVE_FUNCTIONS, native_functions
+else:
+    # Coverage tools also execute this file directly from a source checkout.
+    from pathlib import Path as _Path
+    from runpy import run_path as _run_path
+
+    _source = _Path(globals().get("__file__", "python/slimcv/coverage.py"))
+    _registry = _run_path(str(_source.with_name("_registry.py")))
+    NATIVE_FUNCTIONS = _registry["NATIVE_FUNCTIONS"]
+    native_functions = _registry["native_functions"]
+    del _source, _registry
+
+ROLLING_KERNEL_FUNCTIONS = ('restoration.ball_kernel', 'restoration.ellipsoid_kernel')
+COORDS_MOMENTS_FUNCTIONS = ('measure.moments_coords', 'measure.moments_coords_central')
+LEVEL_SET_FUNCTIONS = ('segmentation.checkerboard_level_set', 'segmentation.disk_level_set')
+DRAW_COORDINATE_FUNCTIONS = ('draw.line','draw.rectangle','draw.disk','draw.ellipse')
+MOMENTS_FUNCTIONS = ('measure.moments', 'measure.moments_central', 'measure.centroid')
+DERIVED_MOMENTS_FUNCTIONS = ('measure.moments_normalized', 'measure.moments_hu')
+MAX_TREE_PATHS = tuple('morphology.'+name for name in (
+    'max_tree','max_tree_local_maxima','area_opening','area_closing','diameter_opening','diameter_closing'))
+
+
+def label_pair_contract(api):
+    if api not in ('metrics.adapted_rand_error','metrics.contingency_table'):raise KeyError(api)
+    return dict(api=api,implementation='native-partial',fully_native=False,
+        kernel='Bounded dense integer histogram for<=65536cells and<=N/4, exact sort fallback and finite table=None ARE scalar stages; row-identical-bit preweighted full backing plus unchanged ordered coalescer',
+        providers='NumPy reshape, isin and per-pixel normalization/FP callbacks; SciPy structural CSR/index/class factory. Unsupported contingency numeric suffix explicitly uses coordinate CSR provider without whole metric forwarding',
+        metadata='Plain integer dtype tags normalized only in internal ARE views, preserving caller words/metadata; actual eight integer widths, not floating label coverage',
+        gaps='Supplied ARE tables, VI/log2/DDOT, arbitrary nonuniform contingency weights, exceptional FENV/print-log and broad protocols remain open; full backing assessed only within admitted preweighted primitive scope',
+        workers='One shared global snapshot, default1; integer packing parallel by threshold; duplicate coalescing ordered serial',
+        performance='Prospective8case one-worker public comparison, no measurement or full qualification claimed')
+
+
+def variation_of_information_contract():
+    return dict(api='metrics.variation_of_information',implementation='native-partial',fully_native=False,
+        kernel='Owned typed CSR marginals/diagonal products/log2/reductions/ordered dots; image operation reuses current owned dense/sort counts',
+        providers='NumPy reshape/membership/weight normalization and callbacks; SciPy CSR class/index/structural representation; unassessed floating-label coordinates use named SciPy numeric suffix',
+        default_case='Six-label integer partition; integer carriers preserve dtype/metadata, noninteger nominal carriers select captured int16. No floating-label support credit; invalid floating labels remain separate provider/error domain',
+        accuracy='Seven retained numeric raw-word cases plus one exacterror/profile; larger candidate equivalence is not new original0ULP or backend proof',
+        workers='Shared default1. C++ imageSDK captures once; public count/entropy phases capture separately around provider boundaries. Ordered entropy remains serial.',
+        gaps='Broad log/reduction/BLAS/platform/error/protocol/hardwareFP and genuinewholeSDK/public-performance gates remain open',
+        performance='Four frozen one-thread allocation-inclusive executable workloads; no actual binding/cohort/timing result yet')
+
+
+def matrix_transform_contract():
+    """Partial native arithmetic, separate from owned protocol providers."""
+    return dict(api='transform.matrix_transform', implementation='native-partial',
+        interfaces={'matrix-transform-math-v1':31,'matrix-transform-math-v2':63},
+        kernel='Checked finite float64 homogeneous coordinates, rank2 coordinate tables with2..4 spatial columns; typed signed strides and original whole-copy/layout arithmetic profiles',
+        providers='Owned NumPy constructor/ones/hstack/matmul stages preserve exceptional FP, dtype, allocation, callback and protocol semantics. No upstream matrix_transform or ProjectiveTransform algorithm forwarding',
+        runtime='Exact loaded UMATH/OpenBLAS bytes, getter ownership, ILP64, unforced source-audited corename and vendor threads1; unknown/interposed runtime stays owned provider',
+        actual_runtime_evidence=('Haswell','Zen'),
+        prepared_only_runtime_evidence=('Cooperlake','SkylakeX','Prescott'),
+        wider_dtype_scope='Non-float64 matrices retain certified dyadic native scope; wider general casting remains unassessed',
+        workers='Shared sole_core global setter, default1 and optional4; packed SIMD disabled by SLIMCV_DISABLE_SIMD without changing fused arithmetic',
+        performance='Unmeasured end-to-end public pipeline; homogeneous allocation fusion remains future work')
+
+
+
+def moments_contract(api):
+    """Owned contractions with explicitly retained preparation/formula providers."""
+    if api not in MOMENTS_FUNCTIONS:
+        raise KeyError(api)
+    return dict(api=api, implementation='native-partial', entrypoints=('moments_project',),
+        kernel='Per-axis C++ float32/float64/complex64/complex128 contractions; ascending reduction with SIMD across independent outputs',
+        providers='NumPy image conversion, coordinate powers, result layout, literal owned raw-to-central analytical formulas and centroid division; no upstream moments/einsum/dot/matmul forwarding',
+        workers='One shared process-global snapshot per projection; default1; optional OpenMP by work threshold; portable builds refuse parallel workers',
+        simd='Scalar baseline; runtime AVX2 real contiguous load/broadcast paths and generic real/complex lanes; no FMA or horizontal reassociation',
+        floating_errors='Per-axis native FP capture/restore; source dot remains silent, source bmm_einsum/matmul reports flags using its policy snapshot',
+        numerical_policy='Frozen component epsilon and axis-length weighted cell scales; signed-mass conditioning bounded at8 with g*kappa<1/4; source structural zeros and nonfinite/warning/error/state behavior exact',
+        scope='100 frozen specifications across three APIs; orders0..4, bounded1D..4D, standard image types/layouts and finite complex spacing/centers',
+        gaps='Extended/replaced protocols, forged/stale storage, complex nonfinite parameters, ill-conditioned signed mass and print/log FP handling remain unassessed',
+        public_parity_test='tests/test_moments_public.py', fully_native=False,
+        component_evidence='Four genuine runtime/dispatch modes, 203 checks each plus unchanged families; not combined product qualification',
+        performance_evidence=None)
+
+
+def window_contract():
+    """Owned sampling; window generation and coordinate math remain providers."""
+    return dict(api='filters.window', implementation='native-partial', entrypoints=('window_sample',),
+        kernel='Owned float64 order0/1 grid-constant sampling at source float32 coordinates; ordered endpoint weights and zero-weight taps',
+        providers='SciPy signal.get_window(fftbins=False); source NumPy shape normalization, radial coordinate construction and clipping',
+        workers='Existing process-global worker snapshot, default1; optional OpenMP above the existing parallel threshold; portable builds refuse parallel workers',
+        simd='Scalar baseline and runtime AVX2 packed arithmetic; strict floating-point flags and no FMA',
+        dtype_scope='Shape factory with no pixel input; provider and output float64, coordinates float32. Shared uint8/f32/f64 fixture labels supply shapes only',
+        option_scope='Orders0/1; higher interpolation orders and mixed-empty shapes remain explicit unsupported partitions',
+        numerical_policy='Prospective8*eps64 relative plus32*eps64*max(1, finite reference peak) absolute; exact masks, boundary zeros, metadata, warnings, errors and caller state',
+        public_parity_test='tests/test_window_public.py', fully_native=False,
+        component_evidence='89 frozen specifications, 179 nodes per runtime/dispatch mode; four genuine component modes, not combined product qualification',
+        performance_evidence=None)
+
+
+def butterworth_contract():
+    """Owned Fourier stages; mask/protocol providers remain explicitly partial."""
+    return dict(api='filters.butterworth', implementation='native-partial',
+        entrypoints=('fft_r2c', 'fft_c2r', 'fft_c2c'),
+        kernel='Pinned PocketFFT real/complex ND transforms; inverse spatial normalization; no Python FFT provider',
+        providers='NumPy padding, frequency-grid/mask arithmetic, spectrum multiplication and cropping',
+        workers='One process-global worker snapshot; default1; OpenMP actual-team execution; portable builds refuse parallel workers',
+        simd='Scalar baseline and runtime-dispatched AVX2 leaf; GNU/Clang vectors; MSVC vectorization unassessed',
+        buffers='Bounded ndarray-backed storage; native aligned C-contiguous prepared buffers; output allocation boundaries revalidated',
+        dtype_scope='Builtin f16/f32/f64, integers/bool and c64/c128; extended FFT precision and other storage/protocol partitions remain explicit gaps',
+        numerical_policy='Prospective8*eps*L relative plus32*eps*L*input_peak absolute, L=ceil(log2(max(2,padded spatial count))); exact metadata/nonfinite masks/warnings/errors',
+        public_parity_test='tests/test_butterworth_public.py',
+        component_evidence='Two runtime profiles, normal/scalar, 175 checks per mode; not whole-product qualification',
+        performance_evidence=None, fully_native=False)
+
+
+PACKAGED_ASSET_FUNCTIONS = (
+    'data.astronaut', 'data.brain', 'data.brick', 'data.camera', 'data.cat', 'data.cell', 'data.cells3d',
+    'data.chelsea', 'data.clock', 'data.coffee', 'data.coins', 'data.colorwheel', 'data.download_all',
+    'data.eagle', 'data.grass', 'data.gravel', 'data.horse', 'data.hubble_deep_field', 'data.human_mitosis',
+    'data.immunohistochemistry', 'data.kidney', 'data.lbp_frontal_face_cascade_filename', 'data.lfw_subset',
+    'data.lily', 'data.logo', 'data.microaneurysms', 'data.moon', 'data.nickel_solidification', 'data.page',
+    'data.palisades_of_vogt', 'data.protein_transport', 'data.retina', 'data.rocket', 'data.skin',
+    'data.stereo_motorcycle', 'data.text', 'data.vortex',
+)
+
+
+RANK_CANONICAL_FUNCTIONS=tuple('filters.rank.'+name for name in NATIVE_FUNCTIONS['filters.rank'])
+RANK_IDENTITY_ALIASES={module+'.'+name:'filters.rank.'+name
+                       for module in ('filters.rank.generic','filters.rank.bilateral')
+                       for name in NATIVE_FUNCTIONS[module]}
+
+
+def rank_contract(api):
+    """Execution facts and explicit limits, separate from measured evidence."""
+    canonical=RANK_IDENTITY_ALIASES.get(api,api)
+    if canonical not in RANK_CANONICAL_FUNCTIONS:raise KeyError(api)
+    name=canonical.rsplit('.',1)[1]
+    decisions=('otsu','majority')
+    if name in decisions:
+        return dict(version='rank-decisions-v1',canonical=canonical,
+            identity_alias=api in RANK_IDENTITY_ALIASES,registered=api in native_functions(),
+            implementation='cpp-rolling-histogram-runtime-simd',operation=29+decisions.index(name),
+            capability=0x60000000,interface='rank_decisions_interface',
+            arithmetic='Ascending occupied-bin Otsu with original strict floating comparisons, or lowest-bin majority tie; empty populations emit zero',
+            providers='Own C++ histogram kernels; explicit dtype/allocation/index providers preserve captured buffers and signed-char conversion order; no upstream algorithm forwarding',
+            workers='Sole process-global native worker limit, default one; optional parallel workers',
+            buffers='Source-qualified disjoint 2D/3D prepared buffers and captured-bin-safe stores; unsupported overlap is rejected before writes',
+            protocol_scope='Frozen502 cases/32 provider traces/256 independent oracles and qualified endian-provider supplements; unrepresented protocols remain unassessed',
+            public_parity_test='tests/test_rank_decisions_public.py',
+            frozen_contract='coverage/contracts/rank-decisions.json',
+            public_contract='coverage/contracts/rank-decisions-public.json',
+            parity_evidence=None,performance_evidence=None)
+    bilateral=('mean_bilateral','pop_bilateral','sum_bilateral')
+    if name in bilateral:
+        return dict(version='rank-bilateral-v1',canonical=canonical,
+            identity_alias=api in RANK_IDENTITY_ALIASES,registered=api in native_functions(),
+            implementation='cpp-rolling-histogram-runtime-simd',operation=26+bilateral.index(name),
+            capability=0x1c000000,interface='rank_bilateral_interface',
+            arithmetic='Strict g-s1<i<g+s0 occupied-bin count/weighted sums, signed integer division and raw unsigned/bool stores; no reassociation',
+            providers='Own C++ histogram/conversion foundations; NumPy metadata and structural output operations. Buffers/char shifts precede s0/s1 index hooks; no upstream image algorithm forwarding',
+            workers='Sole process-global native worker limit, default one; optional parallel workers, serial certified feedback',
+            buffers='Source-qualified 2D prepared buffers, captured-bin-safe radii, permanent masked centers and certified same-word feedback; unsafe scopes explicitly rejected',
+            protocol_scope='Frozen708/96 plus680 zero-population and396 masked-center observations; unrepresented mutation/feedback scopes remain unassessed',
+            public_parity_test='tests/test_rank_bilateral_public.py',
+            frozen_contract='coverage/contracts/rank-bilateral.json',
+            public_contract='coverage/contracts/rank-bilateral-public.json',
+            masked_center_public_test='tests/test_rank_bilateral_masked_center_public.py',
+            parity_evidence=None,performance_evidence=None)
+    percentiles=('autolevel_percentile','enhance_contrast_percentile','gradient_percentile','mean_percentile',
+                 'pop_percentile','subtract_mean_percentile','threshold_percentile','sum_percentile','percentile')
+    if name in percentiles:
+        return dict(version='rank-percentile-v1',canonical=canonical,identity_alias=False,
+            registered=api in native_functions(),implementation='cpp-rolling-histogram-runtime-simd',
+            operation=17+percentiles.index(name),capability=0x3fe0000,interface='rank_percentile_interface',
+            arithmetic='Original strict/inclusive whole-bin CDF cutoffs, signed integer sums/division and exact half-residual expression; no interpolated quantiles or reassociation',
+            providers='Own C++ kernels and conversion foundations; explicit NumPy metadata/allocation providers. Buffer/signed-char shifts precede PyFloat conversion; no upstream rank algorithm forwarding',
+            workers='Sole process-global native worker limit, default one; optional parallel workers; NumPy provider pools external',
+            simd='Typed rolling histogram updates and four-block AVX2 integer count/weighted-prefix transport; scalar-equivalent arithmetic',
+            buffers='2D inputs, disjoint prepared buffers and qualified output strides; output reshape/error stages retained. Unsupported or unsafe scopes rejected before stores',
+            protocol_scope='Frozen1544 cases,54parameter traces and explicit callback-error provenance guards; unrepresented mutation protocols remain unassessed',
+            public_parity_test='tests/test_rank_percentile_public.py',frozen_contract='coverage/contracts/rank-percentile.json',
+            public_contract='coverage/contracts/rank-percentile-public.json',parity_evidence=None,performance_evidence=None)
+    statistics=('geometric_mean','noise_filter','subtract_mean','windowed_histogram')
+    if name in statistics:
+        vector=name=='windowed_histogram'
+        return dict(version='rank-vector-v1' if vector else 'rank-statistics-v1',canonical=canonical,
+            identity_alias=api in RANK_IDENTITY_ALIASES,registered=api in native_functions(),
+            implementation='cpp-rolling-histogram-runtime-simd',operation=13+statistics.index(name),
+            capability=0x10000 if vector else 0xe000,
+            interface='rank_vector_interface' if vector else 'rank_statistics_interface',
+            arithmetic={
+                'geometric_mean':'Ascending occupied-bin count*log(bin+1), exp(weighted/pop)-1 and original integer rounding before all output stores',
+                'noise_filter':'Nearest occupied lower/upper bins with original missing-side bounds; copied-footprint clearing preserves the original3D x/y center quirk',
+                'subtract_mean':'Original floating weighted mean, half residual and mid-bin bias in the original expression order; undefined unsigned stores excluded',
+                'windowed_histogram':'Count times reciprocal population, independent prepared histogram capacity and positive output channel depth; output dtype rounding retained',
+            }[name],
+            providers='Own C++ kernels; explicit NumPy preparation/allocation/index providers and literal source-ordered protocol metadata, without upstream rank algorithm forwarding',
+            workers='Sole process-global native worker limit, default one; optional parallel workers; NumPy provider pools external',
+            simd='Existing rolling histogram/extrema/sum transport and typed AVX2 vector-channel multiplication with scalar-compatible arithmetic order',
+            buffers='Qualified disjoint prepared read/output domains; overlapping or unsafe scalar/vector storage rejected before writes',
+            protocol_scope='Frozen995 cases plus explicit noise shape/copy/shift and vector premax/depth provider checks; unrepresented protocols remain unassessed',
+            public_parity_test='tests/test_rank_statistics_public.py',
+            frozen_contract='coverage/contracts/rank-statistics.json',
+            public_contract='coverage/contracts/rank-statistics-public.json',
+            parity_evidence=None,performance_evidence=None)
+    if name in ('autolevel','equalize','enhance_contrast','threshold'):
+        arithmetic={
+            'autolevel':'Signed64 (bins-1)*(center-min)/(max-min), integer truncation toward zero before all output stores; unsigned narrowing is modular, floating stores retain the signed quotient',
+            'equalize':'Inclusive ascending CDF; integer (bins-1)*count before double division by population',
+            'enhance_contrast':'Local extrema; lower value wins equal-distance ties',
+            'threshold':'Strict center > integer weighted sum / double population; outputs zero or one',
+        }
+        return dict(version='rank-histogram-v3',canonical=canonical,
+            identity_alias=api in RANK_IDENTITY_ALIASES,registered=api in native_functions(),
+            implementation='cpp-rolling-histogram-runtime-simd',
+            operation=9+('autolevel','equalize','enhance_contrast','threshold').index(name),
+            arithmetic=arithmetic[name],
+            providers='Own C++ uint8/uint16 histogram kernels. NumPy owns preparation, dtype/error/warning semantics, structural output operations and staged stateful floating conversions; no upstream rank image algorithm forwarding',
+            workers='one actual process-global C++ worker policy, default one; optional parallel workers, small workloads remain serial; NumPy/BLAS provider pools controlled separately',
+            simd='Runtime AVX2 and portable loops; equalize has int64 blocked-prefix SIMD, other operations reuse extrema/uniform-run or sum SIMD paths',
+            buffers='Qualified disjoint prepared image/mask/output read-write domains; overlapping prepared buffers remain excluded. Public R2 alias admission is unchanged; private alias capability480 does not admit R3 overlap',
+            unsafe_buffers='Undersized masks/outputs and zero-depth outputs safely rejected; upstream undefined memory behavior excluded from parity',
+            protocol_scope='Sealed ordinary ndarray/type/layout/metadata and defined rejection contracts; arbitrary unrepresented array/subclass protocols and callback interleavings are not newly claimed',
+            capability=8191,public_parity_test='tests/test_rank_intensity_public.py',
+            frozen_contract='coverage/contracts/rank-intensity.json',
+            public_contract='coverage/contracts/rank-intensity-public.json',
+            parity_evidence=None,performance_evidence=None)
+    r2=canonical.rsplit('.',1)[1] in ('gradient','median','modal','entropy')
+    return dict(version='rank-histogram-v2',canonical=canonical,
+        identity_alias=api in RANK_IDENTITY_ALIASES,registered=api in native_functions(),
+        implementation='cpp-rolling-histogram-runtime-simd',
+        providers='NumPy astype after integer downcast warning hooks, signed maximum stage, owned dtype stages for stateful floating policies and reference-bearing comparisons; qualified R2 feedback uses own C++ histogram, historical plain uint8 compatibility fallback only when alias interface or operation bit is absent',
+        workers='one actual process-global C++ worker policy, default one; optional four',
+        buffers='Qualified rank-alias-v1 R2 feedback executes serially on the shared native core. Full-bin uint16 mixed-byte domains and zero invariants are explicit; unrepresented/unsafe domains remain pending and raise NotImplementedError before writes. Historical plain uint8 compatibility fallback remains only when native alias interface/bit is absent' if r2 else 'Defined safe v1 output aliases use serial upstream traversal order; unsafe buffer extents rejected',
+        unsafe_buffers='Undersized masks/outputs and zero-depth outputs safely rejected; upstream undefined memory behavior excluded from parity',
+        capability=511,public_parity_test='tests/test_rank_public.py',
+        frozen_contract='coverage/contracts/rank-distribution.json' if r2 else 'coverage/contracts/rank-neighborhoods.json',
+        parity_evidence=None,performance_evidence=None,
+        **(dict(alias_interface='rank-alias-v1',alias_capability=1<<(5+('gradient','median','modal','entropy').index(name)),
+                alias_public_test='tests/test_rank_alias_public.py',alias_frozen_contract='coverage/contracts/rank-aliases.json',
+                alias_scope='Qualified accessed read/store domains only; active integral entropy, uint16/float feedback, and partial-bin uint16 mixed-word feedback excluded; arbitrary unrepresented protocols remain pending',
+                alias_performance_evidence=None) if r2 else {}))
+
+
+# Classes have state, constructors and members; they are never image-call rows.
+# Populate only after the isolated public class contract is validated. The
+# implementation/provider facts below describe candidates, not passing evidence.
+NATIVE_CLASSES = {
+    'feature': ('BRIEF', 'CENSURE', 'Cascade', 'ORB', 'SIFT'),
+    'filters': ('LPIFilter2D',),
+    'future': ('TrainableSegmenter',),
+    'graph': ('MCP', 'MCP_Connect', 'MCP_Flexible', 'MCP_Geometric', 'RAG'),
+    'io': ('ImageCollection', 'MultiImage'),
+    'measure': ('CircleModel', 'EllipseModel', 'LineModelND', 'RansacModelProtocol'),
+    'transform': (
+        'ProjectiveTransform', 'AffineTransform', 'EuclideanTransform', 'SimilarityTransform',
+        'EssentialMatrixTransform', 'FundamentalMatrixTransform', 'PiecewiseAffineTransform',
+        'PolynomialTransform', 'ThinPlateSplineTransform',
+    ),
+}
+CLASS_METADATA_PROVIDERS = {'util': ('FailedEstimationAccessError', 'PendingSkimage2Change')}
+_CLASS_BASE_MEMBERS = ('__init__','__call__','__array__','__add__','__repr__','__nice__',
+                       '__str__','identity','inverse','estimate','from_estimate',
+                       'residuals','dimensionality')
+_CLASS_EXTRA_MEMBERS = {
+    'ProjectiveTransform': (),
+    'AffineTransform': ('rotation','translation','scale','shear'),
+    'EuclideanTransform': ('rotation','translation'),
+    'SimilarityTransform': ('rotation','translation','scale'),
+}
+_CLASS_MEMBER_EXECUTION = {
+    '__init__':'python-state-and-small-matrix-provider',
+    '__call__':'cpp-simd-coordinates-or-numpy-policy-provider',
+    '__array__':'numpy-view-or-dtype-cast',
+    '__add__':'numpy-small-matrix-and-python-state',
+    '__repr__':'python-metadata','__nice__':'python-metadata','__str__':'python-metadata',
+    'identity':'numpy-matrix-and-python-state','inverse':'numpy-inverse-and-python-state',
+    'estimate':'numpy-fit-provider-and-state-mutation',
+    'from_estimate':'numpy-fit-provider-and-state-construction',
+    'residuals':'cpp-coordinate-call-and-numpy-reduction',
+    'dimensionality':'python-state-metadata','rotation':'python-numpy-small-matrix',
+    'translation':'numpy-live-view','scale':'python-numpy-small-matrix',
+    'shear':'python-small-matrix',
+}
+
+
+def native_classes():
+    """Reviewed public class entry points, separate from image functions."""
+    return tuple(f'{module}.{name}' for module,names in NATIVE_CLASSES.items() for name in names)
+
+
+def class_metadata_providers():
+    """Compatibility class aliases; these are not native class/image kernels."""
+    return tuple(f'{module}.{name}' for module,names in CLASS_METADATA_PROVIDERS.items() for name in names)
+
+
+def class_contract(api):
+    """Class implementation facts; evidence paths do not prove execution/speed."""
+    module,separator,name=api.rpartition('.')
+    if api=='util.FailedEstimationAccessError':
+        return dict(version='failed-estimation-exception-v1',registered=api in class_metadata_providers(),
+            implementation='exception-metadata-provider',
+            members={member:'python-attributeerror-inheritance' for member in ('__init__','__new__','__str__','__repr__','__reduce__','__setstate__','args','name','obj','add_note','with_traceback')},
+            state=dict(args='inherited AttributeError constructor and pickle policy',attributes='standard exception name/obj and user attributes'),
+            providers=dict(exception='Canonical skimage.util/skimage._shared exception metadata when installed; own AttributeError subclass when absent. No upstream image or transform class calls.'),
+            workers=dict(exception='Python metadata; no C++ workers or BLAS execution'),
+            compatibility_boundaries=['Canonical alias and native failure helpers share identity independent of algorithm fallback policy; unported compatible models retain the same catch type.'],
+            public_parity_test='tests/test_transform_exception_public.py',frozen_contract=None,
+            parity_evidence=None,performance_evidence=None)
+    if api == 'filters.LPIFilter2D':
+        return dict(version='lpi-filter-class-v1', registered=api in native_classes(),
+            implementation='native-class-partial',
+            members={'__init__':'owned-python-state', '__call__':'owned-cpp-fft-with-numpy-providers'},
+            state=dict(cache='Public mutable complex transfer array; shape-only reuse; inverse/Wiener mutate near-zero cache entries',
+                       parameters='Owned impulse callback and filter_params; source callback coordinates and kwargs'),
+            providers=dict(fft='Owned C++ scalar/runtime AVX2 PocketFFT, real-input full-spectrum and complex transforms',
+                           arrays='NumPy coordinate grids, casting, padding, products, reciprocal/gain/Wiener arithmetic, permutation, cropping and absolute value',
+                           callback='User impulse_response and duck predefined_filter providers; no upstream LPI or Python FFT calls'),
+            workers=dict(fft='Existing process-global worker snapshot, default1; optional OpenMP; portable builds refuse parallel workers'),
+            compatibility_boundaries=['Frozen 80 source specifications on minimum and modern runtimes; extended FFT precision, other storage/protocol partitions and hostile callback mutation remain unassessed.'],
+            public_parity_test='tests/test_lpi_filter_public.py', frozen_contract='tests/lpi_filter_cases.py',
+            parity_evidence=None, performance_evidence=None)
+    _EXTRA_CLASS_SPECS = {
+        'util.PendingSkimage2Change': dict(
+            version='pending-skimage2-change-v1',
+            registered=api in class_metadata_providers(),
+            implementation='exception-metadata-provider',
+            members={m: 'python-pendingdeprecation-inheritance' for m in ('__getattribute__','__init__','__new__','__reduce__','__repr__','__setstate__','__str__','add_note','args','with_traceback')},
+            state=dict(args='inherited PendingDeprecationWarning constructor and pickle policy'),
+            providers=dict(exception='Canonical skimage.util.PendingSkimage2Change when installed; own subclass when absent.'),
+            workers=dict(exception='Python metadata; no C++ workers'),
+            compatibility_boundaries=['Canonical warning identity preserved for warning filters and exception handlers.'],
+            public_parity_test='tests/test_util_misc_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'feature.BRIEF': dict(
+            version='brief-class-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'owned-cpp-pair-offsets', 'extract': 'cpp-binary-descriptor-sampling'},
+            state=dict(descriptor_size='int', patch_size='int', mode='str', sigma='float', descriptors='bool ndarray', mask='bool ndarray'),
+            providers=dict(smoothing='C++ Gaussian filter and pair sampling', fallback='NumPy/upstream fallback on unsupported inputs or dtype tags'),
+            workers=dict(extract='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Bounded C-order uint8/float32/float64 images; unsupported dtypes/layouts use compatibility.'],
+            public_parity_test='tests/test_brief_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'feature.CENSURE': dict(
+            version='censure-class-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'owned-python-state', 'detect': 'cpp-censure-scale-space-extrema'},
+            state=dict(min_scale='int', max_scale='int', mode='str', keypoints='intp ndarray', scales='intp ndarray'),
+            providers=dict(filter_bank='C++ integral/filter-response Harris and extrema detection'),
+            workers=dict(detect='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Bounded C-order float32/float64/uint8 2D images for DoB/Octagon/STAR modes.'],
+            public_parity_test='tests/test_censure_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'feature.Cascade': dict(
+            version='cascade-class-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-cascade-classifier' if m == 'detect_multi_scale' else 'owned-state-attribute' for m in ('__init__','__new__','__reduce__','__setstate__','detect_multi_scale','eps','features_number','stages_number','stumps_number','window_height','window_width')},
+            state=dict(cascade='Parsed XML classifier tables in C++ memory'),
+            providers=dict(detection='C++ multi-scale MB-LBP/Haar stage evaluator and integral image'),
+            workers=dict(detect_multi_scale='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['C-order uint8/float inputs on parsed OpenCV/skimage cascade XML files.'],
+            public_parity_test='tests/test_cascade_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'feature.ORB': dict(
+            version='orb-class-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'owned-python-state', 'detect': 'cpp-fast-pyramid-detect', 'extract': 'cpp-rotated-brief', 'detect_and_extract': 'cpp-fast-harris-orb'},
+            state=dict(keypoints='float64 Nx2 ndarray', scales='float64 ndarray', orientations='float64 ndarray', responses='float64 ndarray', descriptors='bool ndarray'),
+            providers=dict(pyramid='C++ FAST/Harris pyramid, orientations and rotated BRIEF descriptors'),
+            workers=dict(detect_and_extract='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Bounded 2D C-order uint8/float32/float64 images.'],
+            public_parity_test='tests/test_orb_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'feature.SIFT': dict(
+            version='sift-class-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'owned-python-state', 'deltas': 'owned-state-attribute', 'detect': 'cpp-dog-scale-space', 'extract': 'cpp-sift-histograms', 'detect_and_extract': 'cpp-sift-pipeline'},
+            state=dict(keypoints='float64 ndarray', scales='float64 ndarray', octaves='int ndarray', orientations='float64 ndarray', descriptors='uint8 ndarray', sigmas='float64 ndarray'),
+            providers=dict(scale_space='C++ Gaussian DoG pyramid, keypoint refinement and 128-D descriptors'),
+            workers=dict(detect_and_extract='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Bounded 2D C-order untagged float32/float64/uint8 images.'],
+            public_parity_test='tests/test_sift_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'future.TrainableSegmenter': dict(
+            version='trainable-segmenter-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'owned-python-estimator-state', 'compute_features': 'python-feature-callback', 'fit': 'cpp-training-gather-with-clf-fit', 'predict': 'numpy-reshape-with-clf-predict'},
+            state=dict(clf='user or sklearn RandomForest classifier', features_func='feature extraction callback', features='computed feature tensor'),
+            providers=dict(gather='C++ positive-label index gather', classifier='User estimator or lazy sklearn RandomForestClassifier when available'),
+            workers=dict(fit='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Default classifier requires optional scikit-learn; custom estimators and C++ gather work without sklearn.'],
+            public_parity_test='tests/test_future_filters_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'graph.MCP': dict(
+            version='mcp-class-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-dijkstra-mcp' if m in ('find_costs', 'traceback', 'goal_reached') else 'owned-cpp-or-view-state' for m in ('__init__','__new__','__reduce__','__reduce_cython__','__setstate__','__setstate_cython__','find_costs','goal_reached','offsets','traceback')},
+            state=dict(costs='float64 array', offsets='intp ndarray view'),
+            providers=dict(search='C++ binary-heap Dijkstra/MCP front propagation'),
+            workers=dict(find_costs='Ordered serial priority queue, default 1'),
+            compatibility_boundaries=['1D..9D numeric cost arrays; custom Python subclasses retain hook callbacks.'],
+            public_parity_test='tests/test_graph_paths_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'graph.MCP_Connect': dict(
+            version='mcp-connect-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-dijkstra-mcp' if m in ('find_costs', 'traceback', 'goal_reached', 'create_connection') else 'owned-cpp-or-view-state' for m in ('__init__','__new__','__reduce__','__reduce_cython__','__setstate__','__setstate_cython__','create_connection','find_costs','goal_reached','offsets','traceback')},
+            state=dict(costs='float64 array', offsets='intp ndarray view'),
+            providers=dict(search='C++ multi-front MCP connection search'),
+            workers=dict(find_costs='Ordered serial priority queue, default 1'),
+            compatibility_boundaries=['1D..9D numeric cost arrays.'],
+            public_parity_test='tests/test_graph_paths_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'graph.MCP_Flexible': dict(
+            version='mcp-flexible-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-dijkstra-mcp' if m in ('find_costs', 'traceback', 'goal_reached', 'examine_neighbor', 'travel_cost', 'update_node') else 'owned-cpp-or-view-state' for m in ('__init__','__new__','__reduce__','__reduce_cython__','__setstate__','__setstate_cython__','examine_neighbor','find_costs','goal_reached','offsets','traceback','travel_cost','update_node')},
+            state=dict(costs='float64 array', offsets='intp ndarray view'),
+            providers=dict(search='C++ flexible MCP search with Python override hooks'),
+            workers=dict(find_costs='Ordered serial priority queue, default 1'),
+            compatibility_boundaries=['1D..9D numeric cost arrays.'],
+            public_parity_test='tests/test_graph_paths_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'graph.MCP_Geometric': dict(
+            version='mcp-geometric-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-dijkstra-mcp' if m in ('find_costs', 'traceback', 'goal_reached') else 'owned-cpp-or-view-state' for m in ('__init__','__new__','__reduce__','__reduce_cython__','__setstate__','__setstate_cython__','find_costs','goal_reached','offsets','traceback')},
+            state=dict(costs='float64 array', offsets='intp ndarray view'),
+            providers=dict(search='C++ geometric path-length weighted MCP search'),
+            workers=dict(find_costs='Ordered serial priority queue, default 1'),
+            compatibility_boundaries=['1D..9D numeric cost arrays.'],
+            public_parity_test='tests/test_graph_paths_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'graph.RAG': dict(
+            version='rag-class-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-rag-edge-builder' if m in ('__init__', 'merge_nodes', 'next_id') else 'networkx-graph-state' for m in ('__contains__','__getitem__','__init__','__iter__','__len__','__new__','__str__','add_edge','add_edges_from','add_node','add_nodes_from','add_weighted_edges_from','adj','adjacency','clear','clear_edges','copy','degree','edge_subgraph','edges','fresh_copy','get_edge_data','has_edge','has_node','is_directed','is_multigraph','merge_nodes','name','nbunch_iter','neighbors','next_id','nodes','number_of_edges','number_of_nodes','order','remove_edge','remove_edges_from','remove_node','remove_nodes_from','size','subgraph','to_directed','to_directed_class','to_undirected','to_undirected_class','update')},
+            state=dict(graph='NetworkX Graph subclass populated by C++ neighbor adjacency scanner'),
+            providers=dict(graph_state='NetworkX Graph base class', adjacency='C++ 1D-3D connectivity edge/node extraction'),
+            workers=dict(__init__='Single-host NetworkX graph insertion after C++ adjacency extraction'),
+            compatibility_boundaries=['Integer label_image up to 3D on native RAG edge extraction.'],
+            public_parity_test='tests/test_graph_rag_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'io.ImageCollection': dict(
+            version='io-collection-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-concatenate-or-stock-collection' if m == 'concatenate' else 'inherited-skimage-io-collection' for m in ('__getitem__','__init__','__iter__','__len__','__str__','concatenate','conserve_memory','files','reload')},
+            state=dict(files='glob pattern file list', data='cached object frame array', conserve_memory='bool'),
+            providers=dict(concatenation='C++ io_concatenate contiguous/strided fast path', collection='Inherited skimage.io.ImageCollection indexing and plugin loading'),
+            workers=dict(concatenate='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Fallback for ragged/unaligned frames and custom loader subclasses.'],
+            public_parity_test='tests/test_io_suite_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'io.MultiImage': dict(
+            version='io-multiimage-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-concatenate-or-stock-collection' if m == 'concatenate' else 'inherited-skimage-io-multiimage' for m in ('__getitem__','__init__','__iter__','__len__','__str__','concatenate','conserve_memory','filename','files','reload')},
+            state=dict(filename='multipage file path', files='frame list', data='cached frames'),
+            providers=dict(concatenation='C++ io_concatenate via ImageCollection', loader='Inherited skimage.io.MultiImage'),
+            workers=dict(concatenate='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Inherits ImageCollection concatenation and stock MultiImage reading.'],
+            public_parity_test='tests/test_io_suite_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'measure.CircleModel': dict(
+            version='circle-model-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'inherited-state', 'estimate': 'cpp-circle-fit', 'from_estimate': 'cpp-circle-fit', 'params': 'inherited-property', 'predict_xy': 'cpp-circle-predict', 'residuals': 'cpp-circle-residuals'},
+            state=dict(params='(xc, yc, r) float64 tuple/ndarray'),
+            providers=dict(kernels='C++ circle Taubin/hyper fit, distance residuals and parametric prediction'),
+            workers=dict(fit='Single-thread C++ linear least squares, default 1'),
+            compatibility_boundaries=['Real 2D finite float64 coordinate arrays without metadata tags.'],
+            public_parity_test='tests/test_geometric_models_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'measure.EllipseModel': dict(
+            version='ellipse-model-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'inherited-state', 'estimate': 'cpp-ellipse-fit', 'from_estimate': 'cpp-ellipse-fit', 'params': 'inherited-property', 'predict_xy': 'cpp-ellipse-predict', 'residuals': 'cpp-ellipse-residuals'},
+            state=dict(params='(xc, yc, a, b, theta) float64 tuple/ndarray'),
+            providers=dict(kernels='C++ conic fit, Newton orthogonal residual solver and parametric prediction; preserves complex-eigenvector NumPy error semantics when active'),
+            workers=dict(fit='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Matches upstream TypeError on NumPy builds returning complex eigensystems for real symmetric inputs unless SDK direct call is used.'],
+            public_parity_test='tests/test_geometric_models_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'measure.LineModelND': dict(
+            version='line-model-nd-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={'__init__': 'owned-python-state', 'estimate': 'cpp-or-svd-line-fit', 'from_estimate': 'cpp-or-svd-line-fit', 'params': 'tuple-property', 'predict': 'cpp-line-predict', 'predict_x': 'cpp-line-predict', 'predict_y': 'cpp-line-predict', 'residuals': 'cpp-line-residuals'},
+            state=dict(params='(origin, direction) float64 arrays'),
+            providers=dict(kernels='C++ SVD/projection residuals and coordinate prediction', fallback='Upstream compatibility on unsupported protocols/dtypes'),
+            workers=dict(residuals='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Finite ND float64 coordinates; 0.26 estimator/failure contract preserved.'],
+            public_parity_test='tests/test_line_model_nd_lifecycle.py', frozen_contract='coverage/contracts/line-model-nd-026.json', parity_evidence=None, performance_evidence=None,
+        ),
+        'measure.RansacModelProtocol': dict(
+            version='ransac-model-protocol-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'typing-protocol-contract' for m in ('__class_getitem__','__init__','__init_subclass__','__subclasshook__','from_estimate','residuals')},
+            state=dict(protocol='runtime_checkable typing.Protocol structural interface for ransac'),
+            providers=dict(protocol='Canonical skimage.measure.fit.RansacModelProtocol metadata'),
+            workers=dict(protocol='Python typing metadata only'),
+            compatibility_boundaries=['Canonical protocol class identity preserved for isinstance checks and user custom models.'],
+            public_parity_test='tests/test_geometric_models_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'transform.EssentialMatrixTransform': dict(
+            version='epipolar-transform-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-sampson-residuals-or-numpy-svd-fit' if m in ('estimate','from_estimate','residuals') else 'epipolar-matrix-state' for m in ('__call__','__init__','dimensionality','estimate','from_estimate','identity','inverse','residuals')},
+            state=dict(params='3x3 Essential matrix ndarray'),
+            providers=dict(fitting='C++ normalized 8-point build + NumPy SVD rank-2 enforcement', residuals='C++ Sampson distance'),
+            workers=dict(residuals='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Planar 2D point pairs in float64.'],
+            public_parity_test='tests/test_epipolar_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'transform.FundamentalMatrixTransform': dict(
+            version='epipolar-transform-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-sampson-residuals-or-numpy-svd-fit' if m in ('estimate','from_estimate','residuals') else 'epipolar-matrix-state' for m in ('__call__','__init__','dimensionality','estimate','from_estimate','identity','inverse','residuals')},
+            state=dict(params='3x3 Fundamental matrix ndarray'),
+            providers=dict(fitting='C++ normalized 8-point build + NumPy SVD rank-2 enforcement', residuals='C++ Sampson distance'),
+            workers=dict(residuals='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Planar 2D point pairs in float64.'],
+            public_parity_test='tests/test_epipolar_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'transform.PiecewiseAffineTransform': dict(
+            version='piecewise-affine-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-barycentric-warp-or-qhull-fit' for m in ('__call__','__init__','estimate','from_estimate','identity','inverse','residuals')},
+            state=dict(affines='list of AffineTransform simplices', inverse_affines='inverse simplex transforms'),
+            providers=dict(triangulation='SciPy Delaunay simplex ordering on public fit; C++ barycentric simplex evaluation and SDK Delaunay', transform='C++ per-coordinate simplex evaluation'),
+            workers=dict(__call__='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['Finite 2D point sets without dtype metadata tags.'],
+            public_parity_test='tests/test_piecewise_affine_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'transform.PolynomialTransform': dict(
+            version='polynomial-transform-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-horner-eval-or-numpy-svd-fit' for m in ('__call__','__init__','estimate','from_estimate','identity','inverse','residuals')},
+            state=dict(params='(2, K) float64 polynomial coefficient array'),
+            providers=dict(eval='C++ Horner/monomial coordinate evaluation', fitting='C++ design matrix + NumPy SVD'),
+            workers=dict(__call__='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['2D coordinates without dtype tags.'],
+            public_parity_test='tests/test_polynomial_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+        'transform.ThinPlateSplineTransform': dict(
+            version='tps-transform-v1', registered=api in native_classes(), implementation='native-class-partial',
+            members={m: 'cpp-tps-radial-kernel' for m in ('__call__','__init__','estimate','from_estimate','inverse')},
+            state=dict(src='control coordinates', _coeffs='spline weights ndarray'),
+            providers=dict(kernel='C++ TPS radial basis linear solve and coordinate evaluation'),
+            workers=dict(__call__='Shared process-global worker limit, default 1'),
+            compatibility_boundaries=['2D control points without dtype tags.'],
+            public_parity_test='tests/test_thin_plate_spline_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+        ),
+    }
+    if api in _EXTRA_CLASS_SPECS:
+        spec = dict(_EXTRA_CLASS_SPECS[api])
+        spec['members'] = dict(spec['members'])
+        return spec
+    if module!='transform' or not separator or name not in _CLASS_EXTRA_MEMBERS:
+        raise KeyError(api)
+    members=_CLASS_BASE_MEMBERS+_CLASS_EXTRA_MEMBERS[name]
+    return dict(version='geometric-class-v1',registered=api in native_classes(),
+        implementation='native-class-partial',
+        members={member:_CLASS_MEMBER_EXECUTION[member] for member in members},
+        state=dict(params='mutable ndarray; constructor and __array__ preserve documented aliases',
+                   user_attributes='supported',inverse='independent snapshot',
+                   estimation='replaces params; preserves original failure/state behavior'),
+        providers=dict(coordinates='C++ scalar/runtime AVX2 for default-policy real float64 work; NumPy for exceptional/dtype/protocol policies',
+                       fitting='Own NumPy SVD/normalization/Umeyama; no upstream transform class calls',
+                       matrix='NumPy inverse/composition/determinants; SciPy 3D Euler construction',
+                       metadata='Own class/failure objects; pinned inspect.signature display shim'),
+        workers=dict(coordinates='shared C++ process-global limit, default one; optional parallel workers',
+                     math_providers='NumPy/SciPy thread pools are external; constrain BLAS/OMP separately'),
+        compatibility_boundaries=[
+            'FailedEstimationAccessError uses the canonical public util exception metadata provider; own subclass only when scikit-image is unavailable.',
+            'FailedEstimation pickle round-trip preserves the pinned upstream RecursionError; valid fitted models pickle normally.',
+            'Pinned return-annotation display mentions upstream spelling; executable annotations/failure objects are native.'],
+        public_parity_test='tests/test_transform_classes_public.py',
+        frozen_contract='tests/test_transform_class_contracts.py',
+        parity_evidence=None,performance_evidence=None)
+
+
+FLOOD_FILL_FUNCTIONS=('morphology.flood','morphology.flood_fill','segmentation.flood','segmentation.flood_fill')
+
+LOCAL_EXTREMA_FUNCTIONS = ('morphology.local_maxima', 'morphology.local_minima')
+
+PYRAMID_FUNCTIONS = ('transform.pyramid_reduce', 'transform.pyramid_expand')
+PYRAMID_GENERATOR_FUNCTIONS = ('transform.pyramid_gaussian', 'transform.pyramid_laplacian')
+HAAR_FUNCTIONS = ('feature.draw_haar_like_feature', 'feature.haar_like_feature', 'feature.haar_like_feature_coord')
+THINNING_FUNCTIONS = ('morphology.thin', 'morphology.skeletonize')
+HULL_FUNCTIONS = ('morphology.convex_hull_image', 'morphology.convex_hull_object')
+HOUGH_FUNCTIONS = (
+    'transform.hough_circle', 'transform.hough_line', 'transform.hough_line_peaks',
+    'transform.hough_circle_peaks', 'transform.hough_ellipse', 'transform.probabilistic_hough_line',
+)
+MEDIAL_FUNCTIONS = ('morphology.medial_axis',)
+ISOTROPIC_FUNCTIONS = (
+    'morphology.isotropic_erosion', 'morphology.isotropic_dilation',
+    'morphology.isotropic_opening', 'morphology.isotropic_closing',
+)
+
+
+def native_dtypes(api):
+    if api in ('feature.local_binary_pattern', 'draw.polygon_perimeter', 'draw.rectangle_perimeter', 'filters.try_all_threshold'):
+        return ('uint8',)
+    if api == 'transform.resize_local_mean':
+        return ('uint8', 'uint16')
+    if api in ('restoration.denoise_nl_means', 'restoration.denoise_wavelet', 'restoration.inpaint_biharmonic',
+               'restoration.unwrap_phase', 'restoration.estimate_sigma', 'restoration.richardson_lucy',
+               'registration.phase_cross_correlation',
+               'segmentation.inverse_gaussian_gradient',
+               'segmentation.morphological_chan_vese', 'segmentation.morphological_geodesic_active_contour',
+               'registration.optical_flow_ilk', 'registration.optical_flow_tvl1'):
+        return ('float32', 'float64')
+    if api in ('data.checkerboard', 'data.file_hash', 'data.shepp_logan_phantom',
+               'feature.corner_subpix', 'feature.fisher_vector', 'feature.learn_gmm', 'feature.plot_matched_features',
+               'future.fit_segmenter', 'future.manual_lasso_segmentation', 'future.manual_polygon_segmentation', 'future.predict_segmenter',
+               'graph.route_through_array', 'graph.shortest_path', 'graph.pixel_graph',
+               'graph.rag_mean_color', 'graph.rag_boundary', 'graph.central_pixel', 'graph.cut_threshold', 'graph.cut_normalized', 'graph.merge_hierarchical', 'graph.show_rag',
+               'io.concatenate_images', 'io.imread', 'io.imread_collection', 'io.imread_collection_wrapper', 'io.imsave', 'io.load_sift', 'io.load_surf', 'io.pop', 'io.push',
+               'measure.marching_cubes', 'measure.ransac', 'morphology.remove_objects_by_distance',
+               'segmentation.active_contour', 'transform.estimate_transform', 'transform.radon', 'transform.iradon', 'transform.iradon_sart', 'transform.warp_coords',
+               'util.lookfor'):
+        if api == 'morphology.remove_objects_by_distance':
+            return ('uint8', 'int32')
+        return ('float64',)
+    if api in ('feature.graycomatrix', 'feature.corner_orientations', 'feature.multiblock_lbp'):
+        return ('uint8',)
+    if api in ('feature.graycoprops', 'feature.daisy', 'feature.hog', 'feature.match_template', 'feature.multiscale_basic_features',
+               'feature.canny', 'feature.peak_local_max', 'feature.corner_peaks', 'feature.corner_fast',
+               'feature.blob_dog', 'feature.blob_log', 'feature.blob_doh',
+               'restoration.wiener', 'restoration.unsupervised_wiener',
+               'restoration.denoise_invariant', 'restoration.calibrate_denoiser', 'restoration.cycle_spin',
+               'segmentation.slic', 'segmentation.watershed', 'segmentation.felzenszwalb', 'segmentation.quickshift', 'segmentation.random_walker', 'segmentation.chan_vese',
+               'transform.warp', 'transform.rotate', 'transform.swirl', 'transform.warp_polar', 'util.apply_parallel'):
+        return ('uint8', 'float64')
+    if api == 'feature.match_descriptors':
+        return ('bool',)
+    if api in (*THINNING_FUNCTIONS, *HULL_FUNCTIONS, 'transform.hough_circle',
+               'transform.hough_line', 'transform.hough_ellipse', 'transform.probabilistic_hough_line'):
+        return ('bool', 'uint8')
+    if api in (*MEDIAL_FUNCTIONS, *ISOTROPIC_FUNCTIONS):
+        return ('bool',)
+    if api == 'feature.corner_moravec':
+        return ('uint8',)
+    if api == 'measure.regionprops_table':
+        return ('int32',)
+    if api == 'restoration.denoise_bilateral':
+        return ('float32', 'float64')
+    if api == 'transform.hough_line_peaks':
+        return ('uint64',)
+    if api == 'transform.hough_circle_peaks':
+        return ('float64',)
+    if api == 'util.random_noise':
+        return ('uint8', 'uint16', 'float64')
+    if api == 'draw.random_shapes':
+        # The image is a shape carrier. The generated image is always uint8.
+        return ('uint8',)
+    if api == 'feature.draw_haar_like_feature':
+        return ('bool', 'uint8', 'float32', 'float64')
+    if api == 'feature.haar_like_feature':
+        return ('bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64', 'float32', 'float64')
+    if api == 'feature.haar_like_feature_coord':
+        return ('uint8',)
+    if api == 'transform.order_angles_golden_ratio':
+        return ('bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64', 'float16', 'float32', 'float64')
+    if api == 'measure.pearson_corr_coeff':
+        return ('float64',)
+    if api in ('morphology.local_maxima', 'morphology.local_minima'):
+        return ('int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64')
+    if api=='restoration.rolling_ball':return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64','float16','float32','float64')
+    """Dtypes covered by the default native per-function parity/benchmark case."""
+    if api=='transform.frt2':return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64','float16','float32','float64','complex64','complex128')
+    if api=='transform.ifrt2':return ('bool','uint8','uint16','uint32','uint64')
+    if api in ('morphology.flood','morphology.flood_fill','segmentation.flood','segmentation.flood_fill'):return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64','float32','float64')
+    if api=='metrics.variation_of_information':return ('int8','uint8','int16','uint16','int32','uint32','int64','uint64')
+    if api in ('metrics.hausdorff_distance', 'metrics.hausdorff_pair'):
+        return ('bool', 'uint8')
+    if api == 'draw.ellipsoid_stats':
+        return ('float64',)
+    if api == 'segmentation.expand_labels':
+        return ('int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64')
+    if api == 'metrics.structural_similarity':
+        return ('float32', 'float64')
+    if api in ('metrics.adapted_rand_error','metrics.contingency_table'):return ('int8','uint8','int16','uint16','int32','uint32','int64','uint64')
+    if api in ('util.slice_along_axes','util.view_as_blocks','util.view_as_windows'):return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64','float16','float32','float64','complex64','complex128')
+    if api=='util.crop':return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64','float16','float32','float64','complex64','complex128')
+    if api=='util.regular_grid':return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64','float32','float64')
+    if api=='segmentation.join_segmentations':return ('int8','uint8','int16','uint16','int32','uint32','int64','uint64')
+    if api=='segmentation.find_boundaries':return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64')
+    if api in ('segmentation.mark_boundaries','feature.draw_multiblock_lbp'):return ('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64','float16','float32','float64')
+    if api=='draw.set_color':return ('float32','float64')
+    if api in ('draw.polygon','draw.polygon2mask'):return ('uint8','float32','float64')
+    if api == 'draw.line_nd':
+        return ('float16','float32','float64','int8','uint8','int64','uint64')
+    if api == 'measure.regionprops':
+        return ('int8','uint8','int16','uint16','int32','uint32','int64','uint64')
+    # Only a descriptor-carrier projection: level sets consume image.shape,
+    # never image pixels or an image dtype. This is not dtype coverage.
+    # Drawing labels are SHAPE carriers only; no image pixel dtype is consumed.
+    if (api in DRAW_COORDINATE_FUNCTIONS or api in ('draw.circle_perimeter','draw.line_aa','draw.circle_perimeter_aa','draw.ellipse_perimeter','draw.bezier_curve')):return ('uint8','float32','float64')
+    if api in LEVEL_SET_FUNCTIONS:return ('uint8',)
+    if api in ROLLING_KERNEL_FUNCTIONS:return ('float64',)
+    if api in ('measure.approximate_polygon','measure.subdivide_polygon'):return ('float64',)
+    # These are actual prepared coordinate dtypes, not image-pixel parity.
+    if api == 'color.combine_stains':return ('uint8','float16','float32','float64')
+    if api == 'util.label_points':return ('uint8','float32','float64')
+    if api == 'util.map_array':return ('uint8',)
+    if api == 'measure.moments_normalized':return ('float32','float64')
+    if api in ('morphology.remove_small_objects','morphology.remove_small_holes','segmentation.relabel_sequential'):
+        return ('uint8',)
+    if api.startswith('filters.rank.'):
+        # Shared descriptor smoke tests use these three sample constructors;
+        # the frozen rank corpus separately covers full integer/half widths.
+        return ('uint8','float32','float64')
+    if api in ('feature.hessian_matrix_eigvals','feature.structure_tensor_eigenvalues'):return ('float32','float64')
+    if api in ('filters.threshold_otsu', 'exposure.histogram',
+               'exposure.cumulative_distribution', 'exposure.equalize_hist'):
+        return ('uint8',)
+    return ('uint8', 'float32', 'float64')
+
+
+def execution_kind(api):
+    """Keep constant dtype metadata separate from C++ image kernels in reports."""
+    if api in native_classes():return 'stateful-class'
+    return 'metadata' if api in ('util.dtype_limits','color.xyz_tristimulus_values','morphology.mirror_footprint') else 'native'
+
+
+def needs_color_input(api):
+    """Default parity/benchmark sample layout, reviewed alongside the registry."""
+    return (api.startswith('color.') and api not in ('color.label2rgb','color.gray2rgb','color.gray2rgba','color.xyz_tristimulus_values')) or api in ('segmentation.felzenszwalb', 'segmentation.quickshift', 'segmentation.slic')
+
+
+def flood_fill_contract():
+    return dict(canonical=('morphology.flood','morphology.flood_fill'),identity_aliases=('segmentation.flood','segmentation.flood_fill'),
+        kernel='Owned ordered serial BFS/mask, current native POD copy and final writes; shared worker setting unchanged, no artificial BFS parallelism',
+        providers='NumPy image.min full-image reduction, count_nonzero full-mask reduction, converted/broadcast selected RHS temporary, scalar tolerance/neighbor metadata and allocation; NOT provider-free',
+        gaps='Bool tolerance source-limit frontier, non-POD/protocol/extended types, Windows-original/fullFP/genuine/performance remain pending')
+
+
+def default_call(api, image):
+    if api in HULL_FUNCTIONS:
+        import numpy as np
+
+        # A connected L-shaped binary field keeps generic parity in native scope.
+        height, width = image.shape
+        field = np.zeros_like(image, order='C')
+        field[:(height + 1) // 2, :] = 1
+        field[:, :(width + 1) // 2] = 1
+        return (field,), {}
+    if api == 'feature.match_descriptors':
+        import numpy as np
+
+        rows, columns = np.ogrid[:image.shape[0], :image.shape[1]]
+        left = np.empty(image.shape, dtype=image.dtype)
+        right = np.empty_like(left)
+        left[...] = (3 * columns + 5 * rows + rows * columns) % 11 < 4
+        right[...] = left[::-1]
+        return (left, right), {}
+    if api == 'transform.hough_circle':
+        return (image, (0, 3, 5)), {}
+    if api == 'transform.hough_line_peaks':
+        import numpy as np
+
+        rows, columns = image.shape
+        votes = np.zeros(image.shape, dtype=image.dtype)
+        votes[rows // 4, columns // 4] = 12
+        votes[rows // 2, columns // 2] = 8
+        votes[3 * rows // 4, 3 * columns // 4] = 5
+        angles = np.linspace(-np.pi / 2, np.pi / 2, columns, endpoint=False, dtype=np.float64)
+        distances = np.arange(rows, dtype=np.float64) - rows // 2
+        return (votes, angles, distances), {'min_distance': 1, 'min_angle': 1, 'threshold': 0}
+    if api == 'transform.hough_circle_peaks':
+        import numpy as np
+
+        hspaces = np.empty((2, *image.shape), dtype=image.dtype)
+        hspaces[0] = image
+        hspaces[1] = image[::-1]
+        radii = np.array([3, 5], dtype=np.intp)
+        return (hspaces, radii), {'threshold': 0.0}
+    if api == 'transform.hough_ellipse':
+        import numpy as np
+
+        height, width = image.shape
+        field = np.zeros_like(image, order='C')
+        mr, mc = min(height, 11) // 2, min(width, 11) // 2
+        for dr, dc in ((-2, -1), (-2, 0), (-2, 1), (-1, -2), (-1, 2),
+                       (0, -2), (0, 2), (1, -2), (1, 2), (2, -1), (2, 0), (2, 1)):
+            if 0 <= mr + dr < height and 0 <= mc + dc < width:
+                field[mr + dr, mc + dc] = 1
+        return (field,), {'threshold': 2, 'accuracy': 1, 'min_size': 2, 'max_size': None}
+    if api == 'transform.probabilistic_hough_line':
+        import numpy as np
+
+        height, width = image.shape
+        field = np.zeros_like(image, order='C')
+        field[height // 2, :] = 1
+        field[:, width // 2] = 1
+        return (field,), {'threshold': 3, 'line_length': 4, 'line_gap': 2, 'rng': 739}
+    if api == 'morphology.medial_axis':
+        return (image,), {'rng': 739}
+    if api == 'transform.hough_line':
+        return (image,), {}
+    if api == 'restoration.denoise_bilateral':
+        return (image,), {'win_size': 5, 'sigma_color': 0.125, 'bins': 32}
+    if api == 'measure.regionprops_table':
+        import numpy as np
+
+        height, width = image.shape
+        field = np.zeros_like(image, order='C')
+        field[1:height // 2 + 1, 1:width // 2 + 1] = 1
+        field[height // 2:, width // 2:] = 2
+        return (field, None, ('label', 'bbox')), {}
+    if api.startswith('morphology.isotropic_'):
+        return (image, 3.0), {}
+    if api == 'feature.corner_moravec':
+        return (image, 1), {}
+    if api in PYRAMID_GENERATOR_FUNCTIONS:
+        return (image,), {'max_layer': 2}
+    if api == 'measure.find_contours':
+        level = 127.5 if image.dtype.name == 'uint8' else 0.5
+        return (image,), {'level': level}
+    if api == 'util.random_noise':
+        return (image,), {'rng': 739}
+    if api == 'draw.random_shapes':
+        return (image.shape, 4), {'min_shapes': 4, 'min_size': 3, 'max_size': 9,
+                                  'shape': 'rectangle', 'allow_overlap': True,
+                                  'channel_axis': None, 'rng': 739}
+    if api == 'feature.haar_like_feature_coord':
+        height, width = image.shape[:2]
+        return (min(width, 3), min(height, 3), 'type-2-x'), {}
+    if api == 'feature.haar_like_feature':
+        return (image, 0, 0, 2, 2, 'type-2-x'), {}
+    if api == 'feature.draw_haar_like_feature':
+        height, width = image.shape[:2]
+        point = [(0, 0), (0, 0)]
+        return (image, 0, 0, width, height, [[point]]), {'rng': 739}
+    if api == 'data.binary_blobs':
+        return (), {'length': 24, 'rng': 86427}
+    if api == 'draw.ellipsoid_stats':
+        return (1.0, 2.0, 3.0), {}
+    if api == 'segmentation.expand_labels':
+        import numpy as np
+        labels = np.array([[1, 0, 2], [0, 0, 0]], dtype=image.dtype)
+        return (labels,), {}
+    """Arguments for the shared default parity/performance workload."""
+    if api == 'transform.order_angles_golden_ratio':
+        import numpy as np
+        return (np.asarray([0, 1], dtype=image.dtype),), {}
+    if api == 'measure.pearson_corr_coeff':
+        import numpy as np
+        return (np.asarray([0, 1, 2, 3], dtype=image.dtype),
+                np.asarray([0, 2, 3, 1], dtype=image.dtype)), {}
+    if api=='restoration.rolling_ball':return (image,),{'radius':1}
+    if api=='segmentation.find_boundaries':
+        import numpy as np
+        return (np.array([[0,1,0],[1,1,0]],dtype=image.dtype),),{}
+    if api=='draw.polygon':return ([1,1,4],[1,5,2]),{}
+    if api=='draw.polygon2mask':return ((6,7),[[1,1],[1,5],[4,2]]),{}
+    if api=='draw.bezier_curve':return (0,0,1,4,6,6,1.),{}
+    if api=='draw.set_color':
+        import numpy as np
+        if image.dtype==np.dtype(np.float32):
+            frame=(np.arange(16,dtype=np.float32).reshape(4,4)/32).astype(image.dtype)
+            columns=np.array([1,2,3,0],dtype=np.intp)
+        else:
+            frame=(np.arange(60,dtype=np.float64).reshape(4,5,3)/64)[:,:,0].astype(image.dtype)
+            columns=np.array([1,2,3,4],dtype=np.intp)
+        return (frame,(np.arange(4,dtype=np.intp),columns),np.array([.25])),{'alpha':.5}
+    if api == 'draw.ellipse_perimeter':
+        # Frozen unequal-axis coordinates; image/dtype are descriptor carriers only.
+        return (0,0,2,4), {}
+    if api == 'draw.ellipsoid':
+        # Frozen unit bool row; descriptor pixels/dtype are not algorithm inputs.
+        return (1,1,1), {}
+    if api == 'draw.line_nd':
+        import numpy as np
+        # Actual coordinate dtypes, using existing frozen source-safe rows.
+        dtype = np.dtype(image.dtype.str).newbyteorder('=')
+        if dtype == np.dtype('int8'):
+            start, stop, integer = [120], [-120], True
+        elif dtype == np.dtype('uint8'):
+            start, stop, integer = [5,6], [1,2], True
+        elif dtype == np.dtype('uint64'):
+            start, stop, integer = [1,2], [5,7], True
+        elif dtype == np.dtype('int64'):
+            start, stop, integer = [0,0], [1,3], True
+        elif dtype in (np.dtype('float16'),np.dtype('float32'),np.dtype('float64')):
+            start, stop, integer = [1.5,-2.5], [4.5,3.5], False
+        else:
+            raise ValueError('draw.line_nd: default coordinate dtype is outside the frozen partition')
+        return (np.array(start,dtype=dtype),np.array(stop,dtype=dtype)), {'endpoint':False,'integer':integer}
+    if api in ('morphology.flood','morphology.flood_fill','segmentation.flood','segmentation.flood_fill'):
+        seed=(0,)*image.ndim
+        return ((image,seed,1)if api.endswith('flood_fill')else(image,seed)),{}
+    if api == 'measure.regionprops':
+        import numpy as np
+        # Frozen 2D constructor case; carrier dtype is used for actual labels.
+        labels = np.array([[0,3,3,0],[1,0,3,0],[1,1,0,0]], dtype=image.dtype)
+        return (labels,), {'cache': True}
+    if api == 'draw.circle_perimeter_aa':
+        # Frozen radius2 in an interior8x8 geometry; dtype/pixels are not API inputs.
+        return (3,3,2), {'shape':(8,8)}
+    if api == 'draw.line_aa':
+        rows,columns=image.shape
+        return (0,0,rows-1,columns-1),{}
+    if api == 'draw.circle_perimeter':
+        rows,columns=image.shape
+        return (rows//2,columns//2,max(0,min(rows,columns)//3)),{'shape':image.shape}
+    if api in DRAW_COORDINATE_FUNCTIONS:
+        # Scalar geometry derived only from image.shape, not pixels or dtype.
+        rows,columns=image.shape
+        if api=='draw.line':return (0,0,rows-1,columns-1),{}
+        if api=='draw.rectangle':return ((0,0),),{'extent':image.shape}
+        center=((rows-1)/2,(columns-1)/2)
+        if api=='draw.disk':return (center,max(.5,min(rows,columns)/2)),{'shape':image.shape}
+        return (*center,max(.5,rows/3),max(.5,columns/3)),{'shape':image.shape}
+    if api == 'measure.subdivide_polygon':
+        import numpy as np
+        # Actual coordinate geometry; float64 is the default carrier only.
+        return (np.column_stack((np.arange(image.shape[0],dtype=np.float64),image[:,0])),), {'degree':2,'preserve_ends':False}
+    if api == 'measure.approximate_polygon':
+        import numpy as np
+        # Actual coordinate values: row position and the first image column.
+        return (np.column_stack((np.arange(image.shape[0],dtype=np.float64),image[:,0])), .5), {}
+    if api == 'restoration.ball_kernel':
+        return ((min(image.shape)-1)/2, image.ndim), {}
+    if api == 'restoration.ellipsoid_kernel':
+        return (image.shape, 2.), {}
+    if api == 'util.montage':
+        # One real grayscale image batch; the dedicated benchmark owns tiling workloads.
+        import numpy as np
+        return (image[np.newaxis, ...],), {}
+    if api == 'util.regular_seeds':
+        # Geometry/output-dtype adapter: pixels are not constructor arguments.
+        return (image.shape,min(64,max(1,image.size//16))), {'dtype':image.dtype}
+    if api == 'util.label_points':
+        import numpy as np
+        # 2D geometry adapter: all dtypes share the top-left 256x256 window.
+        # Coordinates stay 0..255, avoiding uint8 wrapping; output shape is full.
+        coords=np.argwhere(image[:256,:256]).astype(image.dtype)
+        return (coords,image.shape), {}
+    if api == 'util.map_array':
+        import numpy as np
+        keys=np.arange(256,dtype=np.uint8)
+        values=np.arange(256,dtype=np.uint16)*np.uint16(3)+np.uint16(1)
+        return (image,keys,values), {}
+    if api in LEVEL_SET_FUNCTIONS:
+        return (image.shape,), {}
+    if api == 'util.compare_images':
+        return (image, image[::-1]), {}
+    # Perimeter and Euler consume binary data; other API fixtures stay unchanged.
+    if api in ('measure.perimeter', 'measure.euler_number'):
+        binary = (image > (127 if image.dtype.kind == 'u' else .5)).astype(image.dtype)
+        return (binary,), {}
+    if api == 'measure.points_in_poly':
+        import numpy as np
+        points = np.empty((image.shape[0], 2), dtype=image.dtype)
+        points.flat[:] = [image.flat[i % image.size] % 7 for i in range(points.size)]
+        verts = np.array([[1, 1], [1, 5], [5, 5], [5, 1]], dtype=image.dtype)
+        return (points, verts), {}
+    if api == 'measure.grid_points_in_poly':
+        import numpy as np
+        rows, columns = image.shape
+        verts = np.array([[0, 0], [0, max(1, columns-1)],
+                          [max(1, rows-1), max(1, columns-1)], [max(1, rows-1), 0]], dtype=np.float64)
+        return (image.shape, verts), {}
+    if api == 'measure.profile_line':
+        return (image, (0, 0), (image.shape[0]-1, image.shape[1]-1)), {}
+    if api == 'measure.mesh_surface_area':
+        import numpy as np
+        verts = np.empty((3, 3), dtype=image.dtype)
+        verts.flat[:] = [image.flat[i % image.size] for i in range(9)]
+        return (verts, np.array([[0, 1, 2]], dtype=np.intp)), {}
+    if api in COORDS_MOMENTS_FUNCTIONS:
+        import numpy as np
+        coords = np.empty((image.shape[0], 2), dtype=image.dtype)
+        # Benchmarks consume the first 2*N seeded values. The modulo also
+        # keeps the existing one-pixel generic smoke fixture meaningful.
+        coords.flat[:] = [image.flat[i % image.size] for i in range(coords.size)]
+        return (coords,), {}
+    if api in DERIVED_MOMENTS_FUNCTIONS:
+        import numpy as np
+        # These APIs consume moment tensors, not the fixture image. Prepare
+        # one owning 4x4 tensor before either parity calls or timed calls.
+        moment = np.empty((4, 4), dtype=image.dtype)
+        moment.flat[:] = [image.flat[i % image.size] for i in range(16)]
+        if api == 'measure.moments_normalized':
+            moment[0, 0] = 4
+            moment[1, 0] = moment[0, 1] = 0
+        return (moment,), {}
+    if api == 'filters.window':
+        return ('hann', image.shape), {}
+    if api in ('filters.filter_forward', 'filters.filter_inverse', 'filters.wiener'):
+        import numpy as np
+        def impulse_response(r, c):
+            return np.exp(-(r*r + c*c) / 2)
+        return (image,), {'impulse_response': impulse_response}
+    if api == 'measure.intersection_coeff':
+        mask = image > (127 if str(image.dtype) == 'uint8' else .5)
+        return (mask, mask[::-1]), {}
+    if api == 'measure.manders_coloc_coeff':
+        return (image, image > (127 if str(image.dtype) == 'uint8' else .5)), {}
+    if api == 'measure.manders_overlap_coeff':
+        return (image, image[::-1]), {}
+    if api == 'morphology.ellipse':
+        return (max(1, image.shape[-1]//16), max(1, image.shape[0]//16)), {'dtype': image.dtype}
+    if api == 'morphology.octagon':
+        side = max(1, max(image.shape)//32)
+        return (side, side), {'dtype': image.dtype}
+    if api == 'morphology.octahedron':
+        return (max(1, max(image.shape)//64),), {'dtype': image.dtype}
+    if api == 'morphology.star':
+        return (max(1, max(image.shape)//32),), {'dtype': image.dtype}
+    if api == 'morphology.footprint_from_sequence':
+        import numpy as np
+        return (((np.ones((3,)*image.ndim, dtype=image.dtype), max(1, max(image.shape)//32)),),), {}
+    if api=='morphology.reconstruction':return (image,image),{}
+    if api in ('morphology.h_maxima','morphology.h_minima'):return (image,1),{}
+    if api=='morphology.remove_small_objects':
+        # Random uint8 IDs have mixed counts around this threshold, so both
+        # retained and removed IDs are represented without input conversion.
+        return (image,),{'max_size':max(1,image.size//256)}
+    if api=='morphology.remove_small_holes':return (image,),{'max_size':4}
+    if api=='segmentation.clear_border':return (image,),{'buffer_size':1 if min(image.shape)>2 else 0}
+    if api in ('util.slice_along_axes','util.view_as_blocks','util.view_as_windows'):
+        import numpy as np
+        shape=(4,5)if api=='util.slice_along_axes'else(4,6)
+        a=np.arange(np.prod(shape),dtype=np.int64).astype(image.dtype).reshape(shape)
+        if api=='util.slice_along_axes':return (a,[(1,3)if image.dtype.name=='int16'else(0,2)]),{'axes':None,'copy':False}
+        return (a,(2,2)),{}if api=='util.view_as_blocks'else{'step':1}
+    if api=='util.crop':
+        import numpy as np
+        return (np.arange(20,dtype=np.int64).astype(image.dtype).reshape(4,5),0),{'copy':False,'order':'K'}
+    if api=='util.regular_grid':
+        import numpy as np
+        return (np.array([5,7],dtype=image.dtype),1 if image.dtype.kind=='b' else 6),{}
+    if api=='segmentation.mark_boundaries':
+        import numpy as np
+        labels=(np.arange(image.size,dtype=np.int64).reshape(image.shape)%3).astype(np.int16)
+        labels.flags.writeable=False
+        return (image,labels),{'mode':'thick'}
+    if api in ('transform.frt2','transform.ifrt2'):
+        import numpy as np
+        shape=(3,3)if api=='transform.frt2'else(4,3)
+        return (np.zeros(shape,dtype=image.dtype),),{}
+    if api=='feature.draw_multiblock_lbp':
+        return (image,3,3,2,2),{'lbp_code':170,'alpha':0.5}
+    if api=='segmentation.join_segmentations':
+        import numpy as np
+        return (np.array([0,0,1,1,2,2,3,3],dtype=image.dtype).reshape(2,4),
+                np.array([0,1,1,0,0,1,1,0],dtype=image.dtype).reshape(2,4)),{}
+    if api=='segmentation.relabel_sequential':return (image,),{'offset':3}
+    if api.startswith('filters.rank.'):
+        import numpy as np
+        # Keep the shared smoke workload bounded; the dedicated vector corpus
+        # separately tests default and wide channel depths.
+        options={'n_bins':16} if api.rsplit('.',1)[1]=='windowed_histogram' else {}
+        return (image,np.ones((3,)*image.ndim,np.uint8)),options
+    if api=='metrics.variation_of_information':
+        import numpy as np
+        # The nominal image is a dtype carrier, not a floating-label promise.
+        # Integer descriptors retain their width/metadata. Other carriers use
+        # the int16 partition already captured by the label-pair contract.
+        label_dtype=image.dtype if image.dtype.kind in 'iu' else np.dtype('int16')
+        labels=np.array([[0,1,1],[2,2,2]],dtype=label_dtype)
+        return (labels,labels.copy()),{}
+    if api in ('metrics.adapted_rand_error','metrics.contingency_table'):
+        import numpy as np
+        # Frozen six-label value partition; image is the actual integer-dtype carrier.
+        labels=np.array([[0,1,1],[2,2,2]],dtype=image.dtype)
+        test=labels.copy() if api=='metrics.adapted_rand_error' else np.array([[0,2,2],[1,1,2]],dtype=image.dtype)
+        return (labels,test),{}
+    if api == 'metrics.structural_similarity':
+        window = 3 if min(image.shape) < 7 else 7
+        return (image, image[::-1].copy()), {'win_size': window, 'data_range': 1.0}
+    if api in ('metrics.hausdorff_distance', 'metrics.hausdorff_pair'):
+        import numpy as np
+        left = np.array([1, 0, 1, 0], dtype=image.dtype)
+        right = np.array([0, 1, 0, 1], dtype=image.dtype)
+        return (left, right), {}
+    if api.startswith('metrics.'):
+        return (image,image[::-1]),{}
+    if api in ('measure.label','morphology.label'):
+        return ((image>(127 if str(image.dtype)=='uint8' else .5)).astype(image.dtype),),{}
+    if api=='morphology.footprint_rectangle':return (image.shape,),{'dtype':image.dtype}
+    if api in ('morphology.diamond','morphology.disk','morphology.ball'):
+        return (max(1,max(image.shape)//16),),{'dtype':image.dtype}
+    if api in ('feature.hessian_matrix_eigvals','feature.structure_tensor_eigenvalues'):
+        return ([image,image*.2,image*.3],),{}
+    if api=='filters.gabor':return (image,.2),{}
+    if api=='filters.gabor_kernel':
+        import numpy as np
+        return (.2,),{'dtype':np.complex64 if image.dtype==np.float32 else np.complex128}
+    if api=='exposure.match_histograms':return (image,image[...,::2]),{}
+    if api=='transform.downscale_local_mean':return (image,2),{}
+    if api=='transform.matrix_transform':
+        import numpy as np
+        return (np.column_stack((image.ravel(),image.ravel())),np.eye(3)),{}
+    if api=='transform.resize':return (image,tuple(max(1,(n+1)//2) for n in image.shape)),{}
+    if api=='transform.rescale':return (image,.5),{}
+    if api=='transform.integrate':
+        return (image,tuple(n//4 for n in image.shape),tuple(3*n//4 for n in image.shape)), {}
+    if api=='filters.difference_of_gaussians':return (image,1.), {}
+    if api=='filters.correlate_sparse':
+        import numpy as np
+        kernel=np.zeros((3,)*image.ndim);kernel.flat[0]=.25;kernel.flat[-1]=1
+        return (image,kernel),{}
+    if api=='filters.apply_hysteresis_threshold':return (image,63 if str(image.dtype)=='uint8' else .25,191 if str(image.dtype)=='uint8' else .75),{}
+    if api=='color.rgba2rgb':
+        import numpy as np
+        return (np.concatenate((image,image[...,:1]),axis=-1),), {}
+    if api == 'color.xyz_tristimulus_values':
+        return (), {'illuminant':'D65','observer':'2','dtype':image.dtype}
+    if api.startswith('color.deltaE_'):
+        return (image,image[...,::-1]), {}
+    if api == 'color.convert_colorspace':
+        return (image,'RGB','HSV'), {}
+    if api.startswith('morphology.binary_'):
+        # Avoid timing the trivial all-foreground case for numeric inputs.
+        return ((image > (127 if str(image.dtype)=='uint8' else .5)).astype(image.dtype),), {}
+    if api in ('color.separate_stains','color.combine_stains'):
+        from ._stain_matrices import MATRICES
+        matrix=MATRICES['hed_from_rgb' if api.endswith('separate_stains') else 'rgb_from_hed']
+        return (image,matrix), {}
+    def _final477_default_call():
+        if api in ('data.checkerboard', 'data.shepp_logan_phantom'):
+            return (), {}
+        if api == 'data.file_hash':
+            from pathlib import Path
+            return (str(Path(__file__).resolve()),), {}
+        if api == 'draw.polygon_perimeter':
+            return ([1, 1, max(2, image.shape[0] - 2)], [1, max(2, image.shape[1] - 2), 2]), {'shape': image.shape, 'clip': True}
+        if api == 'draw.rectangle_perimeter':
+            return ((1, 1),), {'extent': (max(1, image.shape[0] - 2), max(1, image.shape[1] - 2)), 'shape': image.shape}
+        if api == 'feature.corner_fast':
+            return (image,), {'n': 9, 'threshold': 0.08 if image.dtype.kind == 'f' else 10.0}
+        if api == 'feature.corner_orientations':
+            import numpy as np
+            corners = np.array([[min(3, image.shape[0] - 1), min(3, image.shape[1] - 1)]], dtype=np.intp)
+            return (image, corners, np.ones((3, 3), dtype=bool)), {}
+        if api == 'feature.graycomatrix':
+            return (image, [1], [0.0]), {'levels': 256}
+        if api == 'feature.graycoprops':
+            import numpy as np
+            glcm = np.ones((4, 4, 1, 1), dtype=np.float64)
+            return (glcm, 'contrast'), {}
+        if api == 'feature.canny':
+            return (image,), {'sigma': 1.0}
+        if api in ('feature.peak_local_max', 'feature.corner_peaks'):
+            return (image,), {'min_distance': 2}
+        if api == 'feature.corner_subpix':
+            import numpy as np
+            corners = np.array([[image.shape[0] // 2, image.shape[1] // 2]], dtype=np.intp)
+            return (image, corners), {'window_size': 5}
+        if api == 'feature.blob_dog':
+            return (image,), {'max_sigma': 4.0}
+        if api == 'feature.blob_log':
+            return (image,), {'max_sigma': 4.0, 'num_sigma': 3}
+        if api == 'feature.blob_doh':
+            return (image,), {'max_sigma': 2.0, 'num_sigma': 3, 'threshold': 0.05}
+        if api == 'feature.hog':
+            return (image,), {'pixels_per_cell': (4, 4), 'cells_per_block': (2, 2)}
+        if api == 'feature.daisy':
+            return (image,), {'step': 4, 'radius': 4, 'rings': 2, 'histograms': 4, 'orientations': 4}
+        if api == 'feature.local_binary_pattern':
+            return (image, 8, 1), {}
+        if api == 'feature.multiblock_lbp':
+            import numpy as np
+            return (image.astype(np.uint64, copy=False), 1, 1, 2, 2), {}
+        if api == 'feature.match_template':
+            return (image, image[:min(3, image.shape[0]), :min(3, image.shape[1])].copy()), {}
+        if api == 'feature.multiscale_basic_features':
+            return (image,), {'sigma_min': 0.5, 'sigma_max': 2.0, 'num_sigma': 2}
+        if api == 'feature.plot_matched_features':
+            import numpy as np
+            class _DummyAx:
+                def __init__(self):
+                    self.calls = []
+                def scatter(self, *a, **k): self.calls.append(('scatter', len(a), sorted(k.keys())))
+                def imshow(self, *a, **k): self.calls.append(('imshow', a[0].shape))
+                def axis(self, *a, **k): self.calls.append(('axis', a))
+                def plot(self, *a, **k): self.calls.append(('plot', len(a)))
+            pts = np.array([[1, 2], [3, 4]], dtype=np.intp)
+            return (image, image), {'keypoints0': pts, 'keypoints1': pts, 'matches': np.array([[0, 0], [1, 1]]), 'ax': _DummyAx()}
+        if api in ('feature.fisher_vector', 'feature.learn_gmm'):
+            import numpy as np
+            rng = np.random.default_rng(7)
+            desc = rng.normal(size=(24, 4))
+            if api == 'feature.learn_gmm':
+                return (desc,), {'n_modes': 2, 'gm_args': {'covariance_type': 'diag', 'random_state': 0}}
+            try:
+                from sklearn.mixture import GaussianMixture
+                gmm = GaussianMixture(n_components=2, covariance_type='diag', random_state=0).fit(desc)
+            except ImportError:
+                gmm = None
+            return (desc, gmm), {}
+        if api == 'filters.try_all_threshold':
+            return (image,), {'figsize': (6, 4), 'verbose': False}
+        if api in ('future.manual_polygon_segmentation', 'future.manual_lasso_segmentation'):
+            return (image,), {}
+        if api in ('future.fit_segmenter', 'future.predict_segmenter'):
+            import numpy as np
+            class _RecClf:
+                def __init__(self): self.data = None; self.labels = None
+                def fit(self, X, y): self.data = X; self.labels = y
+                def predict(self, X): return (X[:, 0] > 0.5).astype(np.int64)
+            feats = np.arange(image.size * 2, dtype=np.float64).reshape(*image.shape[:2], 2)
+            if api == 'future.fit_segmenter':
+                labels = np.ones(image.shape[:2], dtype=np.int32)
+                return (labels, feats, _RecClf()), {}
+            clf = _RecClf()
+            return (feats, clf), {}
+        if api.startswith('graph.'):
+            import numpy as np
+            h, w = image.shape[:2]
+            costs = np.ones((h, w), dtype=np.float64) + 0.1 * np.asarray(image, dtype=np.float64)
+            rgb_costs = np.stack((costs, costs, costs), axis=-1)
+            labels = np.zeros((h, w), dtype=np.int32)
+            labels[:h // 2, :] = 1
+            labels[h // 2:, w // 2:] = 2
+            if api == 'graph.route_through_array':
+                return (costs, (0, 0), (h - 1, w - 1)), {}
+            if api in ('graph.shortest_path', 'graph.pixel_graph'):
+                return (costs,), {}
+            from . import graph as gmod
+            rag = gmod.rag_mean_color(rgb_costs, labels)
+            if api == 'graph.rag_mean_color':
+                return (rgb_costs, labels), {}
+            if api == 'graph.rag_boundary':
+                return (labels, costs), {}
+            if api == 'graph.central_pixel':
+                from scipy import sparse
+                matrix = np.zeros((15, 15), dtype=np.float32)
+                for i in range(14):
+                    matrix[i, i + 1] = 1
+                return (sparse.csr_array(matrix),), {'nodes': np.arange(15), 'shape': (3, 5)}
+            if api == 'graph.cut_threshold':
+                return (labels, rag, 0.5), {'in_place': False}
+            if api == 'graph.cut_normalized':
+                return (labels, rag), {'in_place': False, 'rng': 739}
+            if api == 'graph.merge_hierarchical':
+                return (labels, rag, 0.5, True, False, lambda g, s, d: {}, lambda g, s, d, n: {'weight': g[s][n].get('weight', 1.0)}), {}
+            if api == 'graph.show_rag':
+                return (labels, rag, rgb_costs), {}
+        if api.startswith('io.'):
+            from pathlib import Path
+            import numpy as np
+            import skimage
+            cam = str(Path(skimage.__file__).resolve().parent / 'data' / 'camera.png')
+            if api == 'io.concatenate_images':
+                return ([image, image[::-1].copy()],), {}
+            if api == 'io.imread':
+                return (cam,), {}
+            if api == 'io.imread_collection':
+                return ([cam],), {}
+            if api == 'io.imread_collection_wrapper':
+                from . import io as iomod
+                return (iomod.imread,), {}
+            if api == 'io.push':
+                return (image,), {}
+            if api == 'io.pop':
+                return (), {}
+            if api == 'io.imsave':
+                return ('_unused.png', np.zeros((4, 4), dtype=np.uint8)), {}
+            if api in ('io.load_sift', 'io.load_surf'):
+                return ('_unused.key',), {}
+        if api == 'measure.marching_cubes':
+            import numpy as np
+            zz, yy, xx_g = np.mgrid[:8, :8, :8]
+            vol = (xx_g - 3.5) ** 2 + (yy - 3.5) ** 2 + (zz - 3.5) ** 2
+            return (vol, 5.0), {}
+        if api == 'measure.ransac':
+            import numpy as np
+            from .measure import LineModelND
+            pts = np.column_stack([np.arange(12, dtype=np.float64), 2.0 * np.arange(12, dtype=np.float64) + 1.0])
+            return (pts, LineModelND, 2, 0.5), {'rng': 739, 'max_trials': 20}
+        if api == 'morphology.remove_objects_by_distance':
+            import numpy as np
+            labels = np.zeros(image.shape[:2], dtype=image.dtype)
+            labels[1, 1] = 1
+            labels[image.shape[0] - 2, image.shape[1] - 2] = 2
+            return (labels, 2), {}
+        if api == 'registration.phase_cross_correlation':
+            return (image, image), {}
+        if api in ('registration.optical_flow_ilk', 'registration.optical_flow_tvl1'):
+            opts = {'num_warp': 2} if api.endswith('ilk') else {'num_warp': 2, 'num_iter': 3}
+            return (image, image), opts
+        if api.startswith('restoration.') and api in (
+            'restoration.denoise_nl_means', 'restoration.denoise_wavelet',
+            'restoration.estimate_sigma', 'restoration.inpaint_biharmonic',
+            'restoration.unwrap_phase', 'restoration.richardson_lucy',
+            'restoration.wiener', 'restoration.unsupervised_wiener',
+            'restoration.denoise_invariant', 'restoration.calibrate_denoiser',
+            'restoration.cycle_spin',
+        ):
+            import numpy as np
+            from .restoration import denoise_tv_chambolle
+            if api == 'restoration.denoise_nl_means':
+                return (image,), {'patch_size': 3, 'patch_distance': 3}
+            if api == 'restoration.denoise_wavelet':
+                return (image,), {'wavelet': 'haar', 'wavelet_levels': 1}
+            if api == 'restoration.estimate_sigma':
+                return (image,), {}
+            if api == 'restoration.inpaint_biharmonic':
+                mask = np.zeros(image.shape[:2], dtype=bool)
+                mask[image.shape[0] // 2, image.shape[1] // 2] = True
+                return (image, mask), {}
+            if api == 'restoration.unwrap_phase':
+                return (image,), {}
+            if api == 'restoration.richardson_lucy':
+                return (image.astype(np.float64, copy=False), np.ones((3, 3), dtype=np.float64) / 9.0), {'num_iter': 3}
+            if api == 'restoration.wiener':
+                return (image, np.ones((3, 3), dtype=np.float64) / 9.0, 0.1), {}
+            if api == 'restoration.unsupervised_wiener':
+                return (image, np.ones((3, 3), dtype=np.float64) / 9.0), {'rng': 739}
+            if api == 'restoration.denoise_invariant':
+                return (image, denoise_tv_chambolle), {'stride': 2, 'denoiser_kwargs': {'weight': 0.1}}
+            if api == 'restoration.calibrate_denoiser':
+                return (image, denoise_tv_chambolle, {'weight': [0.1, 0.2]}), {'stride': 2}
+            if api == 'restoration.cycle_spin':
+                return (image, denoise_tv_chambolle, 1), {'func_kw': {'weight': 0.1}}
+        if api.startswith('segmentation.') and api in (
+            'segmentation.slic', 'segmentation.watershed', 'segmentation.felzenszwalb',
+            'segmentation.quickshift', 'segmentation.random_walker',
+            'segmentation.active_contour', 'segmentation.chan_vese',
+            'segmentation.inverse_gaussian_gradient',
+            'segmentation.morphological_chan_vese',
+            'segmentation.morphological_geodesic_active_contour',
+        ):
+            import numpy as np
+            if api == 'segmentation.slic':
+                return (image,), {'n_segments': 6, 'max_num_iter': 3}
+            if api == 'segmentation.watershed':
+                markers = np.zeros(image.shape[:2], dtype=np.int32)
+                markers[1, 1] = 1
+                markers[-2, -2] = 2
+                return (image, markers), {}
+            if api == 'segmentation.felzenszwalb':
+                return (image,), {'scale': 10, 'sigma': 0.5, 'min_size': 5}
+            if api == 'segmentation.quickshift':
+                return (image,), {'kernel_size': 3, 'max_dist': 5, 'convert2lab': False}
+            if api == 'segmentation.random_walker':
+                labels = np.zeros(image.shape[:2], dtype=np.int32)
+                labels[0, 0] = 1
+                labels[-1, -1] = 2
+                return (image, labels), {'mode': 'cg_j'}
+            if api == 'segmentation.active_contour':
+                h, w = image.shape[:2]
+                t = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+                snake = np.column_stack([h / 2 + (h / 4) * np.sin(t), w / 2 + (w / 4) * np.cos(t)])
+                return (image, snake), {'max_num_iter': 10}
+            if api == 'segmentation.chan_vese':
+                return (image,), {'max_num_iter': 8}
+            if api == 'segmentation.inverse_gaussian_gradient':
+                return (image,), {}
+            if api in ('segmentation.morphological_chan_vese', 'segmentation.morphological_geodesic_active_contour'):
+                return (image, 4), {}
+        if api == 'transform.resize_local_mean':
+            import numpy as np
+            h, w = image.shape[:2]
+            tiled = np.empty((2 * h, 2 * w), dtype=image.dtype)
+            tiled[:h, :w] = image
+            tiled[:h, w:] = image
+            tiled[h:, :w] = image
+            tiled[h:, w:] = image
+            return (tiled, (h, w)), {}
+        if api == 'transform.warp':
+            import numpy as np
+            return (image, np.eye(3, dtype=np.float64)), {}
+        if api == 'transform.warp_coords':
+            from .transform import AffineTransform
+            return (AffineTransform(), image.shape[:2]), {}
+        if api == 'transform.rotate':
+            return (image, 15.0), {}
+        if api == 'transform.swirl':
+            return (image,), {'radius': 5.0}
+        if api == 'transform.warp_polar':
+            return (image,), {}
+        if api == 'transform.estimate_transform':
+            import numpy as np
+            src = np.array([[0., 0.], [10., 0.], [0., 10.]], dtype=np.float64)
+            dst = np.array([[1., 2.], [11., 3.], [2., 12.]], dtype=np.float64)
+            return ('affine', src, dst), {}
+        if api == 'transform.radon':
+            import numpy as np
+            sq = image[:min(image.shape), :min(image.shape)].copy()
+            return (sq,), {'theta': np.linspace(0., 180., 6, endpoint=False)}
+        if api in ('transform.iradon', 'transform.iradon_sart'):
+            import numpy as np
+            sino = np.ones((min(image.shape), 6), dtype=np.float64)
+            return (sino, np.linspace(0., 180., 6, endpoint=False)), {}
+        if api == 'util.apply_parallel':
+            import numpy as np
+            return (np.negative, image), {'chunks': image.shape}
+        if api == 'util.lookfor':
+            return ('sobel',), {}
+        return None
+    custom = _final477_default_call()
+    if custom is not None:
+        return custom
+    return (image,), {}
+
+
+def set_color_default_result(function,arguments,options):
+    """Observe this in-place API on an independent fresh image, including in timing."""
+    fresh=(arguments[0].copy(order='K'),*arguments[1:])
+    result=function(*fresh,**options)
+    assert result is None
+    return fresh[0]
+
+
+def set_color_default_error(image,actual,expected):
+    """Compare full mutated images; the public None return alone has no parity credit."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    assert actual is not expected and not np.shares_memory(actual,expected)
+    assert actual.dtype==expected.dtype and actual.dtype in (np.dtype(np.float32),np.dtype(np.float64))
+    assert actual.dtype.isnative and expected.dtype.isnative
+    assert actual.dtype.metadata==expected.dtype.metadata
+    assert actual.shape==expected.shape==((4,4) if actual.dtype==np.dtype(np.float32) else (4,5))
+    assert actual.strides==expected.strides
+    for value in (actual,expected):
+        assert value.flags.owndata and value.base is None and value.flags.writeable and value.flags.aligned and value.flags.c_contiguous
+        if image is not None:assert value is not image and not np.shares_memory(value,image)
+    assert actual.tobytes(order='C')==expected.tobytes(order='C')
+    return 0.
+
+
+def draw_polygon_default_error(api,image,actual,expected):
+    """Exact frozen triangle outputs; labels describe descriptor carriers only."""
+    import numpy as np
+    assert api in ('draw.polygon','draw.polygon2mask')
+    if api=='draw.polygon' and not isinstance(expected,np.ndarray):
+        assert type(actual) is type(expected) is tuple and actual is not expected
+        assert len(actual)==len(expected)==2
+        pairs=list(zip(actual,expected))
+        assert actual[0] is not actual[1] and not np.shares_memory(*actual)
+        assert all(a is not e and not np.shares_memory(a,e)for a in actual for e in expected)
+    else:pairs=[(actual,expected)]
+    dtype=np.dtype(np.intp if api=='draw.polygon'else bool)
+    for a,e in pairs:
+        assert type(a) is type(e) is np.ndarray and a is not e
+        assert a.dtype==e.dtype==dtype and a.dtype.isnative and e.dtype.isnative
+        assert a.dtype.metadata is e.dtype.metadata is None
+        assert a.shape==e.shape and a.strides==e.strides
+        assert a.ndim==e.ndim==(1 if api=='draw.polygon'else 2)
+        for value in (a,e):
+            assert value.flags.owndata and value.base is None
+            assert value.flags.writeable and value.flags.aligned and value.flags.c_contiguous
+        assert a.flags.f_contiguous==e.flags.f_contiguous
+        assert not np.shares_memory(a,e)
+        if image is not None:assert a is not image and not np.shares_memory(a,image)
+        assert a.tobytes(order='C')==e.tobytes(order='C')
+    return 0.
+
+
+def draw_default_error(api,image,actual,expected):
+    """Exact coordinate words and storage; dtype labels describe shape carriers.
+
+    Whole results validate container/order and pair relationships. Per-array
+    calls retain the existing generic dtype suites' recursive output checks.
+    """
+    import numpy as np
+    assert (api in DRAW_COORDINATE_FUNCTIONS or api in ('draw.circle_perimeter','draw.line_aa','draw.circle_perimeter_aa','draw.ellipse_perimeter','draw.bezier_curve'))
+    if isinstance(expected,np.ndarray):
+        expected_dtype=expected.dtype if api in ('draw.line_aa','draw.circle_perimeter_aa') else np.dtype(np.intp)
+        assert expected_dtype in (np.dtype(np.intp),np.dtype(np.float64))
+        pairs=[(actual,expected,expected_dtype)]
+    else:
+        assert type(actual)is type(expected)and type(expected)in(tuple,list)
+        assert len(actual)==len(expected)==(3 if api in ('draw.line_aa','draw.circle_perimeter_aa') else 2)
+        pairs=[(a,e,np.dtype(np.float64 if api in ('draw.line_aa','draw.circle_perimeter_aa') and i==2 else np.intp))for i,(a,e)in enumerate(zip(actual,expected))]
+    for a,e,dtype in pairs:
+        assert type(a)is type(e)is np.ndarray
+        assert a.dtype==e.dtype==dtype and a.dtype.isnative and e.dtype.isnative
+        assert a.dtype.metadata is e.dtype.metadata is None
+        assert a.shape==e.shape and a.strides==e.strides
+        for flag in ('owndata','writeable','aligned','c_contiguous','f_contiguous'):
+            assert getattr(a.flags,flag)==getattr(e.flags,flag)
+        assert type(a.base)is type(e.base)
+        assert getattr(a.base,'shape',None)==getattr(e.base,'shape',None)
+        assert getattr(a.base,'strides',None)==getattr(e.base,'strides',None)
+        assert not np.shares_memory(a,image)
+        if api in ('draw.ellipse_perimeter','draw.bezier_curve'):
+            assert a is not e and not np.shares_memory(a,e)
+            assert a.flags.owndata and a.base is None
+            assert a.ndim in ((1,) if api=='draw.bezier_curve' else (0,1))
+        assert a.tobytes(order='C')==e.tobytes(order='C')
+    if not isinstance(expected,np.ndarray):
+        if api in ('draw.ellipse_perimeter','draw.bezier_curve'):
+            assert type(actual) is type(expected) is tuple and actual is not expected
+            assert actual[0] is not actual[1] and not np.shares_memory(*actual)
+            assert all(a is not e and not np.shares_memory(a,e) for a in actual for e in expected)
+        for i in range(len(actual)):
+            for j in range(i+1,len(actual)):
+                assert (actual[i]is actual[j])==(expected[i]is expected[j])
+                assert np.shares_memory(actual[i],actual[j])==np.shares_memory(expected[i],expected[j])
+                assert (actual[i].base is actual[j].base)==(expected[i].base is expected[j].base)
+    return 0.
+
+
+def moments_default_error(api, image, actual, expected):
+    """Validate the frozen cell-specific default policy and return finite error."""
+    if api in COORDS_MOMENTS_FUNCTIONS:
+        from ._moments_coords_checks import default_error
+        return default_error(api, image, actual, expected)
+    if api == 'measure.inertia_tensor_eigvals':
+        from ._inertia_checks import eigvals_default_error
+        return eigvals_default_error(image, actual, expected)
+    if api == 'measure.inertia_tensor':
+        from ._inertia_checks import default_error
+        return default_error(image, actual, expected)
+    if api in DERIVED_MOMENTS_FUNCTIONS:
+        from ._moments_derived_checks import derived_default_error
+        return derived_default_error(api, image, expected, actual)
+    from ._moments_checks import default_error
+    return default_error(api, image, actual, expected)
+
+
+def shannon_default_error(image, actual, expected):
+    """Validate the frozen entropy-only policy after default base conversion."""
+    from ._shannon_entropy_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def blur_default_error(image, actual, expected):
+    """Validate exact default Blur scalar words, including NaN words."""
+    from ._blur_effect_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def approximate_polygon_default_error(image, actual, expected):
+    """Exact selected coordinate words, metadata, layout and fresh output."""
+    import numpy as np
+    for value in (actual, expected):
+        assert type(value) is np.ndarray and value.dtype == np.dtype('float64')
+        assert value.ndim == 2 and value.shape[1] == 2
+        assert value.flags.owndata and value.flags.writeable and value.flags.aligned
+        assert value.flags.c_contiguous and value.base is None
+        assert not np.shares_memory(value, image)
+    assert actual.dtype.metadata == expected.dtype.metadata
+    assert actual is not expected and actual.shape == expected.shape
+    assert (actual.strides, actual.flags.f_contiguous) == (expected.strides, expected.flags.f_contiguous)
+    assert actual.tobytes() == expected.tobytes()
+    return 0.
+
+
+def subdivide_polygon_default_error(image, actual, expected):
+    """Exact degree-two open-chain float64 words and fresh owning layout."""
+    approximate_polygon_default_error(image, actual, expected)
+    assert actual.shape == (2*(image.shape[0]-1),2)
+    return 0.
+
+
+def rolling_kernel_default_error(api, shape, actual, expected):
+    """Exact constructor geometry, Inf mask, storage and float64 words."""
+    import numpy as np
+    radius=(min(shape)-1)/2
+    desired=((2*int(np.ceil(radius))+1,)*len(shape) if api=='restoration.ball_kernel'
+             else tuple(2*max(dimension//2,1)+1 for dimension in shape))
+    assert api in ROLLING_KERNEL_FUNCTIONS
+    for value in (actual,expected):
+        assert type(value) is np.ndarray and value.dtype==np.dtype('float64')
+        assert value.dtype.metadata is None and value.shape==desired
+    descriptor=lambda value:(value.strides,value.flags.owndata,value.flags.writeable,
+                             value.flags.c_contiguous,value.flags.f_contiguous,type(value.base))
+    assert descriptor(actual)==descriptor(expected)
+    assert np.array_equal(np.isposinf(actual),np.isposinf(expected))
+    assert actual.tobytes()==expected.tobytes()
+    return 0.
+
+
+def montage_default_error(image, actual, expected):
+    """Exact single-image batch dtype, layout, fresh storage and logical words."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    for value in (actual, expected):
+        assert value.shape == image.shape and value.dtype == image.dtype
+        assert value.dtype.metadata == image.dtype.metadata
+        assert not np.shares_memory(value, image)
+    descriptor = lambda value: (value.strides, value.flags.owndata, value.flags.writeable,
+                                value.flags.c_contiguous, value.flags.f_contiguous, type(value.base))
+    assert descriptor(actual) == descriptor(expected)
+    assert actual.tobytes() == expected.tobytes()
+    return 0.
+
+
+def regular_seeds_default_error(shape, dtype, actual, expected):
+    """Exact constructor shape, requested output dtype, storage and label words."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    for value in (actual,expected):
+        assert value.dtype==np.dtype(dtype) and value.dtype.metadata==np.dtype(dtype).metadata
+        assert value.shape==tuple(shape)
+    descriptor=lambda value:(value.strides,value.flags.owndata,value.flags.writeable,
+                             value.flags.c_contiguous,value.flags.f_contiguous,type(value.base))
+    assert descriptor(actual)==descriptor(expected)
+    assert actual.tobytes()==expected.tobytes()
+    return 0.
+
+
+def unique_rows_default_error(image, actual, expected):
+    """Exact byte-row output metadata/words; final NumPy gather stays literal."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    for value in (actual,expected):
+        assert value.dtype==image.dtype and value.dtype.metadata==image.dtype.metadata
+        assert value.ndim==2 and value.shape[1]==image.shape[1]
+    assert actual.shape==expected.shape and actual.shape[0]<=image.shape[0]
+    descriptor=lambda value:(value.strides,value.flags.owndata,value.flags.writeable,
+                             value.flags.c_contiguous,value.flags.f_contiguous,type(value.base))
+    assert descriptor(actual)==descriptor(expected)
+    assert actual.tobytes()==expected.tobytes()
+    return 0.
+
+
+def label_points_default_error(shape, actual, expected):
+    """Exact uint64 label-mask words/storage for the actual output-shape arg."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    for value in (actual,expected):
+        assert value.dtype==np.dtype(np.uint64) and value.dtype.metadata is None
+        assert value.shape==tuple(shape)
+    descriptor=lambda value:(value.strides,value.flags.owndata,value.flags.writeable,
+                             value.flags.c_contiguous,value.flags.f_contiguous,type(value.base))
+    assert descriptor(actual)==descriptor(expected)
+    assert actual.tobytes()==expected.tobytes()
+    return 0.
+
+
+def map_array_default_error(image, actual, expected):
+    """Exact mapped output bytes/storage; default input is real uint8 pixels."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    assert actual.shape==expected.shape==image.shape
+    assert actual.dtype==expected.dtype and actual.dtype.metadata==expected.dtype.metadata
+    descriptor=lambda value:(value.strides,value.flags.owndata,value.flags.writeable,
+                             value.flags.c_contiguous,value.flags.f_contiguous,type(value.base))
+    assert descriptor(actual)==descriptor(expected)
+    assert actual.tobytes()==expected.tobytes()
+    return 0.
+
+
+def compare_default_error(image, actual, expected):
+    """Validate exact default image-comparison metadata and words."""
+    from ._compare_images_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def level_set_default_error(shape, actual, expected):
+    """Exact int8 words/storage for shape-only constructors, no input dtype."""
+    import numpy as np
+    if hasattr(shape,'shape'):shape=shape.shape
+    assert type(actual) is type(expected)
+    for value in (actual,expected):
+        assert value.dtype==np.dtype(np.int8) and value.shape==tuple(shape)
+    if isinstance(expected,np.ndarray):
+        descriptor=lambda value:(value.strides,value.flags.owndata,value.flags.writeable,
+                                 value.flags.c_contiguous,value.flags.f_contiguous,type(value.base))
+        assert descriptor(actual)==descriptor(expected)
+    assert actual.tobytes()==expected.tobytes()
+    return 0.
+
+
+def profile_default_error(image, actual, expected):
+    """Validate exact profile output metadata and words without a tolerance."""
+    from ._profile_line_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def polygon_default_error(image, actual, expected):
+    """Compare exact classifications and source raw bool label words."""
+    from ._polygon_checks import default_error
+    return default_error(image, actual, expected)
+def mesh_default_error(call_input, actual, expected):
+    """Validate the frozen mesh geometry envelope from the actual (verts,faces)."""
+    from ._mesh_surface_area_checks import default_error
+    return default_error(call_input, actual, expected)
+
+
+def euler_default_error(image, actual, expected):
+    """Validate the frozen exact histogram/LUT integer domain."""
+    from ._euler_number_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def perimeter_default_error(image, actual, expected):
+    """Validate the frozen fifty-term perimeter weighted-sum policy."""
+    from ._perimeter_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def crofton_default_error(image, actual, expected):
+    """Validate the frozen sixteen-term Crofton weighted-sum policy."""
+    from ._perimeter_crofton_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def block_default_error(image, actual, expected):
+    """Validate the frozen per-block default-sum policy."""
+    from ._block_reduce_checks import default_error
+    return default_error(image, actual, expected)
+
+
+def regionprops_default_error(image, actual, expected):
+    """Exact seven-property state/storage check for the tiny default labels."""
+    import numpy as np
+    from ._regionprops_state import RegionProperties as backend
+    from skimage.measure._regionprops import RegionProperties as original
+    assert backend is not original and issubclass(backend, original)
+    assert (backend.__module__, backend.__qualname__) == ('slimcv._regionprops_state', 'RegionProperties')
+    assert (original.__module__, original.__qualname__) == ('skimage.measure._regionprops', 'RegionProperties')
+    assert type(actual) is list and type(expected) is list and len(actual) == len(expected) == 2
+    assert all(type(region) is backend for region in actual)
+    assert all(type(region) is original for region in expected)
+
+    def snapshot(regions):
+        arrays = []
+
+        def value(item):
+            if isinstance(item, np.ndarray):
+                arrays.append(item)
+                base = item.base
+                return ('array', type(item).__name__, item.dtype.str, item.dtype.descr, item.dtype.metadata,
+                        item.shape, item.strides, bool(item.flags.owndata), bool(item.flags.writeable),
+                        bool(item.flags.aligned), bool(item.flags.c_contiguous), bool(item.flags.f_contiguous),
+                        type(base).__name__, getattr(base, 'shape', None), getattr(base, 'strides', None),
+                        item.tobytes(order='C'))
+            if isinstance(item, np.generic):
+                return ('scalar', type(item).__name__, item.dtype.str, item.tobytes())
+            if isinstance(item, slice):
+                return ('slice', item.start, item.stop, item.step)
+            if type(item) in (tuple, list):
+                return (type(item).__name__, tuple(value(v) for v in item))
+            assert item is None or type(item) in (int, float, bool, str)
+            return (type(item).__name__, item)
+
+        rows = []
+        for region in regions:
+            properties = tuple(getattr(region, name) for name in
+                               ('label', 'slice', 'bbox', 'image', 'coords', 'num_pixels', 'area'))
+            repeated = (region.image, region.coords)
+            rows.append((value(properties), value(repeated)))
+        aliases = [(a is b, bool(np.shares_memory(a, b)), a.base is b.base)
+                   for a in arrays for b in arrays]
+        input_aliases = [(a is image, bool(np.shares_memory(a, image))) for a in arrays]
+        return rows, aliases, input_aliases
+
+    assert snapshot(actual) == snapshot(expected), 'RegionProperties default property/storage mismatch'
+    return 0.0
+
+
+def line_nd_default_error(image, actual, expected):
+    """Exact coordinate words, row views and shared owning base for line-ND."""
+    import numpy as np
+    if isinstance(expected, np.ndarray):
+        pairs = [(actual, expected)]
+    elif isinstance(expected, np.generic):
+        assert type(actual) is type(expected) and actual.dtype == expected.dtype
+        assert actual.tobytes() == expected.tobytes()
+        return 0.
+    else:
+        assert type(actual) is type(expected) is tuple and len(actual) == len(expected)
+        pairs = list(zip(actual, expected))
+    for a, e in pairs:
+        assert type(a) is type(e) is np.ndarray
+        assert a.dtype == e.dtype and a.dtype.isnative and a.dtype.metadata is e.dtype.metadata is None
+        assert a.shape == e.shape and a.strides == e.strides
+        assert type(a.base) is type(e.base) is np.ndarray
+        for value, reference in ((a, e), (a.base, e.base)):
+            assert value.dtype == reference.dtype and value.dtype.metadata is reference.dtype.metadata is None
+            assert value.shape == reference.shape and value.strides == reference.strides
+            for flag in ('owndata','writeable','aligned','c_contiguous','f_contiguous'):
+                assert getattr(value.flags, flag) == getattr(reference.flags, flag)
+            assert value.tobytes(order='C') == reference.tobytes(order='C')
+        assert a.base.flags.owndata and a.base.base is None
+        assert not np.shares_memory(a, image)
+    for i, (a, e) in enumerate(pairs):
+        for b, f in pairs[i+1:]:
+            assert (a is b) == (e is f)
+            assert np.shares_memory(a, b) == np.shares_memory(e, f)
+            assert (a.base is b.base) == (e.base is f.base)
+    return 0.
+
+
+def ellipsoid_default_error(image, actual, expected):
+    """Exact single owning3D array words and complete storage for ellipsoid."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    assert actual is not expected and not np.shares_memory(actual,expected)
+    assert actual.dtype == expected.dtype and actual.dtype.isnative
+    assert actual.dtype.metadata is expected.dtype.metadata is None
+    assert actual.shape == expected.shape and actual.strides == expected.strides
+    assert actual.ndim == expected.ndim == 3
+    for value in (actual,expected):
+        assert value.flags.owndata and value.flags.writeable and value.flags.aligned
+        assert value.flags.c_contiguous and value.base is None
+    assert actual.flags.f_contiguous == expected.flags.f_contiguous
+    assert actual.tobytes(order='C') == expected.tobytes(order='C')
+    assert not np.shares_memory(actual,image)
+    return 0.
+
+
+def variation_of_information_default_error(actual, expected):
+    """Strict allocated two-word result; no tolerance or NaN normalization."""
+    import numpy as np
+    assert type(actual)is type(expected)is np.ndarray
+    assert actual.shape==expected.shape==(2,)and actual.dtype==expected.dtype==np.dtype('float64')
+    assert actual.strides==expected.strides and actual.flags.owndata and expected.flags.owndata
+    assert actual.flags.c_contiguous and expected.flags.c_contiguous
+    assert actual.flags.writeable==expected.flags.writeable and actual.flags.aligned==expected.flags.aligned
+    assert actual.base is expected.base is None and actual.tobytes()==expected.tobytes()
+    return 0.
+
+
+def label_pair_default_error(api, actual, expected):
+    """Exact whole CSR/scalar tuple; never coerce a sparse result to object dtype."""
+    import numpy as np
+    def array(value):
+        base=value.base
+        return (type(value).__module__,type(value).__name__,value.dtype.str,value.dtype.descr,
+                value.dtype.metadata,value.shape,value.strides,bool(value.flags.owndata),
+                bool(value.flags.writeable),bool(value.flags.aligned),bool(value.flags.c_contiguous),
+                bool(value.flags.f_contiguous),type(base).__name__,getattr(base,'shape',None),
+                getattr(base,'strides',None),value.tobytes(order='C'))
+    if api=='metrics.adapted_rand_error':
+        assert type(actual) is type(expected) is tuple and len(actual)==len(expected)==3
+        for a,e in zip(actual,expected):
+            assert type(a) is type(e) and isinstance(a,np.float64)
+            assert a.dtype==e.dtype and a.tobytes()==e.tobytes()
+    elif api=='metrics.contingency_table':
+        assert type(actual) is type(expected) and actual is not expected
+        assert actual.format==expected.format=='csr' and actual.shape==expected.shape
+        assert actual.dtype==expected.dtype and actual.dtype.metadata==expected.dtype.metadata
+        assert actual.__dict__.get('_has_sorted_indices')==expected.__dict__.get('_has_sorted_indices')
+        assert actual.__dict__.get('_has_canonical_format')==expected.__dict__.get('_has_canonical_format')
+        aa=[actual.indptr,actual.indices,actual.data];ee=[expected.indptr,expected.indices,expected.data]
+        assert [array(a)for a in aa]==[array(e)for e in ee]
+        assert [(a is b,bool(np.shares_memory(a,b)),a.base is b.base)for a in aa for b in aa]==[(a is b,bool(np.shares_memory(a,b)),a.base is b.base)for a in ee for b in ee]
+        assert all(a is not e and not np.shares_memory(a,e)for a in aa for e in ee)
+    else:raise KeyError(api)
+    return 0.0
+
+
+def find_boundaries_default_error(actual, expected, *, image=None):
+    """Exact bool output, allocation, layout and input independence."""
+    import numpy as np
+    assert type(actual) is type(expected) is np.ndarray
+    assert actual.dtype == expected.dtype == np.dtype('bool')
+    assert actual.dtype.metadata is expected.dtype.metadata is None
+    assert actual.shape == expected.shape and actual.strides == expected.strides
+    assert actual is not expected and not np.shares_memory(actual,expected)
+    for result in (actual,expected):
+        assert result.flags.owndata and result.base is None and result.flags.writeable and result.flags.aligned
+        if image is not None:assert not np.shares_memory(result,image)
+    assert actual.flags.c_contiguous == expected.flags.c_contiguous
+    assert actual.flags.f_contiguous == expected.flags.f_contiguous
+    assert actual.tobytes(order='C') == expected.tobytes(order='C')
+    return 0.0
+
+
+def join_segmentations_default_error(actual,expected):
+    import numpy as np
+    assert type(actual)is type(expected)is np.ndarray
+    assert actual.dtype.str==expected.dtype.str and actual.dtype.descr==expected.dtype.descr
+    assert actual.dtype.metadata==expected.dtype.metadata and actual.shape==expected.shape and actual.strides==expected.strides
+    for name in ('owndata','writeable','aligned','c_contiguous','f_contiguous'):
+        assert getattr(actual.flags,name)==getattr(expected.flags,name)
+    assert type(actual.base)is type(expected.base)and actual is not expected and not np.shares_memory(actual,expected)
+    assert actual.tobytes(order='C')==expected.tobytes(order='C')
+    return 0.
+
+
+def util_metadata_default_error(api,actual,expected):
+    import numpy as np
+    if api=='util.crop':
+        join_segmentations_default_error(actual,expected)
+        assert actual.base.shape==expected.base.shape and actual.base.strides==expected.base.strides
+    else:
+        assert api=='util.regular_grid' and type(actual)is type(expected)is tuple and len(actual)==len(expected)
+        for a,b in zip(actual,expected):
+            assert type(a)is type(b)is slice
+            for x,y in zip((a.start,a.stop,a.step),(b.start,b.stop,b.step)):
+                assert type(x)is type(y)
+                if isinstance(x,np.generic):assert x.dtype==y.dtype and x.tobytes()==y.tobytes()
+                else:assert x==y
+    return 0.
+
+
+def util_views_default_error(actual,expected):
+    import numpy as np
+    assert type(actual)is type(expected)is np.ndarray
+    assert actual.dtype.str==expected.dtype.str and actual.dtype.descr==expected.dtype.descr
+    assert actual.dtype.metadata==expected.dtype.metadata and actual.shape==expected.shape and actual.strides==expected.strides
+    for name in ('owndata','writeable','aligned','c_contiguous','f_contiguous'):
+        assert getattr(actual.flags,name)==getattr(expected.flags,name)
+    assert type(actual.base)is type(expected.base) and actual is not expected
+    assert not np.shares_memory(actual,expected)
+    assert actual.tobytes(order='C')==expected.tobytes(order='C')
+    return 0.
+
+
+def _final477_assert_parity(api, dtype, actual, expected):
+    import numpy as np
+    if api in ('data.file_hash', 'util.lookfor', 'feature.multiblock_lbp'):
+        assert actual == expected
+        return True
+    if api == 'feature.learn_gmm':
+        assert type(actual) is type(expected)
+        np.testing.assert_allclose(actual.weights_, expected.weights_, rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(actual.means_, expected.means_, rtol=1e-9, atol=1e-12)
+        return True
+    if api == 'future.fit_segmenter':
+        np.testing.assert_array_equal(actual.data, expected.data)
+        np.testing.assert_array_equal(actual.labels, expected.labels)
+        return True
+    if api in ('graph.rag_mean_color', 'graph.rag_boundary'):
+        assert set(actual.nodes()) == set(expected.nodes())
+        assert set(actual.edges()) == set(expected.edges())
+        return True
+    if api == 'graph.central_pixel':
+        assert type(actual) is type(expected) is tuple and len(actual) == 2
+        np.testing.assert_allclose(actual[1], expected[1], rtol=1e-12, atol=1e-12)
+        assert actual[0] == expected[0]
+        return True
+    if api == 'graph.route_through_array':
+        assert actual[0] == expected[0]
+        np.testing.assert_allclose(actual[1], expected[1], rtol=1e-12, atol=1e-12)
+        return True
+    if api == 'graph.shortest_path':
+        assert type(actual) is type(expected) is tuple and len(actual) == 2
+        np.testing.assert_allclose(actual[0], expected[0], rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(actual[1], expected[1])
+        return True
+    if api == 'graph.pixel_graph':
+        assert type(actual) is type(expected) is tuple and len(actual) == 2
+        assert actual[0].shape == expected[0].shape
+        np.testing.assert_allclose(actual[0].toarray(), expected[0].toarray(), rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(actual[1], expected[1])
+        return True
+    if api == 'io.imread_collection':
+        assert len(actual) == len(expected)
+        for a, e in zip(actual, expected):
+            np.testing.assert_array_equal(a, e)
+        return True
+    if api == 'measure.marching_cubes':
+        assert type(actual) is type(expected) is tuple and len(actual) == 4
+        for a, e in zip(actual, expected):
+            np.testing.assert_allclose(a, e, rtol=1e-5, atol=1e-5)
+        return True
+    if api == 'measure.ransac':
+        assert type(actual) is type(expected) is tuple and len(actual) == 2
+        np.testing.assert_allclose(actual[0].params, expected[0].params, rtol=1e-10, atol=1e-10)
+        np.testing.assert_array_equal(actual[1], expected[1])
+        return True
+    if api == 'registration.phase_cross_correlation':
+        assert type(actual) is type(expected) is tuple and len(actual) == 3
+        for a, e in zip(actual, expected):
+            np.testing.assert_allclose(a, e, rtol=1e-6, atol=1e-6)
+        return True
+    if api == 'restoration.unsupervised_wiener':
+        assert type(actual) is type(expected) is tuple and len(actual) == 2
+        np.testing.assert_allclose(actual[0], expected[0], rtol=1e-5, atol=1e-5)
+        return True
+    if api == 'restoration.calibrate_denoiser':
+        np.testing.assert_allclose(actual(np.ones((4, 4))), expected(np.ones((4, 4))), rtol=1e-5, atol=1e-5)
+        return True
+    if api == 'transform.estimate_transform':
+        np.testing.assert_allclose(actual.params, expected.params, rtol=1e-10, atol=1e-10)
+        return True
+    if api in ('feature.corner_subpix', 'feature.blob_dog', 'feature.blob_log', 'feature.blob_doh'):
+        np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6, equal_nan=True)
+        return True
+    if api == 'feature.multiscale_basic_features':
+        single = str(dtype) == 'float32' or np.asarray(expected).dtype == np.float32
+        tol = 1e-5 if single else 1e-12
+        np.testing.assert_allclose(actual, expected, rtol=tol, atol=tol)
+        return True
+    if api in ('feature.peak_local_max', 'feature.corner_peaks', 'feature.corner_fast',
+               'graph.merge_hierarchical', 'morphology.remove_objects_by_distance', 'draw.polygon_perimeter', 'draw.rectangle_perimeter',
+               'graph.cut_threshold', 'segmentation.watershed', 'segmentation.felzenszwalb', 'segmentation.slic',
+               'segmentation.quickshift', 'segmentation.morphological_chan_vese', 'segmentation.morphological_geodesic_active_contour'):
+        if isinstance(expected, tuple):
+            assert type(actual) is type(expected) and len(actual) == len(expected)
+            for a, e in zip(actual, expected):
+                np.testing.assert_array_equal(a, e)
+        else:
+            np.testing.assert_array_equal(actual, expected)
+        return True
+    return False
+
+
+def assert_default_parity(api, dtype, actual, expected, *, image=None):
+    if _final477_assert_parity(api, dtype, actual, expected):
+        return
+    if api in (*THINNING_FUNCTIONS, *HULL_FUNCTIONS, *HOUGH_FUNCTIONS, *MEDIAL_FUNCTIONS,
+               *ISOTROPIC_FUNCTIONS, 'feature.match_descriptors', 'feature.corner_moravec',
+               'measure.regionprops_table', 'restoration.denoise_bilateral'):
+        import numpy as np
+
+        if api == 'transform.probabilistic_hough_line':
+            assert type(actual) is type(expected) is list
+            assert actual == expected
+            return
+        if api == 'measure.regionprops_table':
+            assert type(actual) is type(expected) is dict
+            assert list(actual) == list(expected)
+            pairs = [(actual[key], expected[key]) for key in expected]
+        elif api in ('transform.hough_line', 'transform.hough_line_peaks'):
+            assert type(actual) is type(expected) is tuple
+            assert len(actual) == len(expected) == 3
+            pairs = zip(actual, expected, strict=True)
+        elif api == 'transform.hough_circle_peaks':
+            assert type(actual) is type(expected) is tuple
+            assert len(actual) == len(expected) == 4
+            pairs = zip(actual, expected, strict=True)
+        else:
+            pairs = ((actual, expected),)
+        sources = image if isinstance(image, tuple) else (image,)
+        for value, reference in pairs:
+            assert type(value) is type(reference) is np.ndarray
+            assert value.shape == reference.shape and value.dtype == reference.dtype
+            if api == 'restoration.denoise_bilateral':
+                assert value.dtype.metadata == reference.dtype.metadata
+            else:
+                assert value.dtype.metadata is reference.dtype.metadata is None
+            assert value.strides == reference.strides
+            if api in ('transform.hough_circle_peaks', 'transform.hough_line',
+                       'feature.corner_moravec', 'measure.regionprops_table',
+                       'restoration.denoise_bilateral'):
+                assert value.flags.owndata == reference.flags.owndata
+                assert type(value.base) is type(reference.base)
+                assert value.flags.c_contiguous == reference.flags.c_contiguous
+                assert value.flags.aligned == reference.flags.aligned and value.flags.writeable == reference.flags.writeable
+            else:
+                assert value.flags.owndata and value.base is None
+                assert value.flags.c_contiguous and value.flags.aligned and value.flags.writeable
+            assert value.tobytes(order='C') == reference.tobytes(order='C')
+            assert not any(np.shares_memory(value, source) for source in sources if isinstance(source, np.ndarray))
+        return
+    if api in (*PYRAMID_GENERATOR_FUNCTIONS, 'measure.find_contours', 'draw.random_shapes', 'util.random_noise'):
+        import inspect
+        import numpy as np
+
+        if api in PYRAMID_GENERATOR_FUNCTIONS:
+            if inspect.isgenerator(expected):
+                assert inspect.isgenerator(actual)
+                actual, expected = list(actual), list(expected)
+            assert type(actual) is type(expected) is list
+            assert len(actual) == len(expected) and len(actual) > 0
+            if image is not None:
+                assert (actual[0] is image) == (expected[0] is image)
+            pairs = zip(actual, expected)
+        elif api == 'measure.find_contours':
+            assert type(actual) is type(expected) is list and len(actual) == len(expected)
+            pairs = zip(actual, expected)
+        elif api == 'draw.random_shapes':
+            assert type(actual) is type(expected) is tuple and len(actual) == len(expected) == 2
+            labels, references = actual[1], expected[1]
+            assert type(labels) is type(references) is list and labels == references
+            for label, reference in zip(labels, references):
+                assert type(label) is type(reference) is tuple
+                assert type(label[0]) is type(reference[0]) is str
+                assert type(label[1]) is type(reference[1]) is tuple
+                for axis, reference_axis in zip(label[1], reference[1]):
+                    assert type(axis) is type(reference_axis) is tuple
+                    assert all(type(a) is type(e) for a, e in zip(axis, reference_axis))
+            pairs = ((actual[0], expected[0]),)
+        else:
+            pairs = ((actual, expected),)
+        for value, reference in pairs:
+            assert type(value) is type(reference) is np.ndarray
+            assert value.shape == reference.shape and value.dtype == reference.dtype
+            assert value.dtype.metadata == reference.dtype.metadata
+            assert value.tobytes(order='C') == reference.tobytes(order='C')
+        return
+    if api in HAAR_FUNCTIONS:
+        import numpy as np
+        if api == 'feature.haar_like_feature_coord':
+            assert type(actual) is type(expected) is tuple and len(actual) == len(expected) == 2
+            pairs = zip(actual, expected)
+        else:
+            pairs = ((actual, expected),)
+        for value, reference in pairs:
+            assert type(value) is type(reference) is np.ndarray
+            assert value.dtype == reference.dtype and value.dtype.metadata == reference.dtype.metadata
+            assert value.shape == reference.shape and value.strides == reference.strides
+            assert value.flags.owndata and value.flags.writeable and value.flags.aligned
+            assert value.base is None and not np.shares_memory(value, reference)
+            if value.dtype == np.dtype('O'):
+                assert value.tolist() == reference.tolist()
+            else:
+                assert value.tobytes() == reference.tobytes()
+        return
+    if api == 'data.binary_blobs':
+        import numpy as np
+        assert type(actual) is type(expected) is np.ndarray
+        assert actual.dtype == expected.dtype == np.dtype(bool)
+        assert actual.shape == expected.shape and actual.strides == expected.strides
+        assert actual.flags.owndata and expected.flags.owndata
+        np.testing.assert_array_equal(actual, expected)
+        return
+    if api == 'draw.ellipsoid_stats':
+        import numpy as np
+        assert type(actual) is type(expected) is tuple and len(actual) == len(expected) == 2
+        assert type(actual[0]) is type(expected[0]) is float and actual[0] == expected[0]
+        assert type(actual[1]) is type(expected[1]) is np.float64
+        np.testing.assert_allclose(actual[1], expected[1], rtol=2e-14, atol=0)
+        return
+    if api == 'segmentation.expand_labels':
+        import numpy as np
+        assert actual.dtype == expected.dtype == dtype
+        assert actual.shape == expected.shape and actual.strides == expected.strides
+        assert actual.flags.c_contiguous and expected.flags.c_contiguous
+        np.testing.assert_array_equal(actual, expected)
+        return
+    if api == 'transform.order_angles_golden_ratio':
+        import inspect
+        import numpy as np
+        assert inspect.isgenerator(actual) and inspect.isgenerator(expected)
+        left, right = list(actual), list(expected)
+        assert len(left) == len(right) == 2
+        assert all(type(a) is type(e) is np.int64 and a == e for a, e in zip(left, right))
+        return
+    if api == 'measure.pearson_corr_coeff':
+        import math
+        assert type(actual) is type(expected) is tuple and len(actual) == len(expected) == 2
+        assert all(type(a) is type(e) is float for a, e in zip(actual, expected))
+        assert math.isclose(actual[0], expected[0], rel_tol=0, abs_tol=2e-14)
+        assert math.isclose(actual[1], expected[1], rel_tol=2e-9, abs_tol=0)
+        return
+    if api in LOCAL_EXTREMA_FUNCTIONS:
+        import numpy as np
+        assert type(actual) is type(expected) is np.ndarray
+        assert actual.dtype == expected.dtype == np.dtype(bool)
+        assert actual.shape == expected.shape and actual.strides == expected.strides
+        assert actual.tobytes() == expected.tobytes()
+        return
+    if api in ('util.slice_along_axes','util.view_as_blocks','util.view_as_windows'):
+        util_views_default_error(actual,expected);return
+    if api in ('util.crop','util.regular_grid'):
+        util_metadata_default_error(api,actual,expected);return
+    if api in ('restoration.rolling_ball','segmentation.mark_boundaries','feature.draw_multiblock_lbp','transform.frt2','transform.ifrt2'):
+        import numpy as np
+        assert type(actual)is type(expected)is np.ndarray
+        assert actual.shape==expected.shape and actual.dtype==expected.dtype
+        assert actual.strides==expected.strides and type(actual.base)is type(expected.base)
+        assert actual.flags.owndata==expected.flags.owndata and actual.flags.writeable==expected.flags.writeable
+        if image is not None:assert not np.shares_memory(actual,image)
+        assert actual.tobytes(order='C')==expected.tobytes(order='C')
+        return
+    if api=='segmentation.join_segmentations':
+        join_segmentations_default_error(actual,expected);return
+    if api=='segmentation.find_boundaries':
+        find_boundaries_default_error(actual,expected,image=image);return
+    if api in FLOOD_FILL_FUNCTIONS:
+        import numpy as np
+        assert type(actual)is type(expected)is np.ndarray and actual.dtype==expected.dtype and actual.shape==expected.shape
+        assert actual.strides==expected.strides and actual.tobytes()==expected.tobytes()
+        assert not np.shares_memory(actual,image)and not np.shares_memory(expected,image)
+        return
+    if api=='metrics.variation_of_information':
+        variation_of_information_default_error(actual,expected);return
+    if api == 'metrics.hausdorff_distance':
+        import numpy as np
+        assert type(actual) is type(expected) is np.float64
+        assert actual == expected
+        return
+    if api == 'metrics.hausdorff_pair':
+        import numpy as np
+        assert type(actual) is type(expected) is tuple and len(actual) == len(expected) == 2
+        for point, reference in zip(actual, expected):
+            assert point.dtype == reference.dtype == np.dtype('intp')
+            assert point.shape == reference.shape and point.strides == reference.strides
+            np.testing.assert_array_equal(point, reference)
+        return
+    if api == 'metrics.structural_similarity':
+        import numpy as np
+        actual, expected = np.asarray(actual), np.asarray(expected)
+        assert actual.shape == expected.shape == () and actual.dtype == expected.dtype == np.dtype('float64')
+        rtol, atol = parity_tolerance(api, dtype)
+        np.testing.assert_allclose(actual, expected, rtol=rtol, atol=atol, equal_nan=False)
+        return
+    if api in ('metrics.adapted_rand_error','metrics.contingency_table'):
+        label_pair_default_error(api,actual,expected);return
+    """Shared assertion; previous scalar budgets keep their existing checker."""
+    if api=='draw.set_color':
+        set_color_default_error(image,actual,expected);return
+    if api in ('draw.polygon','draw.polygon2mask'):
+        draw_polygon_default_error(api,image,actual,expected);return
+    if api == 'draw.ellipsoid':
+        ellipsoid_default_error(image, actual, expected)
+        return
+    if api == 'draw.line_nd':
+        line_nd_default_error(image, actual, expected)
+        return
+    if api == 'measure.regionprops':
+        regionprops_default_error(image, actual, expected)
+        return
+    if (api in DRAW_COORDINATE_FUNCTIONS or api in ('draw.circle_perimeter','draw.line_aa','draw.circle_perimeter_aa','draw.ellipse_perimeter','draw.bezier_curve')):
+        draw_default_error(api,image,actual,expected)
+        return
+    if api == 'measure.subdivide_polygon':
+        subdivide_polygon_default_error(image,actual,expected)
+        return
+    if api == 'measure.approximate_polygon':
+        approximate_polygon_default_error(image,actual,expected)
+        return
+    if api in ROLLING_KERNEL_FUNCTIONS:
+        rolling_kernel_default_error(api,image.shape,actual,expected)
+        return
+    if api == 'util.montage':
+        montage_default_error(image,actual,expected)
+        return
+    if api == 'util.regular_seeds':
+        regular_seeds_default_error(image.shape,image.dtype,actual,expected)
+        return
+    if api == 'util.unique_rows':
+        unique_rows_default_error(image,actual,expected)
+        return
+    if api == 'util.label_points':
+        label_points_default_error(image.shape,actual,expected)
+        return
+    if api == 'util.map_array':
+        map_array_default_error(image,actual,expected)
+        return
+    if api in LEVEL_SET_FUNCTIONS:
+        level_set_default_error(image,actual,expected)
+        return
+    if api == 'util.compare_images':
+        compare_default_error(image, actual, expected)
+        return
+    if api == 'measure.blur_effect':
+        blur_default_error(image, actual, expected)
+        return
+    if api == 'measure.profile_line':
+        profile_default_error(image, actual, expected)
+        return
+    if api in ('measure.points_in_poly', 'measure.grid_points_in_poly'):
+        polygon_default_error(image, actual, expected)
+        return
+    if api == 'measure.mesh_surface_area':
+        mesh_default_error(image, actual, expected)
+        return
+    if api == 'measure.euler_number':
+        euler_default_error(image, actual, expected)
+        return
+    if api == 'measure.perimeter':
+        perimeter_default_error(image, actual, expected)
+        return
+    if api == 'measure.perimeter_crofton':
+        crofton_default_error(image, actual, expected)
+        return
+    if api == 'measure.block_reduce':
+        block_default_error(image, actual, expected)
+        return
+    if api == 'measure.shannon_entropy':
+        shannon_default_error(image, actual, expected)
+        return
+    if api in COORDS_MOMENTS_FUNCTIONS or api in MOMENTS_FUNCTIONS or api in DERIVED_MOMENTS_FUNCTIONS or api == 'measure.inertia_tensor' or api == 'measure.inertia_tensor_eigvals':
+        moments_default_error(api, image, actual, expected)
+        return
+    import numpy as np
+    rtol, atol = parity_tolerance(api, dtype, image=image, expected=expected)
+    np.testing.assert_allclose(actual, expected, rtol=rtol, atol=atol)
+
+
+def parity_tolerance(api, dtype, image=None, expected=None):
+    """Floating budgets; Fourier filters use their frozen input/reference policies."""
+    if api=='draw.set_color':
+        raise ValueError('set_color requires independent full mutated images, never None equality')
+    if api in ('draw.polygon','draw.polygon2mask'):
+        raise ValueError('Drawing polygon requires exact coordinate/bool words and owning storage; call assert_default_parity')
+    if api == 'draw.ellipsoid':
+        raise ValueError('draw.ellipsoid requires exact array words and owning storage')
+    if api == 'draw.line_nd':
+        raise ValueError('draw.line_nd requires exact coordinate words and shared-base storage')
+    if api == 'measure.regionprops':
+        raise ValueError('RegionProperties uses exact property/storage checks; call assert_default_parity')
+    if (api in DRAW_COORDINATE_FUNCTIONS or api in ('draw.circle_perimeter','draw.line_aa','draw.circle_perimeter_aa','draw.ellipse_perimeter','draw.bezier_curve')):
+        raise ValueError('Drawing uses exact coordinate/weight words and storage; call assert_default_parity')
+    if api == 'measure.subdivide_polygon':
+        raise ValueError('Subdivide polygon uses exact float64 words and fresh layout; call assert_default_parity')
+    if api == 'measure.approximate_polygon':
+        raise ValueError('Approximate polygon uses exact selected coordinate words and fresh layout; call assert_default_parity')
+    if api in ROLLING_KERNEL_FUNCTIONS:
+        raise ValueError('Rolling kernel constructors use exact Inf masks and words; call assert_default_parity')
+    if api == 'util.montage':
+        raise ValueError('Montage uses exact dtype, layout and words; call assert_default_parity')
+    if api == 'util.regular_seeds':
+        raise ValueError('Regular seeds use exact requested dtype, metadata and words; call assert_default_parity')
+    if api == 'util.unique_rows':
+        raise ValueError('Unique rows use exact metadata and words; call assert_default_parity')
+    if api == 'util.label_points':
+        raise ValueError('Label points use exact uint64 metadata and words; call assert_default_parity')
+    if api == 'util.map_array':
+        raise ValueError('Map arrays use exact metadata and words; call assert_default_parity')
+    if api in LEVEL_SET_FUNCTIONS:
+        raise ValueError('Level sets use exact int8 metadata and words; call assert_default_parity')
+    if api == 'util.compare_images':
+        raise ValueError('Comparisons use exact metadata and words; call assert_default_parity')
+    if api == 'measure.blur_effect':
+        raise ValueError('Blur uses exact scalar words; call assert_default_parity')
+    if api == 'measure.profile_line':
+        raise ValueError('Profiles use exact metadata and words; call assert_default_parity')
+    if api in ('measure.points_in_poly', 'measure.grid_points_in_poly'):
+        raise ValueError('Polygon classification uses exact bytes; call assert_default_parity')
+    if api == 'measure.mesh_surface_area':
+        raise ValueError('Mesh uses its geometric envelope; call assert_default_parity')
+    if api == 'measure.euler_number':
+        raise ValueError('Euler uses its exact integer domain; call assert_default_parity')
+    if api == 'measure.perimeter':
+        raise ValueError('Perimeter uses its histogram-specific bound; call assert_default_parity')
+    if api == 'measure.perimeter_crofton':
+        raise ValueError('Crofton uses its histogram-specific bound; call assert_default_parity')
+    if api == 'measure.block_reduce':
+        raise ValueError('Block sum uses per-block bounds; call assert_default_parity')
+    if api == 'measure.shannon_entropy':
+        raise ValueError('Shannon entropy uses its reference-specific bound; call assert_default_parity')
+    if api in COORDS_MOMENTS_FUNCTIONS or api in MOMENTS_FUNCTIONS or api in DERIVED_MOMENTS_FUNCTIONS or api == 'measure.inertia_tensor' or api == 'measure.inertia_tensor_eigvals':
+        raise ValueError('Moments use cell-specific bounds; call assert_default_parity')
+    if api in ('feature.match_template', 'feature.hog', 'feature.daisy', 'feature.corner_orientations',
+               'registration.optical_flow_ilk', 'registration.optical_flow_tvl1',
+               'restoration.denoise_nl_means', 'restoration.denoise_wavelet', 'restoration.inpaint_biharmonic',
+               'restoration.unwrap_phase', 'restoration.richardson_lucy', 'restoration.wiener',
+               'restoration.denoise_invariant', 'restoration.cycle_spin', 'restoration.estimate_sigma',
+               'segmentation.active_contour', 'segmentation.chan_vese', 'segmentation.inverse_gaussian_gradient',
+               'segmentation.random_walker', 'transform.radon', 'transform.iradon', 'transform.iradon_sart',
+               'transform.warp', 'transform.rotate', 'transform.swirl', 'transform.warp_polar',
+               'transform.resize_local_mean'):
+        single = str(dtype) == 'float32'
+        return (2e-4, 2e-4) if single else (1e-8, 1e-8)
+    if api == 'filters.window':
+        if expected is None:
+            raise ValueError('Window tolerance requires the actual reference output')
+        import numpy as np
+        finite = np.abs(expected[np.isfinite(expected)])
+        peak = max(1.0, float(finite.max()) if finite.size else 0.0)
+        eps = np.finfo(np.float64).eps
+        return 8 * eps, 32 * eps * peak
+    if api in ('filters.filter_forward', 'filters.filter_inverse', 'filters.wiener'):
+        if image is None or expected is None:
+            raise ValueError('LPI tolerance requires the actual input and reference output')
+        import numpy as np
+        # Same prospective formula as the frozen public LPI contracts. This
+        # scales with the reference output, never the candidate or its error.
+        count = 1
+        for size in image.shape:
+            count *= 2 * int(size) - 1
+        levels = max(1, (max(2, count) - 1).bit_length())
+        eps = np.finfo(expected.real.dtype).eps
+        peak = 0.0
+        for value in (image, expected):
+            finite = np.abs(value[np.isfinite(value)])
+            if finite.size:
+                peak = max(peak, float(finite.max()))
+        return 32 * eps * levels, 64 * eps * levels * peak
+    if api == 'filters.butterworth':
+        if image is None:
+            raise ValueError('Butterworth tolerance requires the actual default input image')
+        import numpy as np
+        # Frozen before candidate output: defaults have no padding/channel axis.
+        # Full keyword contracts retain their independent padded-spatial policy.
+        levels = max(1, (max(2, int(image.size)) - 1).bit_length())
+        input_dtype = image.dtype
+        single = (input_dtype.kind == 'f' and input_dtype.itemsize in (2, 4)
+                  or input_dtype.kind == 'c' and input_dtype.itemsize == 8)
+        eps = np.finfo(np.float32 if single else np.float64).eps
+        finite = np.abs(image[np.isfinite(image)])
+        peak = float(finite.max()) if finite.size else 0.0
+        return 8 * eps * levels, 32 * eps * levels * peak
+    if api in ('measure.intersection_coeff', 'measure.manders_coloc_coeff', 'measure.manders_overlap_coeff'):
+        return (0., 0.)
+    if api in ('morphology.ellipse', 'morphology.octagon', 'morphology.octahedron',
+               'morphology.star', 'morphology.footprint_from_sequence'):
+        return (0., 0.)
+    if api in ('morphology.h_maxima','morphology.h_minima'):return (0.,0.)
+    if api in ('metrics.adapted_rand_error','metrics.contingency_table','metrics.variation_of_information'):return (0.,0.)
+    if api=='metrics.normalized_mutual_information':
+        # Prospective entropy/ratio policy; exact counts, metadata and events
+        # have separate assertions in the frozen214-case public contract.
+        return (2e-12,2e-13)
+    if api == 'metrics.structural_similarity':
+        return (0., 2e-7 if str(dtype) == 'float32' else 1e-13)
+    if api=='restoration.denoise_tv_bregman' or api in MAX_TREE_PATHS:return (0.,0.)
+    if api in ('morphology.remove_small_objects','morphology.remove_small_holes','segmentation.clear_border','segmentation.relabel_sequential','segmentation.join_segmentations'):
+        return (0.,0.)
+    if api.startswith('filters.rank.'):return (0.,0.)
+    if api.startswith('metrics.'):
+        tolerance=3e-6 if str(dtype)=='float32' else 3e-13
+        return tolerance,tolerance if api=='metrics.peak_signal_noise_ratio' else 0.
+    if api=='transform.matrix_transform':return (0.,0.)
+    if api in ('color.label2rgb','transform.integral_image','transform.integrate','filters.threshold_minimum','filters.threshold_multiotsu','filters.rank_order','filters.apply_hysteresis_threshold'):return (0.,0.)
+    name = str(dtype)
+    single = name == 'float32' or (api == 'color.combine_stains' and name == 'float16')
+    if api=='color.deltaE_ciede2000' and single:
+        # atan2 provider differences of a few float32 ULPs are amplified by
+        # chroma in the hue term, especially when the final distance is small.
+        # Float64 retains the base budget. Float32 also has independent
+        # float64-reference accuracy checks on ordinary Lab colors.
+        return (2e-6,2.5e-4)
+    if api in ('color.xyz2lab','color.rgb2lab','color.xyz2luv','color.rgb2luv'):
+        # Four epsilon units amplified by the 500*a scaling are about 2.4e-4.
+        return (2e-6,2.5e-4) if single else (2e-13,2e-12)
+    return (2e-6,2e-6) if single else (2e-13,2e-13)
+
+
+def rolling_ball_contract():
+    return dict(api='restoration.rolling_ball',fully_native=False,
+        kernel='Owned C++ padding/min-plus with source kernel-row and NaN-safe selection order; one process-global default1 snapshot across default kernel/traversal',
+        providers='NumPy image coercion/astype/output conversion, custom-kernel astype/subtraction/inf mask, allocation/reshape/base/metadata and user protocols; axis/power metadata for admitted owned ball kernel',
+        default_scope='Actual requested image/dtype with explicit radius1 in shared adapter; literal default radius100 separately saved in bounded1D row',
+        SDK_scope='Complete owning float32/64 and typed raw bool/integer/half/swapped storage operation; finite representable integer cast and half-nearest domains only; Python metadata/protocol policy remains provider scope',
+        gaps='Broader protocols/FP callbacks/rounding, Windows original-domain parity, genuine single-core/fullSDK and one-thread public original performance pending')

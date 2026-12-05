@@ -1,0 +1,771 @@
+import {
+  NDArray,
+  allocTypedArray,
+  asNDArray,
+  readOutputArray,
+  toVecDouble,
+  createWasmCaller,
+  withInputBuffer,
+  withOptionalInputBuffer,
+  withWasmInput,
+} from '../ndarray.js';
+import { AnyTypedArray, SlimCVWasmModule } from '../types.js';
+
+export type ArrayInput = NDArray | AnyTypedArray | Uint8ClampedArray | any[];
+
+export class ArrayMap {
+  readonly in_values: NDArray;
+  readonly out_values: NDArray;
+  private _denseCache: NDArray | null = null;
+
+  constructor(in_values: NDArray, out_values: NDArray) {
+    this.in_values = in_values;
+    this.out_values = out_values;
+  }
+
+  get dtype() {
+    return this.out_values.dtype;
+  }
+
+  get length(): number {
+    let maxVal = -1;
+    for (let i = 0; i < this.in_values.size; ++i) {
+      const v = Number((this.in_values.data as any)[i]);
+      if (v > maxVal) maxVal = v;
+    }
+    return maxVal + 1;
+  }
+
+  toArray(): NDArray {
+    if (!this._denseCache) {
+      const len = Math.max(0, this.length);
+      const buf = allocTypedArray(this.out_values.dtype, len);
+      const dst = buf as any;
+      const keys = this.in_values.data as any;
+      const vals = this.out_values.data as any;
+      for (let i = 0; i < this.in_values.size; ++i) {
+        const k = Number(keys[i]);
+        if (k >= 0 && k < len) dst[k] = vals[i];
+      }
+      this._denseCache = new NDArray(buf, [len], this.out_values.dtype);
+    }
+    return this._denseCache;
+  }
+
+  map(index: number | ArrayInput): number | NDArray {
+    const dense = this.toArray();
+    if (typeof index === 'number') {
+      return Number((dense.data as any)[index]);
+    }
+    const idxArr = asNDArray(index);
+    const out = allocTypedArray(this.out_values.dtype, idxArr.size);
+    const dst = out as any;
+    const src = dense.data as any;
+    const idxData = idxArr.data as any;
+    for (let i = 0; i < idxArr.size; ++i) {
+      dst[i] = src[Number(idxData[i])];
+    }
+    return new NDArray(out, idxArr.shape, this.out_values.dtype);
+  }
+
+  get(index: number): number {
+    return this.map(index) as number;
+  }
+}
+
+export function createSegmentationModule(mod: SlimCVWasmModule) {
+  let morphCurvatureReverse = false;
+
+  function nextCurvaturePhase(iterations: number, smoothing: number): boolean {
+    if (!iterations || !smoothing) return false;
+    const odd = ((iterations & 1) !== 0) && ((smoothing & 1) !== 0);
+    const reverse = morphCurvatureReverse;
+    if (odd) morphCurvatureReverse = !morphCurvatureReverse;
+    return reverse;
+  }
+
+  const callWasm = createWasmCaller(mod);
+
+  function active_contour(
+    image: ArrayInput,
+    snake: ArrayInput,
+    alpha = 0.01,
+    beta = 0.1,
+    w_line = 0.0,
+    w_edge = 1.0,
+    gamma = 0.01,
+    max_px_move = 1.0,
+    max_num_iter = 2500,
+    convergence = 0.1,
+    options?: { boundary_condition?: 'periodic' | 'fixed' | 'free' | 'fixed-free' | 'free-fixed' | 'fixed-fixed' | 'free-free' },
+  ): NDArray {
+    const bc = options?.boundary_condition ?? 'periodic';
+    return callWasm(() =>
+      withInputBuffer(mod, image, (iptr, idt, ish) =>
+        withInputBuffer(mod, snake, (sptr, sdt, ssh) =>
+          readOutputArray(
+            mod,
+            mod.segmentation_active_contour(
+              iptr, idt, ish, sptr, sdt, ssh,
+              Number(alpha), Number(beta), Number(w_line), Number(w_edge),
+              Number(gamma), Number(max_px_move), max_num_iter | 0, Number(convergence), bc,
+            ),
+          )
+        )
+      )
+    );
+  }
+
+  function checkerboard_level_set(image_shape: readonly number[], square_size = 5): NDArray {
+    return callWasm(() => {
+      const shVec = toVecDouble(mod, image_shape);
+      try {
+        return readOutputArray(mod, mod.segmentation_checkerboard_level_set(shVec, Number(square_size)));
+      } finally {
+        shVec.delete();
+      }
+    });
+  }
+
+  function disk_level_set(
+    image_shape: readonly number[],
+    options?: { center?: readonly number[] | null; radius?: number | null },
+  ): NDArray {
+    const hasCenter = options?.center !== null && options?.center !== undefined;
+    const hasRadius = options?.radius !== null && options?.radius !== undefined;
+    return callWasm(() => {
+      const shVec = toVecDouble(mod, image_shape);
+      const cVec = toVecDouble(mod, hasCenter ? options!.center! : []);
+      try {
+        return readOutputArray(
+          mod,
+          mod.segmentation_disk_level_set(
+            shVec, hasCenter, cVec, hasRadius, hasRadius ? Number(options!.radius) : 0.0,
+          ),
+        );
+      } finally {
+        cVec.delete();
+        shVec.delete();
+      }
+    });
+  }
+
+  function chan_vese(
+    image: ArrayInput,
+    mu = 0.25,
+    lambda1 = 1.0,
+    lambda2 = 1.0,
+    tol = 0.001,
+    max_num_iter = 500,
+    dt = 0.5,
+    init_level_set: 'checkerboard' | 'disk' | 'small disk' | ArrayInput = 'checkerboard',
+    extended_output = false,
+  ): NDArray | [NDArray, NDArray, number[]] {
+    const isStringInit = typeof init_level_set === 'string';
+    const initMode = isStringInit ? init_level_set : '';
+    const phiInput = isStringInit ? null : init_level_set;
+
+    const res = callWasm(() =>
+      withInputBuffer(mod, image, (iptr, idt, ish) =>
+        withOptionalInputBuffer(mod, phiInput, (pptr, pdt, psh) => {
+          const box = mod.segmentation_chan_vese(
+            iptr, idt, ish, Number(mu), Number(lambda1), Number(lambda2),
+            Number(tol), Math.trunc(max_num_iter), Number(dt), initMode,
+            pptr, pdt, psh, Boolean(extended_output),
+          );
+          const seg = readOutputArray(mod, box.segmentation);
+          const ls = readOutputArray(mod, box.levelSet);
+          const energies: number[] = [];
+          try {
+            for (let i = 0; i < box.energies.size(); ++i) energies.push(box.energies.get(i));
+          } finally {
+            box.energies.delete();
+          }
+          return { seg, ls, energies };
+        })
+      )
+    );
+    return extended_output ? [res.seg, res.ls, res.energies] : res.seg;
+  }
+
+  function clear_border(
+    labels: ArrayInput,
+    buffer_size = 0,
+    bgval = 0,
+    mask: ArrayInput | null = null,
+    options?: { out?: NDArray | null },
+  ): NDArray {
+    const outArr = callWasm(() =>
+      withInputBuffer(mod, labels, (ptr, dt, sh) =>
+        withOptionalInputBuffer(mod, mask, (mptr, mdt, msh) =>
+          readOutputArray(
+            mod,
+            mod.segmentation_clear_border(ptr, dt, sh, buffer_size | 0, Number(bgval), mptr, mdt, msh),
+          )
+        )
+      )
+    );
+    if (options?.out) {
+      const dst = options.out;
+      if (dst.size !== outArr.size) throw new Error('out array size mismatch');
+      (dst.data as any).set(outArr.data as any);
+      return dst;
+    }
+    return outArr;
+  }
+
+  function expand_labels(
+    label_image: ArrayInput,
+    distance = 1,
+    spacing: number | readonly number[] = 1,
+  ): NDArray {
+    const arr = asNDArray(label_image);
+    const sp = typeof spacing === 'number'
+      ? new Array<number>(arr.ndim).fill(spacing)
+      : [...spacing];
+    return callWasm(() =>
+      withInputBuffer(mod, arr, (ptr, dt, sh) => {
+        const spVec = toVecDouble(mod, sp);
+        try {
+          return readOutputArray(mod, mod.segmentation_expand_labels(ptr, dt, sh, Number(distance), spVec));
+        } finally {
+          spVec.delete();
+        }
+      })
+    );
+  }
+
+  function felzenszwalb(
+    image: ArrayInput,
+    scale = 1,
+    sigma = 0.8,
+    min_size = 20,
+    options?: { channel_axis?: number | null },
+  ): NDArray {
+    const arr = asNDArray(image);
+    const channel_axis = options?.channel_axis === undefined ? -1 : options.channel_axis;
+    let prepared: NDArray;
+    if (arr.ndim === 2 && (channel_axis === null || channel_axis === -1)) {
+      prepared = arr.reshape(arr.shape[0], arr.shape[1], 1);
+    } else if (arr.ndim === 3 && channel_axis !== null) {
+      const ax = channel_axis < 0 ? arr.ndim + channel_axis : channel_axis;
+      prepared = ax === 2 ? arr : arr.moveaxis(ax, 2);
+    } else if (arr.ndim === 2) {
+      prepared = arr.reshape(arr.shape[0], arr.shape[1], 1);
+    } else {
+      throw new Error('felzenszwalb expects 2D or 3D image');
+    }
+    return withWasmInput(mod, prepared, (ptr, dt, sh) =>
+      readOutputArray(mod, mod.segmentation_felzenszwalb(ptr, dt, sh, Number(scale), Number(sigma), min_size | 0)),
+    );
+  }
+
+  function find_boundaries(
+    label_img: ArrayInput,
+    connectivity = 1,
+    mode: 'thick' | 'inner' | 'outer' | 'subpixel' = 'thick',
+    background = 0,
+  ): NDArray {
+    return withWasmInput(mod, label_img, (ptr, dt, sh) =>
+      readOutputArray(mod, mod.segmentation_find_boundaries(ptr, dt, sh, connectivity | 0, mode, Number(background))),
+    );
+  }
+
+  function flood(
+    image: ArrayInput,
+    seed_point: number | readonly number[],
+    options?: {
+      footprint?: ArrayInput | null;
+      connectivity?: number | null;
+      tolerance?: number | null;
+    },
+  ): NDArray {
+    const seed = typeof seed_point === 'number' ? [seed_point] : [...seed_point];
+    const footprint = options?.footprint ?? null;
+    const conn = options?.connectivity ?? null;
+    const tol = options?.tolerance ?? null;
+    const hasTol = tol !== null && tol !== undefined;
+    return callWasm(() =>
+      withInputBuffer(mod, image, (ptr, dt, sh) =>
+        withOptionalInputBuffer(mod, footprint, (fptr, fdt, fsh) => {
+          const seedVec = toVecDouble(mod, seed);
+          try {
+            return readOutputArray(
+              mod,
+              mod.segmentation_flood(
+                ptr, dt, sh, seedVec, fptr, fdt, fsh,
+                conn === null ? -1 : (conn | 0),
+                hasTol, hasTol ? Number(tol) : 0.0,
+              ),
+            );
+          } finally {
+            seedVec.delete();
+          }
+        })
+      )
+    );
+  }
+
+  function flood_fill(
+    image: ArrayInput,
+    seed_point: number | readonly number[],
+    new_value: number | boolean,
+    options?: {
+      footprint?: ArrayInput | null;
+      connectivity?: number | null;
+      tolerance?: number | null;
+      in_place?: boolean;
+    },
+  ): NDArray {
+    const inPlace = Boolean(options?.in_place ?? false);
+    const arr = image instanceof NDArray ? image : asNDArray(image);
+    const mask = flood(arr, seed_point, {
+      footprint: options?.footprint,
+      connectivity: options?.connectivity,
+      tolerance: options?.tolerance,
+    });
+    const target = inPlace ? arr : arr.copy();
+    const maskData = mask.data as Uint8Array;
+    const dst = target.data as any;
+    const val = target.dtype === 'bool'
+      ? (new_value ? 1 : 0)
+      : (target.dtype === 'int64' || target.dtype === 'uint64')
+        ? BigInt(Math.trunc(Number(new_value)))
+        : Number(new_value);
+    for (let i = 0; i < maskData.length; ++i) {
+      if (maskData[i]) dst[i] = val;
+    }
+    return target;
+  }
+
+  function inverse_gaussian_gradient(image: ArrayInput, alpha = 100.0, sigma = 5.0): NDArray {
+    return withWasmInput(mod, image, (ptr, dt, sh) =>
+      readOutputArray(mod, mod.segmentation_inverse_gaussian_gradient(ptr, dt, sh, Number(alpha), Number(sigma))),
+    );
+  }
+
+  function _resolveMorphInit(
+    init_level_set: 'checkerboard' | 'disk' | ArrayInput,
+    shape: readonly number[],
+  ): NDArray {
+    if (typeof init_level_set === 'string') {
+      if (init_level_set === 'disk') return disk_level_set(shape);
+      if (init_level_set === 'checkerboard') return checkerboard_level_set(shape);
+      throw new Error(`Unsupported init_level_set: ${init_level_set}`);
+    }
+    const arr = asNDArray(init_level_set);
+    const out = new Int8Array(arr.size);
+    for (let i = 0; i < arr.size; ++i) out[i] = Number((arr.data as any)[i]) > 0 ? 1 : 0;
+    return new NDArray(out, arr.shape, 'int8');
+  }
+
+  function morphological_chan_vese(
+    image: ArrayInput,
+    num_iter: number,
+    init_level_set: 'checkerboard' | 'disk' | ArrayInput = 'checkerboard',
+    smoothing = 1,
+    lambda1 = 1,
+    lambda2 = 1,
+    iter_callback?: ((level_set: NDArray) => void) | null,
+  ): NDArray {
+    const imgArr = asNDArray(image);
+    let current = _resolveMorphInit(init_level_set, imgArr.shape);
+    const iters = Math.trunc(num_iter);
+    const smooth = Math.trunc(smoothing);
+
+    if (typeof iter_callback === 'function') {
+      iter_callback(current);
+      for (let it = 0; it < iters; ++it) {
+        const rev = nextCurvaturePhase(1, smooth);
+        current = callWasm(() =>
+          withInputBuffer(mod, imgArr, (ptr, dt, sh) =>
+            withInputBuffer(mod, current, (iptr, idt, ish) =>
+              readOutputArray(
+                mod,
+                mod.segmentation_morphological_chan_vese(
+                  ptr, dt, sh, iptr, idt, ish, 1, smooth, Number(lambda1), Number(lambda2), rev,
+                ),
+              )
+            )
+          )
+        );
+        iter_callback(current);
+      }
+      return current;
+    }
+
+    const rev = nextCurvaturePhase(iters, smooth);
+    return callWasm(() =>
+      withInputBuffer(mod, imgArr, (ptr, dt, sh) =>
+        withInputBuffer(mod, current, (iptr, idt, ish) =>
+          readOutputArray(
+            mod,
+            mod.segmentation_morphological_chan_vese(
+              ptr, dt, sh, iptr, idt, ish, iters, smooth, Number(lambda1), Number(lambda2), rev,
+            ),
+          )
+        )
+      )
+    );
+  }
+
+  function morphological_geodesic_active_contour(
+    gimage: ArrayInput,
+    num_iter: number,
+    init_level_set: 'disk' | 'checkerboard' | ArrayInput = 'disk',
+    smoothing = 1,
+    threshold: 'auto' | number = 'auto',
+    balloon = 0,
+    iter_callback?: ((level_set: NDArray) => void) | null,
+  ): NDArray {
+    const imgArr = asNDArray(gimage);
+    let current = _resolveMorphInit(init_level_set, imgArr.shape);
+    const iters = Math.trunc(num_iter);
+    const smooth = Math.trunc(smoothing);
+    const autoThresh = threshold === 'auto';
+    const threshVal = autoThresh ? 0.0 : Number(threshold);
+
+    if (typeof iter_callback === 'function') {
+      iter_callback(current);
+      for (let it = 0; it < iters; ++it) {
+        const rev = nextCurvaturePhase(1, smooth);
+        current = callWasm(() =>
+          withInputBuffer(mod, imgArr, (ptr, dt, sh) =>
+            withInputBuffer(mod, current, (iptr, idt, ish) =>
+              readOutputArray(
+                mod,
+                mod.segmentation_morphological_geodesic_active_contour(
+                  ptr, dt, sh, iptr, idt, ish, 1, smooth, autoThresh, threshVal, Number(balloon), rev,
+                ),
+              )
+            )
+          )
+        );
+        iter_callback(current);
+      }
+      return current;
+    }
+
+    const rev = nextCurvaturePhase(iters, smooth);
+    return callWasm(() =>
+      withInputBuffer(mod, imgArr, (ptr, dt, sh) =>
+        withInputBuffer(mod, current, (iptr, idt, ish) =>
+          readOutputArray(
+            mod,
+            mod.segmentation_morphological_geodesic_active_contour(
+              ptr, dt, sh, iptr, idt, ish, iters, smooth, autoThresh, threshVal, Number(balloon), rev,
+            ),
+          )
+        )
+      )
+    );
+  }
+
+  function relabel_sequential(label_field: ArrayInput, offset = 1): [NDArray, ArrayMap, ArrayMap] {
+    const res = callWasm(() =>
+      withInputBuffer(mod, label_field, (ptr, dt, sh) => {
+        const box = mod.segmentation_relabel_sequential(ptr, dt, sh, offset | 0);
+        const relabeled = readOutputArray(mod, box.relabeled);
+        const oldKeys = readOutputArray(mod, box.oldKeys);
+        const newValues = readOutputArray(mod, box.newValues);
+        return { relabeled, oldKeys, newValues };
+      })
+    );
+    return [
+      res.relabeled,
+      new ArrayMap(res.oldKeys, res.newValues),
+      new ArrayMap(res.newValues, res.oldKeys),
+    ];
+  }
+
+  function join_segmentations(
+    s1: ArrayInput,
+    s2: ArrayInput,
+    return_mapping = false,
+  ): NDArray | [NDArray, ArrayMap, ArrayMap] {
+    const a1 = asNDArray(s1);
+    const a2 = asNDArray(s2);
+    if (a1.ndim !== a2.ndim || a1.shape.some((d, i) => d !== a2.shape[i])) {
+      throw new Error(`Cannot join segmentations of different shape: [${a1.shape}] vs [${a2.shape}]`);
+    }
+    const [s1Rel, , bmap1] = relabel_sequential(a1);
+    const [s2Rel, , bmap2] = relabel_sequential(a2);
+    const factor = callWasm(() =>
+      withInputBuffer(mod, a2, (ptr, dt, sh) => mod.segmentation_array_max_u64(ptr, dt, sh))
+    ) + 1;
+    const jInitial = callWasm(() =>
+      withInputBuffer(mod, s1Rel, (lptr, ldt, lsh) =>
+        withInputBuffer(mod, s2Rel, (rptr, rdt, rsh) =>
+          readOutputArray(mod, mod.segmentation_join_encode(lptr, ldt, lsh, rptr, rdt, rsh, factor))
+        )
+      )
+    );
+    const [j, , mapJToJInit] = relabel_sequential(jInitial);
+    if (!return_mapping) return j;
+
+    const labelsJ = mapJToJInit.out_values;
+    const { q, r } = callWasm(() =>
+      withInputBuffer(mod, labelsJ, (ptr, dt, sh) => {
+        const box = mod.segmentation_join_divmod(ptr, dt, sh, factor);
+        return {
+          q: readOutputArray(mod, box.quotient),
+          r: readOutputArray(mod, box.remainder),
+        };
+      })
+    );
+    const keys = mapJToJInit.in_values;
+    const map1 = new ArrayMap(keys, bmap1.map(q) as NDArray);
+    const map2 = new ArrayMap(keys, bmap2.map(r) as NDArray);
+    return [j, map1, map2];
+  }
+
+  function mark_boundaries(
+    image: ArrayInput,
+    label_img: ArrayInput,
+    color: readonly number[] = [1, 1, 0],
+    outline_color: readonly number[] | null = null,
+    mode: 'outer' | 'inner' | 'thick' | 'subpixel' = 'outer',
+    background_label = 0,
+  ): NDArray {
+    const hasOutline = outline_color !== null && outline_color !== undefined;
+    return callWasm(() =>
+      withInputBuffer(mod, image, (iptr, idt, ish) =>
+        withInputBuffer(mod, label_img, (lptr, ldt, lsh) => {
+          const cVec = toVecDouble(mod, color);
+          const ocVec = toVecDouble(mod, hasOutline ? outline_color! : []);
+          try {
+            return readOutputArray(
+              mod,
+              mod.segmentation_mark_boundaries(
+                iptr, idt, ish, lptr, ldt, lsh,
+                cVec, hasOutline, ocVec, mode, Number(background_label),
+              ),
+            );
+          } finally {
+            ocVec.delete();
+            cVec.delete();
+          }
+        })
+      )
+    );
+  }
+
+  function quickshift(
+    image: ArrayInput,
+    ratio = 1.0,
+    kernel_size = 5,
+    max_dist = 10,
+    return_tree = false,
+    sigma = 0,
+    convert2lab = true,
+    rng = 42,
+    options?: { channel_axis?: number | null },
+  ): NDArray {
+    if (return_tree) {
+      throw new Error('quickshift return_tree=true is not supported in WASM build');
+    }
+    const arr = asNDArray(image);
+    const channel_axis = options?.channel_axis === undefined ? -1 : options.channel_axis;
+    let prepared: NDArray;
+    if (arr.ndim === 2) {
+      prepared = arr.reshape(arr.shape[0], arr.shape[1], 1);
+    } else if (arr.ndim === 3 && channel_axis !== null) {
+      const ax = channel_axis < 0 ? arr.ndim + channel_axis : channel_axis;
+      prepared = ax === 2 ? arr : arr.moveaxis(ax, 2);
+    } else {
+      throw new Error('quickshift expects 2D or 3D image');
+    }
+    return callWasm(() =>
+      withInputBuffer(mod, prepared, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.segmentation_quickshift(
+            ptr, dt, sh, Number(ratio), Number(kernel_size), Number(max_dist),
+            Number(sigma), Boolean(convert2lab), rng >>> 0,
+          ),
+        )
+      )
+    );
+  }
+
+  function random_walker(
+    data: ArrayInput,
+    labels: ArrayInput,
+    beta = 130,
+    mode = 'cg_j',
+    tol = 0.001,
+    _copy = true,
+    return_full_prob = false,
+    spacing: readonly number[] | null = null,
+    options?: { prob_tol?: number; channel_axis?: number | null },
+  ): NDArray {
+    if (mode !== 'cg_j' && mode !== 'cg' && mode !== null) {
+      throw new Error(`Unsupported random_walker mode in WASM: ${mode}`);
+    }
+    const arr = asNDArray(data);
+    const channel_axis = options?.channel_axis ?? null;
+    if (channel_axis !== null && channel_axis !== undefined) {
+      throw new Error('random_walker multichannel channel_axis is not supported in WASM core');
+    }
+    const prob_tol = options?.prob_tol ?? 0.001;
+    const sp = spacing ? [...spacing] : new Array<number>(arr.ndim).fill(1.0);
+    while (sp.length < 3) sp.push(1.0);
+
+    return callWasm(() =>
+      withInputBuffer(mod, arr, (dptr, ddt, dsh) =>
+        withInputBuffer(mod, labels, (lptr, ldt, lsh) => {
+          const spVec = toVecDouble(mod, sp);
+          try {
+            const box = mod.segmentation_random_walker(
+              dptr, ddt, dsh, lptr, ldt, lsh,
+              Number(beta), Number(tol), Number(prob_tol), spVec, Boolean(return_full_prob),
+            );
+            return readOutputArray(mod, box.output);
+          } finally {
+            spVec.delete();
+          }
+        })
+      )
+    );
+  }
+
+  function slic(
+    image: ArrayInput,
+    n_segments = 100,
+    compactness = 10.0,
+    max_num_iter = 10,
+    sigma: number | readonly number[] = 0,
+    spacing: readonly number[] | null = null,
+    convert2lab: boolean | null = null,
+    enforce_connectivity = true,
+    min_size_factor = 0.5,
+    max_size_factor = 3,
+    slic_zero = false,
+    start_label = 1,
+    mask: ArrayInput | null = null,
+    options?: { channel_axis?: number | null },
+  ): NDArray {
+    let arr = asNDArray(image);
+    const channel_axis = options?.channel_axis === undefined ? -1 : options.channel_axis;
+    const spatial_rank = arr.ndim - (channel_axis !== null && channel_axis !== undefined ? 1 : 0);
+    if (spatial_rank !== 2 && spatial_rank !== 3) {
+      throw new Error(`slic expects 2D or 3D spatial image, got rank ${spatial_rank}`);
+    }
+    if (channel_axis !== null && channel_axis !== undefined) {
+      const ax = channel_axis < 0 ? arr.ndim + channel_axis : channel_axis;
+      if (ax !== arr.ndim - 1) arr = arr.moveaxis(ax, -1);
+    }
+
+    const sp3 = spacing === null || spacing === undefined
+      ? [1.0, 1.0, 1.0]
+      : (spatial_rank === 2 ? [1.0, spacing[0], spacing[1]] : [spacing[0], spacing[1], spacing[2]]);
+
+    let sig3: number[];
+    if (typeof sigma === 'number') {
+      sig3 = [sigma / sp3[0], sigma / sp3[1], sigma / sp3[2]];
+      if (spatial_rank === 2) sig3[0] = 0.0;
+    } else {
+      sig3 = spatial_rank === 2 ? [0.0, sigma[0], sigma[1]] : [sigma[0], sigma[1], sigma[2]];
+    }
+
+    const isRgb = channel_axis !== null && channel_axis !== undefined && arr.shape[arr.ndim - 1] === 3;
+    const lab = convert2lab === null || convert2lab === undefined ? isRgb : Boolean(convert2lab);
+
+    const out = callWasm(() =>
+      withInputBuffer(mod, arr, (ptr, dt, sh) => {
+        const sigVec = toVecDouble(mod, sig3);
+        const spVec = toVecDouble(mod, sp3);
+        try {
+          return readOutputArray(
+            mod,
+            mod.segmentation_slic(
+              ptr, dt, sh, spatial_rank, Math.trunc(n_segments), Number(compactness),
+              Math.trunc(max_num_iter), sigVec, spVec, lab, Boolean(enforce_connectivity),
+              Number(min_size_factor), Number(max_size_factor), Boolean(slic_zero), start_label | 0,
+            ),
+          );
+        } finally {
+          spVec.delete();
+          sigVec.delete();
+        }
+      })
+    );
+
+    if (mask !== null && mask !== undefined) {
+      const mArr = asNDArray(mask);
+      const outData = out.data as Int32Array;
+      const mData = mArr.data as any;
+      for (let i = 0; i < outData.length; ++i) {
+        if (!mData[i]) outData[i] = 0;
+      }
+    }
+    return out;
+  }
+
+  function watershed(
+    image: ArrayInput,
+    markers: ArrayInput | number | null = null,
+    connectivity: number | ArrayInput = 1,
+    offset: readonly number[] | ArrayInput | null = null,
+    mask: ArrayInput | null = null,
+    compactness = 0,
+    watershed_line = false,
+  ): NDArray {
+    const markerCount = typeof markers === 'number' ? markers : -1;
+    const markerArr = typeof markers === 'number' || markers === undefined ? null : markers;
+    const connNum = typeof connectivity === 'number' ? connectivity : -1;
+    const connArr = typeof connectivity === 'number' || connectivity === undefined ? null : connectivity;
+    const hasOffset = offset !== null && offset !== undefined;
+    const offsetVals = hasOffset
+      ? (offset instanceof NDArray ? Array.from(offset.data as any, Number) : [...(offset as readonly number[])])
+      : [];
+
+    return callWasm(() =>
+      withInputBuffer(mod, image, (iptr, idt, ish) =>
+        withOptionalInputBuffer(mod, markerArr, (lptr, ldt, lsh) =>
+          withOptionalInputBuffer(mod, mask, (mptr, mdt, msh) =>
+            withOptionalInputBuffer(mod, connArr, (cptr, cdt, csh) => {
+              const offVec = toVecDouble(mod, offsetVals);
+              try {
+                return readOutputArray(
+                  mod,
+                  mod.segmentation_watershed(
+                    iptr, idt, ish, lptr, ldt, lsh, markerCount,
+                    mptr, mdt, msh, connNum | 0, cptr, cdt, csh,
+                    hasOffset, offVec, Number(compactness), Boolean(watershed_line),
+                  ),
+                );
+              } finally {
+                offVec.delete();
+              }
+            })
+          )
+        )
+      )
+    );
+  }
+
+  return {
+    ArrayMap,
+    active_contour,
+    chan_vese,
+    checkerboard_level_set,
+    clear_border,
+    disk_level_set,
+    expand_labels,
+    felzenszwalb,
+    find_boundaries,
+    flood,
+    flood_fill,
+    inverse_gaussian_gradient,
+    join_segmentations,
+    mark_boundaries,
+    morphological_chan_vese,
+    morphological_geodesic_active_contour,
+    quickshift,
+    random_walker,
+    relabel_sequential,
+    slic,
+    watershed,
+  };
+}

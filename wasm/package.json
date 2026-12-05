@@ -1,0 +1,33 @@
+{
+  "name": "@slimcv/wasm",
+  "version": "0.1.0",
+  "description": "WebAssembly SDK for SlimCV (477/477 scikit-image APIs with Emscripten pthreads and WASM SIMD128)",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist/index.js",
+    "dist/**/*.d.ts",
+    "dist/slimcv.mjs",
+    "dist/slimcv.wasm",
+    "dist/slimcv*.worker.*",
+    "dist/assets/",
+    "dist/licenses/"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "bash scripts/build.sh",
+    "test": "node test/run_tests.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild-wasm": "^0.28.2",
+    "typescript": "^5.7.0"
+  }
+}
