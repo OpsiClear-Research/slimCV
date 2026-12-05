@@ -1,20 +1,13 @@
-.venv/
 build/
 dist/
-*.egg-info/
-__pycache__/
-.pytest_cache/
-*.pyd
-*.so
-
-# SlimCV generated/transient artifacts
-build/
-wasm/dist/
 wasm/node_modules/
+
 .venv/
 .pytest_cache/
+*.egg-info/
 __pycache__/
 *.pyc
+*.pyd
+*.so
 *.whl
 *.tgz
-*.egg-info/

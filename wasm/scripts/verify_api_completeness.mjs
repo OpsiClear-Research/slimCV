@@ -6,7 +6,7 @@ import { initSlimCV } from '../dist/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
-const apiJsonPath = path.join(repoRoot, 'coverage', 'api.json');
+const apiJsonPath = path.join(repoRoot, 'spec', 'api.json');
 const apiSpec = JSON.parse(fs.readFileSync(apiJsonPath, 'utf8'));
 
 const sdk = await initSlimCV();

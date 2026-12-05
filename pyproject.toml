@@ -5,11 +5,21 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "slimcv"
 version = "0.1.0"
-description = "A measured, incremental C++ image processing library"
+description = "C++20 image processing with AVX2, OpenMP, and lean Python bindings"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 license = "BSD-3-Clause"
-license-files = ["LICENSE", "third_party/scikit-image-LICENSE.txt", "third_party/svml-LICENSE.txt", "third_party/numpy-LICENSE.txt", "third_party/scipy-ndimage-LICENSE.txt", "third_party/scipy-rank1d-LICENSE.txt", "third_party/scipy-sparse-LICENSE.txt", "third_party/lapack-LICENSE.txt", "third_party/pocketfft/LICENSE.md"]
+license-files = [
+    "LICENSE",
+    "third_party/lapack-LICENSE.txt",
+    "third_party/numpy-LICENSE.txt",
+    "third_party/pocketfft/LICENSE.md",
+    "third_party/scikit-image-LICENSE.txt",
+    "third_party/scipy-ndimage-LICENSE.txt",
+    "third_party/scipy-rank1d-LICENSE.txt",
+    "third_party/scipy-sparse-LICENSE.txt",
+    "third_party/svml-LICENSE.txt",
+]
 
 [project.optional-dependencies]
 compat = ["scikit-image==0.26.0"]

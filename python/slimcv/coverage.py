@@ -143,8 +143,8 @@ def rank_contract(api):
             buffers='Source-qualified disjoint 2D/3D prepared buffers and captured-bin-safe stores; unsupported overlap is rejected before writes',
             protocol_scope='Frozen502 cases/32 provider traces/256 independent oracles and qualified endian-provider supplements; unrepresented protocols remain unassessed',
             public_parity_test='tests/test_rank_decisions_public.py',
-            frozen_contract='coverage/contracts/rank-decisions.json',
-            public_contract='coverage/contracts/rank-decisions-public.json',
+            frozen_contract=None,
+            public_contract=None,
             parity_evidence=None,performance_evidence=None)
     bilateral=('mean_bilateral','pop_bilateral','sum_bilateral')
     if name in bilateral:
@@ -158,8 +158,8 @@ def rank_contract(api):
             buffers='Source-qualified 2D prepared buffers, captured-bin-safe radii, permanent masked centers and certified same-word feedback; unsafe scopes explicitly rejected',
             protocol_scope='Frozen708/96 plus680 zero-population and396 masked-center observations; unrepresented mutation/feedback scopes remain unassessed',
             public_parity_test='tests/test_rank_bilateral_public.py',
-            frozen_contract='coverage/contracts/rank-bilateral.json',
-            public_contract='coverage/contracts/rank-bilateral-public.json',
+            frozen_contract=None,
+            public_contract=None,
             masked_center_public_test='tests/test_rank_bilateral_masked_center_public.py',
             parity_evidence=None,performance_evidence=None)
     percentiles=('autolevel_percentile','enhance_contrast_percentile','gradient_percentile','mean_percentile',
@@ -174,8 +174,8 @@ def rank_contract(api):
             simd='Typed rolling histogram updates and four-block AVX2 integer count/weighted-prefix transport; scalar-equivalent arithmetic',
             buffers='2D inputs, disjoint prepared buffers and qualified output strides; output reshape/error stages retained. Unsupported or unsafe scopes rejected before stores',
             protocol_scope='Frozen1544 cases,54parameter traces and explicit callback-error provenance guards; unrepresented mutation protocols remain unassessed',
-            public_parity_test='tests/test_rank_percentile_public.py',frozen_contract='coverage/contracts/rank-percentile.json',
-            public_contract='coverage/contracts/rank-percentile-public.json',parity_evidence=None,performance_evidence=None)
+            public_parity_test='tests/test_rank_percentile_public.py',frozen_contract=None,
+            public_contract=None,parity_evidence=None,performance_evidence=None)
     statistics=('geometric_mean','noise_filter','subtract_mean','windowed_histogram')
     if name in statistics:
         vector=name=='windowed_histogram'
@@ -196,8 +196,8 @@ def rank_contract(api):
             buffers='Qualified disjoint prepared read/output domains; overlapping or unsafe scalar/vector storage rejected before writes',
             protocol_scope='Frozen995 cases plus explicit noise shape/copy/shift and vector premax/depth provider checks; unrepresented protocols remain unassessed',
             public_parity_test='tests/test_rank_statistics_public.py',
-            frozen_contract='coverage/contracts/rank-statistics.json',
-            public_contract='coverage/contracts/rank-statistics-public.json',
+            frozen_contract=None,
+            public_contract=None,
             parity_evidence=None,performance_evidence=None)
     if name in ('autolevel','equalize','enhance_contrast','threshold'):
         arithmetic={
@@ -218,8 +218,8 @@ def rank_contract(api):
             unsafe_buffers='Undersized masks/outputs and zero-depth outputs safely rejected; upstream undefined memory behavior excluded from parity',
             protocol_scope='Sealed ordinary ndarray/type/layout/metadata and defined rejection contracts; arbitrary unrepresented array/subclass protocols and callback interleavings are not newly claimed',
             capability=8191,public_parity_test='tests/test_rank_intensity_public.py',
-            frozen_contract='coverage/contracts/rank-intensity.json',
-            public_contract='coverage/contracts/rank-intensity-public.json',
+            frozen_contract=None,
+            public_contract=None,
             parity_evidence=None,performance_evidence=None)
     r2=canonical.rsplit('.',1)[1] in ('gradient','median','modal','entropy')
     return dict(version='rank-histogram-v2',canonical=canonical,
@@ -230,10 +230,10 @@ def rank_contract(api):
         buffers='Qualified rank-alias-v1 R2 feedback executes serially on the shared native core. Full-bin uint16 mixed-byte domains and zero invariants are explicit; unrepresented/unsafe domains remain pending and raise NotImplementedError before writes. Historical plain uint8 compatibility fallback remains only when native alias interface/bit is absent' if r2 else 'Defined safe v1 output aliases use serial upstream traversal order; unsafe buffer extents rejected',
         unsafe_buffers='Undersized masks/outputs and zero-depth outputs safely rejected; upstream undefined memory behavior excluded from parity',
         capability=511,public_parity_test='tests/test_rank_public.py',
-        frozen_contract='coverage/contracts/rank-distribution.json' if r2 else 'coverage/contracts/rank-neighborhoods.json',
+        frozen_contract=None,
         parity_evidence=None,performance_evidence=None,
         **(dict(alias_interface='rank-alias-v1',alias_capability=1<<(5+('gradient','median','modal','entropy').index(name)),
-                alias_public_test='tests/test_rank_alias_public.py',alias_frozen_contract='coverage/contracts/rank-aliases.json',
+                alias_public_test='tests/test_rank_alias_public.py',alias_frozen_contract=None,
                 alias_scope='Qualified accessed read/store domains only; active integral entropy, uint16/float feedback, and partial-bin uint16 mixed-word feedback excluded; arbitrary unrepresented protocols remain pending',
                 alias_performance_evidence=None) if r2 else {}))
 
@@ -470,7 +470,7 @@ def class_contract(api):
             providers=dict(kernels='C++ SVD/projection residuals and coordinate prediction', fallback='Upstream compatibility on unsupported protocols/dtypes'),
             workers=dict(residuals='Shared process-global worker limit, default 1'),
             compatibility_boundaries=['Finite ND float64 coordinates; 0.26 estimator/failure contract preserved.'],
-            public_parity_test='tests/test_line_model_nd_lifecycle.py', frozen_contract='coverage/contracts/line-model-nd-026.json', parity_evidence=None, performance_evidence=None,
+            public_parity_test='tests/test_line_model_nd_lifecycle.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
         ),
         'measure.RansacModelProtocol': dict(
             version='ransac-model-protocol-v1', registered=api in native_classes(), implementation='native-class-partial',
