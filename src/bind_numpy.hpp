@@ -81,7 +81,7 @@ inline PyObject* descr_metadata(const PyArray_Descr* descr) noexcept {
 }
 
 inline PyTypeObject* descr_typeobj(const PyArray_Descr* descr) noexcept {
-#ifdef NPY_2_0_API_VERSION
+#ifdef PyDataType_TYPEOBJ
     return PyDataType_TYPEOBJ(descr);
 #else
     return descr->typeobj;
@@ -89,7 +89,7 @@ inline PyTypeObject* descr_typeobj(const PyArray_Descr* descr) noexcept {
 }
 
 inline char descr_kind(const PyArray_Descr* descr) noexcept {
-#ifdef NPY_2_0_API_VERSION
+#ifdef PyDataType_KIND
     return PyDataType_KIND(descr);
 #else
     return descr->kind;
@@ -97,7 +97,7 @@ inline char descr_kind(const PyArray_Descr* descr) noexcept {
 }
 
 inline char descr_type(const PyArray_Descr* descr) noexcept {
-#ifdef NPY_2_0_API_VERSION
+#ifdef PyDataType_TYPE
     return PyDataType_TYPE(descr);
 #else
     return descr->type;
@@ -105,7 +105,7 @@ inline char descr_type(const PyArray_Descr* descr) noexcept {
 }
 
 inline char descr_byteorder(const PyArray_Descr* descr) noexcept {
-#ifdef NPY_2_0_API_VERSION
+#ifdef PyDataType_BYTEORDER
     return PyDataType_BYTEORDER(descr);
 #else
     return descr->byteorder;
@@ -113,7 +113,7 @@ inline char descr_byteorder(const PyArray_Descr* descr) noexcept {
 }
 
 inline int descr_typenum(const PyArray_Descr* descr) noexcept {
-#ifdef NPY_2_0_API_VERSION
+#ifdef PyDataType_TYPENUM
     return PyDataType_TYPENUM(descr);
 #else
     return descr->type_num;

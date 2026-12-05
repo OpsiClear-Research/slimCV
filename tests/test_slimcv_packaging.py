@@ -1,6 +1,7 @@
 import json
 from importlib import import_module
 from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
@@ -43,8 +44,9 @@ def test_representative_apis_execute_with_fallback_disabled():
         np.testing.assert_allclose(slimcv.color.rgb2gray(rgb), flat)
         np.testing.assert_allclose(slimcv.filters.gaussian(flat, sigma=1), flat)
         np.testing.assert_allclose(slimcv.filters.sobel(flat), 0, atol=1e-15)
-        threshold = slimcv.filters.threshold_otsu(image)
-        np.testing.assert_array_equal(image > threshold, mask)
+        otsu_image = mask.astype(np.uint8) * 255
+        threshold = slimcv.filters.threshold_otsu(otsu_image)
+        np.testing.assert_array_equal(otsu_image > threshold, mask)
         np.testing.assert_allclose(slimcv.exposure.adjust_gamma(flat, gamma=2), 0.25)
 
         eroded = np.zeros_like(mask)
@@ -69,7 +71,7 @@ def test_representative_apis_execute_with_fallback_disabled():
 
         rows, cols = slimcv.draw.disk((4, 4), 2, shape=flat.shape)
         assert set(zip(rows, cols)) == {(r, c) for r in range(3, 6) for c in range(3, 6)}
-        np.testing.assert_array_equal(slimcv.util.invert(mask), ~mask)
+        np.testing.assert_array_equal(slimcv.util.invert(otsu_image), np.bitwise_not(otsu_image))
         camera = slimcv.data.camera()
         assert camera.shape == (512, 512) and camera.dtype == np.dtype(np.uint8)
     finally:
@@ -90,8 +92,24 @@ def test_api_spec_matches_the_public_namespace_and_registries():
     assert {api for api, entry in entries.items() if entry["kind"] == "callable"} == functions
     assert {api for api, entry in entries.items() if entry["kind"] == "class"} == classes
 
+    # Some objects inherit from optional providers or use their signatures at lookup time.
+    optional_providers = {
+        "graph.RAG": {"networkx", "skimage"},
+        "measure.CircleModel": {"skimage"},
+        "measure.EllipseModel": {"skimage"},
+        "measure.RansacModelProtocol": {"skimage"},
+        "transform.EssentialMatrixTransform": {"skimage"},
+        "transform.FundamentalMatrixTransform": {"skimage"},
+        "transform.PolynomialTransform": {"skimage"},
+    }
     for api, entry in entries.items():
         module, name = api.rsplit(".", 1)
-        value = getattr(modules[module], name)
+        try:
+            value = getattr(modules[module], name)
+        except ModuleNotFoundError as error:
+            providers = {"PIL", "skimage"} if module == "io" else optional_providers.get(api, ())
+            if error.name in providers and find_spec(error.name) is None:
+                continue
+            raise
         assert callable(value), api
         assert isinstance(value, type) == (entry["kind"] == "class"), api

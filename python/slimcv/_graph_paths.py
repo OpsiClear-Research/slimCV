@@ -7,7 +7,6 @@ from operator import index
 from sys import maxsize
 
 import numpy as np
-from scipy.sparse import csr_array, csr_matrix
 
 from . import _core
 from ._compat import fallback
@@ -553,6 +552,8 @@ def shortest_path(arr, reach=1, axis=-1, output_indexlist=False):
 def pixel_graph(image, *, mask=None, edge_function=None, connectivity=1, spacing=None,
                 sparse_type="matrix"):
     """Return a CSR graph of neighboring pixels and its C-order node indices."""
+    from scipy.sparse import csr_array, csr_matrix
+
     if (type(image) is np.ndarray and _shape_supported(image) and image.dtype.kind in "biuf"
             and _bounded(image)
             and type(sparse_type) is str and sparse_type in ("matrix", "array")

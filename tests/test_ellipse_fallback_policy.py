@@ -28,6 +28,7 @@ def dispatch():
         assert name == "skimage.draw._draw"
         return types.SimpleNamespace(_ellipse_perimeter=provider)
 
+    compat.sys = types.SimpleNamespace(modules={})
     compat.importlib = types.SimpleNamespace(import_module=import_provider)
 
     def orientation(value):

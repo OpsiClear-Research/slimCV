@@ -9,7 +9,6 @@ This module alone is not public registration or full protocol acceptance.
 import inspect
 import types
 import numpy as np
-from scipy import ndimage as ndi
 from . import _core
 
 _NP_NAMES = ('ones','zeros','empty','argsort','array','asarray','subtract','nonzero',
@@ -50,6 +49,8 @@ def invert(image):
 def _validate_connectivity(image_dim,connectivity,offset):
     if connectivity is None: connectivity=1
     if np.isscalar(connectivity):
+        from scipy import ndimage as ndi
+
         connectivity=ndi.generate_binary_structure(image_dim,connectivity)
     else:
         connectivity=np.array(connectivity,bool)

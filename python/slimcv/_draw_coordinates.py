@@ -9,8 +9,17 @@ in third_party/scikit-image-LICENSE.txt.
 import numpy as np
 from . import _core
 
-_PROFILES={'1.24.4':1,'2.5.4':2}
 _INTEGER_TYPES=(int,bool,np.int8,np.int16,np.int32,np.int64,np.uint8,np.uint16,np.uint32,np.uint64)
+
+
+def _numpy_profile():
+    major, minor, *_ = np.__version__.split(".")
+    major = int(major)
+    if major >= 2:
+        return 2
+    if major == 1 and int(minor) >= 24:
+        return 1
+    return 0
 
 
 def line(r0,c0,r1,c1):
@@ -48,7 +57,7 @@ def rectangle(start,end=None,extent=None,shape=None):
         br=np.minimum(shape[0:n_dim],br)
         tl=np.maximum(np.zeros_like(shape[0:n_dim]),tl)
     native_result=None
-    profile=_PROFILES.get(np.__version__)
+    profile=_numpy_profile()
     if profile:
         native_result=_core.draw_rectangle(tl,br,_core.get_num_threads())
         if native_result is not None:
@@ -84,7 +93,7 @@ def ellipse(r,c,r_radius,c_radius,shape=None,rotation=0.0):
     rotation%=np.pi
     sin_alpha,cos_alpha=np.sin(rotation),np.cos(rotation)
     native_result=None
-    if _PROFILES.get(np.__version__):
+    if _numpy_profile():
         native_result=_core.draw_ellipse(bounding_shape,shifted_center,radii,
                                         sin_alpha,cos_alpha,upper_left,_core.get_num_threads())
         if native_result is not None:

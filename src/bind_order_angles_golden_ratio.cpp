@@ -3,6 +3,7 @@
 #include "bind_numpy.hpp"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/vector.h>
 #include <algorithm>
 #include <cfenv>
 #include <cstring>

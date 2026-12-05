@@ -159,7 +159,8 @@ def test_linear_view_input_copy_policy(dtype,layout):
     np.testing.assert_array_equal(actual,expected)
     assert actual.strides==expected.strides
     assert not any(flags)
-    assert Observed.copies==(2 if layout=='nonlinear' else 0)
+    assert Observed.copies == 0
+    assert not np.shares_memory(actual, a) and not np.shares_memory(actual, b)
 
 @pytest.mark.parametrize('dtype',[np.uint8,np.float32,np.float64])
 def test_negative_and_zero_grayscale_views(dtype):

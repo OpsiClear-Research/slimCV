@@ -12,6 +12,7 @@ from slimcv import _compat
 @pytest.mark.parametrize('dtype', ('bool', 'int32', 'uint32'))
 @pytest.mark.parametrize('shape,order', (((6, 2), 'F'), ((4, 6), 'F'), ((2, 6), 'C')),
                          ids=('F-unit-axis', 'F-matrix', 'C-unit-axis'))
+@pytest.mark.skipif(int(np.__version__.split('.')[0]) >= 2, reason="Simulates NumPy 1.x np.int_ sum promotion rule")
 def test_default_sum_simulated_integer_width(dtype, shape, order, monkeypatch):
     image = np.empty(shape, dtype=dtype, order=order)
     values = {'bool': (True, False, True, True),

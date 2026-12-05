@@ -1,16 +1,14 @@
 """Native circle and ellipse kernels with scikit-image model contracts."""
 
 from functools import wraps
+from threading import RLock
 from warnings import warn
 
 import numpy as np
-from skimage.measure import fit as _reference
 
 from . import _core
 from ._compat import fallback
 
-
-RansacModelProtocol = _reference.RansacModelProtocol
 
 # Some NumPy builds return complex arrays even for a real eigensystem.
 # The upstream ellipse estimator applies a real-only remainder to the angle.
@@ -88,49 +86,73 @@ def _predict(model, t, params, ellipse):
     )
 
 
-class CircleModel(_reference.CircleModel):
-    """Total least squares circle model."""
-
-    @_reference._deprecate_estimate
-    def estimate(self, data):
-        """Estimate a circle from Cartesian points."""
-        return self._estimate(data) is None
-
-    @wraps(_reference.CircleModel._estimate)
-    def _estimate(self, data, warn_only=True):
-        return _fit(self, data, warn_only, False)
-
-    @wraps(_reference.CircleModel.residuals)
-    def residuals(self, data):
-        return _residuals(self, data, False)
-
-    @wraps(_reference.CircleModel.predict_xy)
-    def predict_xy(self, t, params=_reference.DEPRECATED):
-        return _predict(self, t, params, False)
+_provider_lock = RLock()
 
 
-class EllipseModel(_reference.EllipseModel):
-    """Total least squares ellipse model."""
+def _load_provider():
+    from skimage.measure import fit as _reference
 
-    @_reference._deprecate_estimate
-    def estimate(self, data):
-        """Estimate an ellipse from Cartesian points."""
-        return self._estimate(data) is None
+    RansacModelProtocol = _reference.RansacModelProtocol
 
-    @wraps(_reference.EllipseModel._estimate)
-    def _estimate(self, data, warn_only=True):
-        return _fit(self, data, warn_only, True)
+    class CircleModel(_reference.CircleModel):
+        """Total least squares circle model."""
 
-    @wraps(_reference.EllipseModel.residuals)
-    def residuals(self, data):
-        return _residuals(self, data, True)
+        @_reference._deprecate_estimate
+        def estimate(self, data):
+            """Estimate a circle from Cartesian points."""
+            return self._estimate(data) is None
 
-    @wraps(_reference.EllipseModel.predict_xy)
-    def predict_xy(self, t, params=_reference.DEPRECATED):
-        return _predict(self, t, params, True)
+        @wraps(_reference.CircleModel._estimate)
+        def _estimate(self, data, warn_only=True):
+            return _fit(self, data, warn_only, False)
+
+        @wraps(_reference.CircleModel.residuals)
+        def residuals(self, data):
+            return _residuals(self, data, False)
+
+        @wraps(_reference.CircleModel.predict_xy)
+        def predict_xy(self, t, params=_reference.DEPRECATED):
+            return _predict(self, t, params, False)
 
 
-_CIRCLE_RESIDUALS = CircleModel.residuals
+    class EllipseModel(_reference.EllipseModel):
+        """Total least squares ellipse model."""
+
+        @_reference._deprecate_estimate
+        def estimate(self, data):
+            """Estimate an ellipse from Cartesian points."""
+            return self._estimate(data) is None
+
+        @wraps(_reference.EllipseModel._estimate)
+        def _estimate(self, data, warn_only=True):
+            return _fit(self, data, warn_only, True)
+
+        @wraps(_reference.EllipseModel.residuals)
+        def residuals(self, data):
+            return _residuals(self, data, True)
+
+        @wraps(_reference.EllipseModel.predict_xy)
+        def predict_xy(self, t, params=_reference.DEPRECATED):
+            return _predict(self, t, params, True)
+
+
+    _CIRCLE_RESIDUALS = CircleModel.residuals
+
+    CircleModel.__qualname__ = "CircleModel"
+    EllipseModel.__qualname__ = "EllipseModel"
+    globals().update(
+        _reference=_reference, CircleModel=CircleModel, EllipseModel=EllipseModel,
+        RansacModelProtocol=RansacModelProtocol, _CIRCLE_RESIDUALS=_CIRCLE_RESIDUALS,
+    )
+
+
+def __getattr__(name):
+    if name in ("CircleModel", "EllipseModel", "RansacModelProtocol"):
+        with _provider_lock:
+            if name not in globals():
+                _load_provider()
+            return globals()[name]
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def ransac(
@@ -148,6 +170,8 @@ def ransac(
     initial_inliers=None,
 ):
     """Robustly fit a model using randomly sampled subsets of the data."""
+    if "_reference" not in globals():
+        __getattr__("CircleModel")
     arrays = data if isinstance(data, (tuple, list)) else (data,)
     if (
         type(arrays) not in (tuple, list)

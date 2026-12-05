@@ -5,7 +5,6 @@ Unsupported storage, higher orders and exceptional sampling use the SciPy
 map_coordinates primitive, never the upstream profile_line implementation.
 """
 import numpy as np
-from scipy import ndimage as ndi
 
 from . import _core
 
@@ -75,6 +74,8 @@ def _sample_plane(image, coordinates, order, mode, cval, workers):
         )
     if native_pixels is not None:
         return native_pixels
+    from scipy import ndimage as ndi
+
     return ndi.map_coordinates(image, coordinates, prefilter=order > 1,
                                order=order, mode=mode, cval=cval)
 

@@ -6,8 +6,6 @@ coordinate/weight objects; the original metric and its prefix are never replayed
 Backing-tail payload words outside the logical CSR arrays remain unassessed.
 """
 import numpy as np
-import scipy.sparse as sparse
-from scipy.sparse._sputils import get_index_dtype
 from . import _core
 
 
@@ -17,6 +15,9 @@ def _aligned_i64(value):
 
 
 def _structural_csr(native_result, truth, test):
+    from scipy.sparse import csr_array
+    from scipy.sparse._sputils import get_index_dtype
+
     shape, indptr, indices, data = native_result
     # COO's sparse-array index selection does not inspect values to downcast
     # int64 carriers. Passing SDK int64 arrays directly would change int16
@@ -24,7 +25,7 @@ def _structural_csr(native_result, truth, test):
     index_dtype = get_index_dtype((truth, test), maxval=max(*shape, data.size), check_contents=False)
     indices = indices.astype(index_dtype, copy=False)
     indptr = indptr.astype(index_dtype, copy=False)
-    cont = sparse.csr_array((data, indices, indptr), shape=shape, copy=False)
+    cont = csr_array((data, indices, indptr), shape=shape, copy=False)
     # Original coordinate construction sum_duplicates establishes these flags;
     # the structural three-array path needs the same proven invariants.
     cont.has_sorted_indices = True
@@ -40,6 +41,8 @@ def contingency_table(im_true, im_test, *, ignore_labels=None, normalize=False, 
     coordinate intake. CSR errors and unsupported suffixes remain named SciPy
     providers, without forwarding the whole original contingency algorithm.
     """
+    import scipy.sparse as sparse
+
     if ignore_labels is None:
         ignore_labels = []
     # Storage checks precede possible reshape copies for ordinary ndarrays.

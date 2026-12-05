@@ -10,7 +10,6 @@ products and sparse reductions stay C++. The scalar-libm and log2-only SDK
 paths retain native dots. Supplied CSR buffers never mutate caches.
 """
 import numpy as np
-import scipy.sparse as sparse
 from . import _core
 from ._contingency_table import contingency_table
 
@@ -22,6 +21,8 @@ def _aligned(value,dtype):
 
 
 def variation_of_information(image0=None,image1=None,*,table=None,ignore_labels=()):
+    import scipy.sparse as sparse
+
     # Original shape checking is unconditional, even for a supplied table.
     if image0.shape!=image1.shape:
         raise ValueError('Input images must have the same dimensions.')
