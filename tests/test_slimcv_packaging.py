@@ -246,3 +246,34 @@ def test_api_spec_matches_the_public_namespace_and_registries():
             raise
         assert callable(value), api
         assert isinstance(value, type) == (entry["kind"] == "class"), api
+
+
+def test_advertised_execution_boundary_and_yen_dispatch():
+    spec_path = Path(__file__).resolve().parents[1] / "spec" / "api.json"
+    entries = {e["api"]: e for e in json.loads(spec_path.read_text(encoding="utf-8"))["entries"]}
+    for api in ("transform.resize", "transform.rescale"):
+        assert entries[api]["implementation"] == "native-partial"
+        parity_file = Path(__file__).resolve().parents[1] / entries[api]["parity_test"].split("::")[0]
+        assert parity_file.is_file(), parity_file
+        assert api in native_functions()
+
+    previous = slimcv.set_fallback_enabled(False)
+    try:
+        img = np.arange(16, dtype=np.float64).reshape(4, 4)
+        np.testing.assert_allclose(slimcv.transform.resize(img, (2, 2), preserve_range=True).shape, (2, 2))
+        np.testing.assert_allclose(slimcv.transform.rescale(img, 0.5, preserve_range=True).shape, (2, 2))
+
+        # Admitted provider-backed native wrapper executes with fallback disabled.
+        f16 = np.array([[0.25, 0.5], [0.75, 1.0]], dtype=np.float16)
+        assert slimcv.util.compare_images(f16, f16).tobytes() == np.zeros_like(f16).tobytes()
+
+        # Yen probe resolves to an explicit boolean mode and executes under strict native mode.
+        assert isinstance(slimcv.filters._yen_log_mode(), bool)
+        u8 = np.array([[0, 64], [192, 255]], dtype=np.uint8)
+        assert isinstance(slimcv.filters.threshold_yen(u8), (np.integer, np.floating))
+
+        # Calls outside native coverage refuse upstream compatibility forwarding.
+        with pytest.raises(NotImplementedError, match="fallback is disabled"):
+            slimcv.filters.gaussian(np.zeros((4, 4), dtype=np.complex64), sigma=1.0)
+    finally:
+        slimcv.set_fallback_enabled(previous)

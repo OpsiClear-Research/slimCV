@@ -78,7 +78,18 @@ export interface SlimCVSDK {
   destroy(): Promise<void>;
 }
 
+export function assertBrowserPthreadSupport(env: Record<string, unknown> = globalThis as Record<string, unknown>): void {
+  const isBrowserContext = typeof env.window !== 'undefined' || typeof env.importScripts === 'function';
+  if (!isBrowserContext) return;
+  if (typeof env.SharedArrayBuffer === 'undefined' || env.crossOriginIsolated === false) {
+    throw new Error(
+      '@slimcv/wasm requires cross-origin isolation (Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp) for SharedArrayBuffer pthreads.',
+    );
+  }
+}
+
 export async function initSlimCV(options: InitSlimCVOptions = {}): Promise<SlimCVSDK> {
+  assertBrowserPthreadSupport();
   const emModuleSpecifier = './slimcv.mjs';
   const imported = await import(/* webpackIgnore: true */ emModuleSpecifier);
   const createModule = imported.default as (opts?: Record<string, unknown>) => Promise<SlimCVWasmModule>;

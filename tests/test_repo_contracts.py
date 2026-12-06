@@ -1,0 +1,146 @@
+"""Executable repository, documentation, dispatch, and provenance contracts (W03/W06/W07/W09/W10)."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+
+GENERATED_DIRS = {"build", "dist", "__pycache__", ".pytest_cache", "node_modules"}
+GENERATED_SUFFIXES = (".whl", ".tgz", ".tar.gz", ".zip", ".pyd", ".so", ".dll", ".lib", ".a", ".wasm")
+MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)")
+
+
+def test_no_tracked_generated_files_and_gitignore_rules():
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    for pattern in ("build/", "*.whl", "*.tgz"):
+        assert pattern in gitignore
+
+    if not (ROOT / ".git").exists():
+        return
+    out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+    for rel in out.splitlines():
+        parts = Path(rel).parts
+        assert not any(p in GENERATED_DIRS for p in parts), f"Tracked generated dir: {rel}"
+        assert not rel.startswith("wasm/dist/"), f"Tracked wasm dist output: {rel}"
+        lower = rel.lower()
+        assert not any(lower.endswith(suf) for suf in GENERATED_SUFFIXES), f"Tracked binary/archive: {rel}"
+
+
+def test_wasm_pthread_build_and_browser_guard():
+    wasm_cmake = (ROOT / "wasm" / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "-pthread" in wasm_cmake
+    assert "-sPTHREAD_POOL_SIZE=" in wasm_cmake
+
+    wasm_ts = (ROOT / "wasm" / "ts" / "index.ts").read_text(encoding="utf-8")
+    assert "export function assertBrowserPthreadSupport(" in wasm_ts
+    assert "crossOriginIsolated" in wasm_ts
+    assert "SharedArrayBuffer" in wasm_ts
+    assert (ROOT / "wasm" / "test" / "test_pthread_guard.mjs").is_file()
+
+
+def test_markdown_links_and_optional_candidate_catalog():
+    catalog = ROOT / "docs" / "OPENCV_MATLAB_CANDIDATES.md"
+    catalog_exists = catalog.is_file()
+
+    md_files = [
+        ROOT / "README.md",
+        ROOT / "docs" / "RELEASE_NOTES_v0.1.0.md",
+        ROOT / "third_party" / "README.md",
+        ROOT / "third_party" / "pocketfft" / "README.md",
+    ]
+    if catalog_exists:
+        md_files.append(catalog)
+
+    for md_path in md_files:
+        text = md_path.read_text(encoding="utf-8")
+        for target in MARKDOWN_LINK_RE.findall(text):
+            if "://" in target or target.startswith("mailto:"):
+                continue
+            resolved = (md_path.parent / target).resolve()
+            if not catalog_exists and resolved == catalog.resolve():
+                # Allowed only while OPENCV_MATLAB_CANDIDATES.md is omitted during ablation conditions B/C.
+                continue
+            assert resolved.exists(), f"Broken Markdown link in {md_path.relative_to(ROOT)}: {target}"
+
+    if not catalog_exists:
+        return
+
+    text = catalog.read_text(encoding="utf-8")
+    assert "current `main`" not in text
+    assert "(25 Additions)" in text
+
+    # Non-overlapping cost bands (< 150, 150-399, 400-900).
+    assert "`< 150`" in text
+    assert "`150–399`" in text
+    assert "`400–900`" in text
+
+    # Excluded algorithms must not appear in candidate rows.
+    assert "**SURF** and **BM3D** are explicitly excluded" in text
+    candidate_rows = re.findall(r"^\| (`[^|\n]+`[^|\n]*) \| [^\n]* \| \*\*(?:Tiny|Small|Medium)\*\* ", text, flags=re.M)
+    assert len(candidate_rows) == 25, candidate_rows
+    assert not any("SURF" in row or "BM3D" in row for row in candidate_rows)
+
+    # Shipped morphology exclusion must agree with MorphologyOp enum in morphology.hpp.
+    morph_hpp = (ROOT / "include" / "slimcv" / "morphology.hpp").read_text(encoding="utf-8")
+    assert "gradient" not in morph_hpp.lower()
+    assert "morphology` open/close/tophat/blackhat/gradient" not in text
+
+
+def test_numerical_and_dispatch_source_contracts():
+    cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    for line in cmake_text.splitlines():
+        if "-mfma" in line:
+            assert "set_source_files_properties(" in line, f"Unexpected global -mfma line: {line}"
+    assert "add_compile_options" not in cmake_text or "-mfma" not in cmake_text.split("add_compile_options")[1].splitlines()[0]
+
+    fft_impl = (ROOT / "src" / "fft_impl.hpp").read_text(encoding="utf-8")
+    pocketfft_omp = (ROOT / "third_party" / "pocketfft" / "pocketfft_openmp.h").read_text(encoding="utf-8")
+    assert "SLIMCV_POCKETFFT_OPENMP" in fft_impl
+    assert "SLIMCV_POCKETFFT_OPENMP" in pocketfft_omp
+    assert "SKIMAGEXX_POCKETFFT_OPENMP" not in fft_impl
+    assert "SKIMAGEXX_POCKETFFT_OPENMP" not in pocketfft_omp
+
+    assert "#define POCKETFFT_CACHE_SIZE 16" in fft_impl
+    assert "std::array<std::shared_ptr<T>, 4> recent;" in pocketfft_omp
+
+    readme = (ROOT / "third_party" / "README.md").read_text(encoding="utf-8")
+    assert "does not yet register native resize/rescale coverage" not in readme
+    assert "still do not register public resize/rescale coverage" not in readme
+
+
+def test_vendor_provenance_and_license_packaging():
+    prov = json.loads((ROOT / "third_party" / "vendor-provenance.json").read_text(encoding="utf-8"))
+    for rel, meta in prov["artifacts"].items():
+        path = ROOT / rel
+        assert path.is_file(), rel
+        data = path.read_bytes()
+        assert hashlib.sha256(data).hexdigest() == meta["sha256"], rel
+        if "nonblank_lines" in meta:
+            nonblank = sum(1 for ln in data.decode("utf-8").splitlines() if ln.strip())
+            assert nonblank == meta["nonblank_lines"], rel
+
+    substrings = prov["pocketfft_required_notice_substrings"]
+    for rel in (
+        "third_party/pocketfft/pocketfft_hdronly.h",
+        "third_party/pocketfft/pocketfft_openmp.h",
+        "third_party/pocketfft/LICENSE.md",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        for s in substrings:
+            assert s in text, f"Missing notice substring {s!r} in {rel}"
+
+    pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    lic_files = set(pyproj["project"]["license-files"])
+    assert {"LICENSE", "third_party/pocketfft/LICENSE.md", "third_party/scikit-image-LICENSE.txt",
+            "third_party/numpy-LICENSE.txt", "third_party/scipy-ndimage-LICENSE.txt"} <= lic_files
+
+    cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "third_party/pocketfft/LICENSE.md" in cmake_text
+    assert "third_party/scikit-image-LICENSE.txt" in cmake_text
+
+    wasm_build = (ROOT / "wasm" / "scripts" / "build.sh").read_text(encoding="utf-8")
+    assert "pocketfft/LICENSE.md" in wasm_build
+    assert "-LICENSE.txt" in wasm_build

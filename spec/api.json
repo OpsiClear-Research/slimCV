@@ -9904,7 +9904,7 @@
         "float64"
       ],
       "execution_kind": "native",
-      "parity_test": "tests/test_resize_contract.py",
+      "parity_test": "tests/test_resize_native_pipeline.py",
       "benchmark": "benchmarks/resize.py"
     },
     {
@@ -9918,7 +9918,7 @@
         "float64"
       ],
       "execution_kind": "native",
-      "parity_test": "tests/test_resize_contract.py",
+      "parity_test": "tests/test_resize_native_pipeline.py",
       "benchmark": "benchmarks/resize.py"
     },
     {

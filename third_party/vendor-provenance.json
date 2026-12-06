@@ -1,0 +1,34 @@
+{
+  "schema": "slimcv-vendor-provenance-v1",
+  "artifacts": {
+    "third_party/pocketfft/pocketfft_hdronly.h": {
+      "sha256": "50f4ddbe60432325f560c706b6f1c49f9e0949fc7f20ae6499f2299e37d9790c",
+      "upstream_repo": "https://github.com/scipy/pocketfft",
+      "upstream_commit": "9367142748fcc9696a1c9e5a99b76ed9897c9daa",
+      "adapter_cache_size": 16,
+      "scipy_cache_reference": "SciPy 1.15.3 meson.build"
+    },
+    "third_party/pocketfft/LICENSE.md": {
+      "sha256": "a85ca13fdf90160b64a0698215868c13b74d835ad0a4e2ba44713b8c5058a056",
+      "license": "BSD-3-Clause"
+    },
+    "tests/data/ciede2000-sharma.txt": {
+      "sha256": "44aebb39107128328add54fbef5ac8ee89909e50508f448a1580adea2058a4b8",
+      "attribution": "Gaurav Sharma supplementary test data",
+      "doi": "10.1002/col.20070"
+    },
+    "tests/data/fft-angle-nearest.txt": {
+      "sha256": "665976258003c03c219ea4e221a096dcd19b5ef4a360be78fd7166b3419c04f1",
+      "nonblank_lines": 363
+    },
+    "third_party/scikit-image-LICENSE.txt": {
+      "sha256": "611d3207504dcb4a808df209d2e7c9b4f2e89fe690f84735c0d548160966b527",
+      "clahe_attribution": "Karel Zuiderveld, Graphics Gems IV"
+    }
+  },
+  "pocketfft_required_notice_substrings": [
+    "Max-Planck-Society",
+    "Redistribution and use in source and binary forms",
+    "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\""
+  ]
+}

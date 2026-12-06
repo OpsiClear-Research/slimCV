@@ -1,16 +1,16 @@
 # OpenCV and MATLAB Candidate Additions for the Native Operator Framework
 
-Surveyed against committed source at `723ce1dea94a` by an independent read-only GPT-6.2 Astra review (`max` reasoning effort), updated for current `main` (`181badb230e402f663dd22c087fb03af8e777a12`).
+Surveyed against committed source at `723ce1dea94a` by an independent read-only GPT-6.2 Astra review (`max` reasoning effort), updated against historical commit `181badb230e402f663dd22c087fb03af8e777a12`.
 
 > [!NOTE]
 > This is an **optional future candidate catalog**, not an active dispatch queue, coverage claim, or authorization to begin implementation without an explicit owner scope decision.
 
 ## Survey Scope, Cost Definitions, and Licensing Screen
 
-- **Already implemented natively and excluded**: equivalents shipped under scikit-image names, including `gaussian` (`GaussianBlur`), `canny`, `SIFT`, `equalize_adapthist` (`CLAHE`), `watershed`, `reconstruction` (`imreconstruct`), `label` (`bwlabel`/`bwconncomp`), `regionprops`, `radon`/`iradon`, `chan_vese`/`active_contour`, `slic`, `denoise_bilateral`, `phase_cross_correlation`, `match_template`, `probabilistic_hough_line`/`hough_circle`, `find_contours`, `warp`/`warp_coords`, `morphology` open/close/tophat/blackhat/gradient, `threshold_otsu`/`threshold_local`, `median`, `integral_image`, `ORB`/`BRIEF`/`FAST`, `PSNR`, thinning, and iterative Lucas–Kanade + TV-L1 optical flow in [the native flow header](../include/slimcv/registration_flows.hpp#L12). Note that [the stereo data loader](../python/slimcv/_data_loaders_b.py#L138) supplies reference disparity data, while camera disparity computation and 3-D reprojection remain absent.
+- **Already implemented natively and excluded**: equivalents shipped under scikit-image names, including `gaussian` (`GaussianBlur`), `canny`, `SIFT`, `equalize_adapthist` (`CLAHE`), `watershed`, `reconstruction` (`imreconstruct`), `label` (`bwlabel`/`bwconncomp`), `regionprops`, `radon`/`iradon`, `chan_vese`/`active_contour`, `slic`, `denoise_bilateral`, `phase_cross_correlation`, `match_template`, `probabilistic_hough_line`/`hough_circle`, `find_contours`, `warp`/`warp_coords`, `morphology` open/close/tophat/blackhat, `threshold_otsu`/`threshold_local`, `median`, `integral_image`, `ORB`/`BRIEF`/`FAST`, `PSNR`, thinning, and iterative Lucas–Kanade + TV-L1 optical flow in [the native flow header](../include/slimcv/registration_flows.hpp#L12). Note that [the stereo data loader](../python/slimcv/_data_loaders_b.py#L138) supplies reference disparity data, while camera disparity computation and 3-D reprojection remain absent.
 - **Estimated CPU C++ scope** (bindings, tests, and four-profile qualification are additional; performance and reuse percentages are unmeasured):
   - **Tiny**: `< 150` new C++ lines
-  - **Small**: `150–400` new C++ lines
+  - **Small**: `150–399` new C++ lines
   - **Medium**: `400–900` new C++ lines
 - **Open-license screen**: OpenCV entries have open-source implementations under OpenCV's Apache-2.0 or permissive per-file terms. MATLAB names identify documented mathematical behavior suitable for independent clean-room C++ implementation without MATLAB source or trained weights. Patent-encumbered / OpenCV nonfree algorithms **SURF** and **BM3D** are explicitly excluded. (Source-license screen only; jurisdiction-specific patent clearance is unverified.)
 - **Out-of-shortlist notes**: **GrabCut** additionally requires GMM foreground/background mixture fitting and iterative resegmentation once an s–t min-cut solver exists; **general EMD** requires a transportation solver; **BRISQUE** and **NIQE** require identified model parameters for comparable scores ([API inventory](../spec/api.json)).

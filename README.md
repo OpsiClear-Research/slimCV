@@ -10,7 +10,7 @@ SlimCV is a C++20 image processing library with runtime-dispatched AVX2 SIMD on 
 pip install .
 ```
 
-The lean wheel defaults to `SLIMCV_INSTALL_SDK=OFF`. Use `pip install ".[compat]"` to install the optional `scikit-image==0.26.0` fallback. For strict native execution, disable fallback in your process.
+The lean wheel defaults to `SLIMCV_INSTALL_SDK=OFF`. Use `pip install ".[compat]"` to install the optional `scikit-image==0.26.0` fallback. To disable scikit-image compatibility forwarding in your process:
 
 ```python
 import slimcv
@@ -23,7 +23,7 @@ slimcv.set_fallback_enabled(False)
 Replace `<prefix>` with your SDK installation directory.
 
 ```sh
-cmake -S . -B build -DSLIMCV_INSTALL_SDK=ON && cmake --build build --config Release && cmake --install build --config Release --prefix <prefix>
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSLIMCV_INSTALL_SDK=ON && cmake --build build --config Release && cmake --install build --config Release --prefix <prefix>
 ```
 
 Set `CMAKE_PREFIX_PATH` to the install prefix when configuring your consumer project.
