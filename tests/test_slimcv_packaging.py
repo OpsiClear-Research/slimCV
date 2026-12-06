@@ -275,5 +275,44 @@ def test_advertised_execution_boundary_and_yen_dispatch():
         # Calls outside native coverage refuse upstream compatibility forwarding.
         with pytest.raises(NotImplementedError, match="fallback is disabled"):
             slimcv.filters.gaussian(np.zeros((4, 4), dtype=np.complex64), sigma=1.0)
+
+        assert entries["filters.threshold_mean"]["execution_kind"] == "primitive-provider"
+        assert slimcv.coverage.execution_kind("filters.threshold_mean") == "primitive-provider"
     finally:
         slimcv.set_fallback_enabled(previous)
+
+
+def test_mcp_find_costs_standalone_deprecations():
+    program = textwrap.dedent("""\
+        import sys
+        import warnings
+        class NoSkimage:
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.split('.')[0] == 'skimage':
+                    raise ModuleNotFoundError("No module named 'skimage'", name='skimage')
+
+        assert 'skimage' not in sys.modules
+        sys.meta_path.insert(0, NoSkimage())
+        import numpy as np
+        from slimcv.graph import MCP
+
+        solver = MCP([[1, 10, 1]])
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            costs, tb = solver.find_costs([(0, 0)], max_cost=2)
+        assert [x.category for x in w] == [FutureWarning]
+        np.testing.assert_array_equal(costs, [[1, np.inf, np.inf]])
+        np.testing.assert_array_equal(tb, [[-1, -2, -2]])
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            try:
+                solver.find_costs([(0, 0)], max_cost=2, max_step_cost=2)
+            except ValueError as exc:
+                assert 'Both deprecated parameter `max_cost` and new parameter `max_step_cost`' in str(exc)
+            else:
+                raise AssertionError('Expected conflict ValueError')
+        assert [x.category for x in w] == [FutureWarning]
+        assert 'skimage' not in sys.modules
+        """)
+    subprocess.run([sys.executable, "-c", program], check=True)

@@ -41,52 +41,37 @@ def test_wasm_pthread_build_and_browser_guard():
     assert (ROOT / "wasm" / "test" / "test_pthread_guard.mjs").is_file()
 
 
-def test_markdown_links_and_optional_candidate_catalog():
-    catalog = ROOT / "docs" / "OPENCV_MATLAB_CANDIDATES.md"
-    catalog_exists = catalog.is_file()
-
+def test_markdown_links():
+    assert not (ROOT / "docs" / "OPENCV_MATLAB_CANDIDATES.md").exists()
     md_files = [
         ROOT / "README.md",
         ROOT / "docs" / "RELEASE_NOTES_v0.1.0.md",
         ROOT / "third_party" / "README.md",
         ROOT / "third_party" / "pocketfft" / "README.md",
     ]
-    if catalog_exists:
-        md_files.append(catalog)
-
     for md_path in md_files:
         text = md_path.read_text(encoding="utf-8")
         for target in MARKDOWN_LINK_RE.findall(text):
             if "://" in target or target.startswith("mailto:"):
                 continue
             resolved = (md_path.parent / target).resolve()
-            if not catalog_exists and resolved == catalog.resolve():
-                # Allowed only while OPENCV_MATLAB_CANDIDATES.md is omitted during ablation conditions B/C.
-                continue
             assert resolved.exists(), f"Broken Markdown link in {md_path.relative_to(ROOT)}: {target}"
 
-    if not catalog_exists:
-        return
 
-    text = catalog.read_text(encoding="utf-8")
-    assert "current `main`" not in text
-    assert "(25 Additions)" in text
-
-    # Non-overlapping cost bands (< 150, 150-399, 400-900).
-    assert "`< 150`" in text
-    assert "`150–399`" in text
-    assert "`400–900`" in text
-
-    # Excluded algorithms must not appear in candidate rows.
-    assert "**SURF** and **BM3D** are explicitly excluded" in text
-    candidate_rows = re.findall(r"^\| (`[^|\n]+`[^|\n]*) \| [^\n]* \| \*\*(?:Tiny|Small|Medium)\*\* ", text, flags=re.M)
-    assert len(candidate_rows) == 25, candidate_rows
-    assert not any("SURF" in row or "BM3D" in row for row in candidate_rows)
-
-    # Shipped morphology exclusion must agree with MorphologyOp enum in morphology.hpp.
-    morph_hpp = (ROOT / "include" / "slimcv" / "morphology.hpp").read_text(encoding="utf-8")
-    assert "gradient" not in morph_hpp.lower()
-    assert "morphology` open/close/tophat/blackhat/gradient" not in text
+def test_api_spec_callable_schema_and_provider_consistency():
+    spec = json.loads((ROOT / "spec" / "api.json").read_text(encoding="utf-8"))
+    required_keys = {
+        "api", "kind", "signature", "implementation",
+        "native_default_case_dtypes", "execution_kind", "parity_test", "benchmark",
+    }
+    for entry in spec["entries"]:
+        if entry["kind"] != "callable":
+            continue
+        assert required_keys <= set(entry), entry["api"]
+        assert isinstance(entry["native_default_case_dtypes"], list), entry["api"]
+        if entry["execution_kind"] == "primitive-provider":
+            assert entry["native_default_case_dtypes"] == [], entry["api"]
+            assert entry["implementation"] != "native-partial", entry["api"]
 
 
 def test_numerical_and_dispatch_source_contracts():

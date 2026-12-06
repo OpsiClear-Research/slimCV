@@ -53,7 +53,6 @@ Browser deployments need cross-origin isolation for pthreads.
 
 - [API inventory](spec/api.json) tracks 477 public APIs from `scikit-image==0.26.0`. Parity applies to verified input and option combinations for each implementation. Native support varies by entry point and backend.
 - Tier 1 native C++ SDK modules include `windowed_resample` for resampling, `pixel_ops` for pixel operations, and `image_layout_stats` for image layout and statistics.
-- The [OpenCV and MATLAB candidate catalog](docs/OPENCV_MATLAB_CANDIDATES.md) describes 25 operators for future development.
 
 ## Verified v0.1.0 Footprint & Benchmarks
 

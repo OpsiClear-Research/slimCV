@@ -116,6 +116,6 @@ The `cpp_ms` columns report measured SlimCV milliseconds from each receipt. Each
 
 Verification used one Windows x86_64 host and its WSL Ubuntu 24.04 environment. Some entry points retain NumPy or SciPy providers, and `fully_native` varies by entry point.
 
-## Roadmap
+## API Inventory
 
-The [OPENCV_MATLAB_CANDIDATES.md](OPENCV_MATLAB_CANDIDATES.md) catalog describes 25 potential native operators. The [spec/api.json](../spec/api.json) inventory tracks the current public API surface.
+The [spec/api.json](../spec/api.json) inventory tracks the current public API surface.

@@ -2,6 +2,9 @@
 
 import inspect
 import pickle
+import subprocess
+import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -197,6 +200,100 @@ def test_deprecation_boundaries(api):
         with pytest.warns(FutureWarning, match="max_cost"):
             with pytest.raises(ValueError, match="Both deprecated parameter"):
                 cls.find_costs([(0, 0)], max_cost=0.5, max_step_cost=2)
+
+
+def test_mcp_deprecations_without_scikit_image():
+    script = """
+import importlib.abc
+import inspect
+import sys
+import warnings
+
+class NoScikitImage(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] == 'skimage':
+            raise ModuleNotFoundError('scikit-image is unavailable', name=fullname)
+
+sys.meta_path.insert(0, NoScikitImage())
+
+import numpy as np
+from slimcv.graph import MCP
+
+starts = [(0, 0)]
+cost_warning = (
+    'Parameter `max_cost` is deprecated since version 0.26 and will be removed in 0.28 '
+    '(or later). To avoid this warning, please use the parameter `max_step_cost` instead. '
+    'For more details, see the documentation of `MCP.find_costs`.'
+)
+cumulative_warning = (
+    'Parameter `max_cumulative_cost` is deprecated since version 0.26 and will be removed '
+    'in 0.28 (or later). To avoid this warning, please do not use the parameter '
+    '`max_cumulative_cost`. For more details, see the documentation of `MCP.find_costs`.'
+)
+conflict = (
+    'Both deprecated parameter `max_cost` and new parameter `max_step_cost` are used. '
+    'Use only the latter to avoid conflicting values.'
+)
+
+def check(args, kwargs, expected, messages):
+    solver = MCP([[1, 10, 1]])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        call_line = inspect.currentframe().f_lineno + 2
+        try:
+            costs, traceback = solver.find_costs(starts, *args, **kwargs)
+        except ValueError as error:
+            assert expected is None and str(error) == conflict, str(error)
+        else:
+            assert expected is not None
+            np.testing.assert_array_equal(costs, [expected])
+            if expected[1] == np.inf:
+                np.testing.assert_array_equal(traceback, [[-1, -2, -2]])
+    assert [str(w.message) for w in caught] == messages
+    assert all(w.category is FutureWarning and w.filename == '<string>'
+               and w.lineno == call_line for w in caught)
+
+unlimited = [1, 11, 12]
+limited = [1, np.inf, np.inf]
+check((), {}, unlimited, [])
+check((), {'max_step_cost': 2}, limited, [])
+check((), {'max_cost': 2}, limited, [cost_warning])
+check((), {'max_cost': None}, unlimited, [cost_warning])
+check((), {'max_cumulative_cost': 2}, unlimited, [cumulative_warning])
+check((None, True, 1.0, 2, 2), {}, limited, [cumulative_warning, cost_warning])
+check((), {'max_cumulative_cost': 2, 'max_cost': 2, 'max_step_cost': None},
+      None, [cumulative_warning, cost_warning])
+assert 'skimage' not in sys.modules
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_mcp_deprecations_with_provider_fallback():
+    from slimcv import FallbackWarning, graph, set_fallback_enabled
+
+    # Ten dimensions exceed the native lattice limit.
+    values = np.array([1, 10, 1]).reshape((1,) * 9 + (3,))
+    starts = [(0,) * values.ndim]
+    previous = set_fallback_enabled(True)
+    try:
+        with pytest.warns(FallbackWarning, match="graph.MCP"):
+            solver = graph.MCP(values, fully_connected=False)
+        reference = original.MCP(values, fully_connected=False)
+        options = dict(max_cumulative_cost=0, max_cost=2)
+        with warnings.catch_warnings(record=True) as expected:
+            warnings.simplefilter("always")
+            expected_result = reference.find_costs(starts, **options)
+        with warnings.catch_warnings(record=True) as observed:
+            warnings.simplefilter("always")
+            actual_result = solver.find_costs(starts, **options)
+        assert [(w.category, str(w.message)) for w in observed] == [
+            (w.category, str(w.message)) for w in expected
+        ]
+        for left, right in zip(expected_result, actual_result):
+            assert_arrays(left, right)
+    finally:
+        set_fallback_enabled(previous)
 
 
 def test_fallback_and_pickle(api):

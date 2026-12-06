@@ -1,10 +1,11 @@
 """Native lattice paths and CSR assembly with scikit-image graph semantics."""
 
-from functools import lru_cache
-from inspect import unwrap
+from functools import lru_cache, wraps
+from inspect import signature, unwrap
 from math import inf
 from operator import index
 from sys import maxsize
+from warnings import warn
 
 import numpy as np
 
@@ -20,8 +21,41 @@ except ImportError:
 
     DEPRECATED = _Deprecated()
 
-    def deprecate_parameter(*args, **kwargs):
-        return lambda method: method
+    def deprecate_parameter(name, *, start_version, stop_version, stacklevel, new_name=None):
+        """Apply the scikit-image 0.26 parameter deprecation in standalone installs."""
+        def decorate(method):
+            parameters = list(signature(method).parameters)
+            position = parameters.index(name)
+            new_position = parameters.index(new_name) if new_name is not None else None
+            advice = (f"use the parameter `{new_name}` instead" if new_name is not None
+                      else f"do not use the parameter `{name}`")
+            message = (
+                f"Parameter `{name}` is deprecated since version {start_version} and will "
+                f"be removed in {stop_version} (or later). To avoid this warning, please "
+                f"{advice}. For more details, see the documentation of `{method.__qualname__}`."
+            )
+
+            @wraps(method)
+            def wrapped(*args, **kwargs):
+                positional = args[position] if len(args) > position else DEPRECATED
+                value = kwargs.get(name, positional)
+                if value is not DEPRECATED:
+                    warn(message, FutureWarning, stacklevel=stacklevel)
+                    if new_name is not None:
+                        replacement = (args[new_position] if len(args) > new_position
+                                       else DEPRECATED)
+                        if kwargs.get(new_name, replacement) is not DEPRECATED:
+                            raise ValueError(
+                                f"Both deprecated parameter `{name}` and new parameter "
+                                f"`{new_name}` are used. Use only the latter to avoid "
+                                "conflicting values."
+                            )
+                        kwargs[new_name] = value
+                return method(*args, **kwargs)
+
+            return wrapped
+
+        return decorate
 
 
 _MAX_SIZE = np.iinfo(np.int32).max // 2

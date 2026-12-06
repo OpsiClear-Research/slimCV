@@ -696,8 +696,9 @@ def native_dtypes(api):
 
 
 def execution_kind(api):
-    """Keep constant dtype metadata separate from C++ image kernels in reports."""
+    """Identify metadata and provider calls separately from C++ image kernels."""
     if api in native_classes():return 'stateful-class'
+    if api == 'filters.threshold_mean':return 'primitive-provider'
     return 'metadata' if api in ('util.dtype_limits','color.xyz_tristimulus_values','morphology.mirror_footprint') else 'native'
 
 

@@ -166,10 +166,8 @@ def threshold_otsu(image=None, nbins=256, *, hist=None):
 
 
 def threshold_mean(image):
-    if native_image(image):
-        value = _core.threshold_mean(image)
-        return np.float32(value) if image.dtype == np.float32 else np.float64(value)
-    return fallback('filters', 'threshold_mean', image)
+    # scikit-image 0.26.0 uses NumPy's reduction, including its dtype and FP policy.
+    return np.mean(image)
 
 
 def __getattr__(name):
