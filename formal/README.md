@@ -29,4 +29,4 @@ Run hermetic runner and contract checks cleanly on any OS (see [test_formal_runn
 pytest -q tests/test_formal_runner.py tests/test_repo_contracts.py
 ```
 
-`formal/` is excluded from runtime wheels ([pyproject.toml](../pyproject.toml)) and the native SDK ([CMakeLists.txt](../CMakeLists.txt)). See [run_formal.py](run_formal.py) for environment overrides.
+`formal/` is excluded from runtime wheels ([pyproject.toml](../pyproject.toml)) and the native SDK ([CMakeLists.txt](../CMakeLists.txt)). Layer 4 performance checks live in `formal/verify_perf.py` and are orchestrated with all layers via `kernelverify run --config kernelverify.toml --require-tools`. See [run_formal.py](run_formal.py) for environment overrides.

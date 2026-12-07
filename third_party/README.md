@@ -17,7 +17,7 @@ The included `numpy-LICENSE.txt` preserves NumPy's BSD notice. This rounding is
 observable in Yen's first-maximum threshold selection. The standalone C++ path
 uses scalar `std::fma` without requiring a hardware FMA instruction; Python uses
 fixed metadata probes to select this approximation or platform libm according
-to the installed NumPy provider. Unrecognized providers require explicit fallback.
+to the installed NumPy provider. Unrecognized NumPy providers raise an explicit error.
 
 Yen's compatibility logarithm has an optional eight-lane AVX2/FMA path in
 `src/simd_threshold_fma.cpp`. It is dispatched only after the runtime AVX2/OS
@@ -46,4 +46,4 @@ Both scalar and SIMD paths preserve whole-field spline prefiltering, the
 nearest/grid-constant prepadding, and optional global workers. The same BSD
 notice is retained in `scipy-ndimage-LICENSE.txt`.
 
-Typed sampling retains ndimage's distinct interpolation-output rounding and raw Gaussian line-buffer truncation. `src/resize_cast.hpp` provides defined integer conversions for the observed x86 reference behavior, including 64-bit endpoint cases, without out-of-range C++ casts. Float32 prepadding rounds its constant before double spline filtering. Native normalization preserves raw dtype words through strided/endian copies; AVX2 loaders and stores operate directly on typed buffers. `transform.resize` and `transform.rescale` are registered as `native-partial` in `spec/api.json` and `python/slimcv/_registry.py`.
+Typed sampling retains ndimage's distinct interpolation-output rounding and raw Gaussian line-buffer truncation. `src/resize_cast.hpp` provides defined integer conversions for the observed x86 reference behavior, including 64-bit endpoint cases, without out-of-range C++ casts. Float32 prepadding rounds its constant before double spline filtering. Native normalization preserves raw dtype words through strided/endian copies; AVX2 loaders and stores operate directly on typed buffers. `transform.resize` and `transform.rescale` are registered as `native-partial` in `spec/api.json`.

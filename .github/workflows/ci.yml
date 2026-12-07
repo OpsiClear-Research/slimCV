@@ -79,6 +79,10 @@ jobs:
           with ZipFile(wheel) as archive:
               names = archive.namelist()
           assert any(f"slimcv/_core{suffix}" in names for suffix in EXTENSION_SUFFIXES), names
+          py_files = [name for name in names if name.startswith("slimcv/") and name.endswith(".py")]
+          assert py_files == ["slimcv/__init__.py"], py_files
+          assert "slimcv/py.typed" in names, names
+          assert any(name.startswith("slimcv/_core/") and name.endswith(".pyi") for name in names), names
           sdk_files = [
               name for name in names
               if Path(name).name.lower() in {"slimcv.lib", "libslimcv.a"}

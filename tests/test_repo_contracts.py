@@ -71,13 +71,14 @@ def test_wasm_pthread_build_and_browser_guard():
 
 def test_markdown_links():
     assert not (ROOT / "docs" / "OPENCV_MATLAB_CANDIDATES.md").exists()
-    md_files = [
-        ROOT / "README.md",
-        ROOT / "docs" / "RELEASE_NOTES_v0.1.0.md",
-        ROOT / "formal" / "README.md",
-        ROOT / "third_party" / "README.md",
-        ROOT / "third_party" / "pocketfft" / "README.md",
-    ]
+    if (ROOT / ".git").exists():
+        rels = subprocess.check_output(["git", "ls-files", "*.md"], cwd=ROOT, text=True).splitlines()
+        md_files = [ROOT / rel for rel in rels]
+    else:
+        md_files = [
+            p for p in ROOT.rglob("*.md")
+            if not any(part in GENERATED_DIRS for part in p.relative_to(ROOT).parts)
+        ]
     for md_path in md_files:
         text = md_path.read_text(encoding="utf-8")
         for target in MARKDOWN_LINK_RE.findall(text):
@@ -192,3 +193,44 @@ def test_zero_python_logic_thin_nanobind_surface():
         mod = importlib.import_module(f"slimcv.{sub}")
         assert getattr(mod, "__file__", None) is None, sub
         assert len(getattr(mod, "__all__", ())) > 0, sub
+
+
+BACKTICK_REPO_PATH_RE = re.compile(
+    r"`((?:src|include|formal|tools|tests|spec|third_party|python|benchmarks|wasm|docs)/[A-Za-z0-9_./-]+)`"
+)
+
+
+def test_docs_have_no_stale_wave4_references_or_missing_paths():
+    if (ROOT / ".git").exists():
+        rels = subprocess.check_output(["git", "ls-files", "*.md"], cwd=ROOT, text=True).splitlines()
+    else:
+        rels = [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*.md")]
+    forbidden = (
+        "set_fallback_enabled",
+        "FallbackWarning",
+        "python/slimcv/_registry.py",
+        "python/slimcv/_compat.py",
+        "python/slimcv/_namespace.py",
+        ".[compat]",
+        "OPENCV_MATLAB_CANDIDATES.md",
+    )
+    for rel in rels:
+        if rel in ("docs/RELEASE_NOTES_v0.1.0.md", "third_party/pocketfft/LICENSE.md"):
+            continue
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in text, f"Stale Wave-4 token {token!r} in {rel}"
+        for match in BACKTICK_REPO_PATH_RE.findall(text):
+            if any(ch in match for ch in ("*", "<", ">", "{", "}")):
+                continue
+            assert (ROOT / match).exists(), f"Missing backticked repo path {match!r} in {rel}"
+
+
+def test_pyproject_lean_runtime_dependencies():
+    pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproj["project"]
+    assert "compat" not in project.get("optional-dependencies", {})
+    for dep in project.get("dependencies", ()):
+        low = dep.lower()
+        for heavy in ("scikit-image", "scipy", "matplotlib", "networkx", "dask", "scikit-learn"):
+            assert heavy not in low, f"Unexpected heavy runtime dependency: {dep}"

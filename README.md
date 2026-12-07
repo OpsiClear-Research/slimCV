@@ -10,13 +10,7 @@ SlimCV is a C++20 image processing library with runtime-dispatched AVX2 SIMD on 
 pip install .
 ```
 
-The lean wheel defaults to `SLIMCV_INSTALL_SDK=OFF` and supports Python `>=3.10`. Use `pip install ".[compat]"` to install the optional `scikit-image==0.26.0` fallback (the `[compat]` and `[test]` extras require Python `>=3.11`). To disable scikit-image compatibility forwarding in your process:
-
-```python
-import slimcv
-
-slimcv.set_fallback_enabled(False)
-```
+The lean wheel defaults to `SLIMCV_INSTALL_SDK=OFF` and supports Python `>=3.10` with zero `scikit-image` or `scipy` runtime dependency. All Python submodules are thin compiled nanobind submodules (`slimcv._core.*`) with generated `.pyi` stubs and `py.typed`.
 
 ### C++20
 
@@ -166,6 +160,6 @@ The `cpp_ms` columns report measured SlimCV milliseconds from each receipt. Each
 
 ### Verification scope
 
-Verification used one Windows x86_64 host and its WSL Ubuntu 24.04 environment. Some entry points retain NumPy or SciPy providers, and `fully_native` varies by entry point.
+Verification used one Windows x86_64 host and its WSL Ubuntu 24.04 environment. Some entry points retain NumPy providers, and `fully_native` varies by entry point.
 
 See the [v0.1.0 Release Notes](docs/RELEASE_NOTES_v0.1.0.md).

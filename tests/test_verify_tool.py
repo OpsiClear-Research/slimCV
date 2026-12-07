@@ -95,3 +95,17 @@ def test_execute_plan_with_mock_runner(profile, tmp_path, monkeypatch):
         assert env["ASAN_OPTIONS"] == "detect_leaks=0"
         assert env["UBSAN_OPTIONS"] == "print_stacktrace=1:halt_on_error=1"
         assert "SLIMCV_DISABLE_SIMD" not in env
+
+
+def test_kernelverify_manifest_targets_exist():
+    config = tomllib.loads((ROOT / "kernelverify.toml").read_text(encoding="utf-8"))
+    structural = config["structural"]
+    assert (ROOT / structural["lean_dir"] / structural["axioms_file"]).is_file()
+    for script in config["refinement"]["scripts"]:
+        assert (ROOT / script).is_file(), script
+    perf_cmds = config["performance"]["commands"]
+    assert len(perf_cmds) >= 1
+    for argv in perf_cmds:
+        for tok in argv:
+            if tok.endswith(".py"):
+                assert (ROOT / tok).is_file(), tok
