@@ -1,6 +1,7 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
+#include <iterator>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
@@ -217,7 +218,7 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
         unsupported("slic");
     std::vector<double> sample =
         spacing.is_none() ? std::vector<double>(rank, 1.) : nb::cast<std::vector<double>>(spacing);
-    if (sample.size() != rank)
+    if (std::ssize(sample) != rank)
         throw nb::value_error("spacing must have one value per spatial dimension");
     if (rank == 2)
         sample.insert(sample.begin(), 1.);
@@ -227,7 +228,7 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
             widths.push_back(nb::cast<double>(sigma) / s);
     } else {
         widths = nb::cast<std::vector<double>>(sigma);
-        if (widths.size() != rank)
+        if (std::ssize(widths) != rank)
             throw nb::value_error("sigma must have one value per spatial dimension");
         if (rank == 2)
             widths.insert(widths.begin(), 0.);
@@ -314,7 +315,7 @@ Obj watershed(Obj image, Obj markers, Obj conn, Obj offset, Obj mask, double com
         std::vector<Shape> points;
         if (custom) {
             auto ext = shape(conn);
-            if (ext.size() != rank)
+            if (std::ssize(ext) != rank)
                 throw nb::value_error("connectivity rank mismatch");
             for (int d = 0; d < rank; ++d) {
                 if (offset.is_none() && !(ext[d] % 2))
@@ -332,7 +333,7 @@ Obj watershed(Obj image, Obj markers, Obj conn, Obj offset, Obj mask, double com
         }
         if (!offset.is_none())
             center = nb::cast<Shape>(n.attr("asarray")(offset).attr("tolist")());
-        if (center.size() != rank)
+        if (std::ssize(center) != rank)
             throw nb::value_error("offset rank mismatch");
         std::vector<std::pair<double, Py_ssize_t>> moves;
         for (auto& p : points) {

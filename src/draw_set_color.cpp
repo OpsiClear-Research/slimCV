@@ -11,7 +11,9 @@
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
 #include <xmmintrin.h>
 #endif
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 namespace slimcv::detail {
 namespace {
 bool ordinary(double x) {std::uint64_t bits;std::memcpy(&bits,&x,8);bits&=0x7fffffffffffffffull;return bits<=0x4030000000000000ull&&(bits==0||bits>=0x37f0000000000000ull);}

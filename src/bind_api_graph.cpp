@@ -1,6 +1,7 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
+#include <iterator>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
@@ -85,7 +86,7 @@ struct MCP {
             moves = core().attr("graph_paths_offsets")(dims.size(), connected ? int(dims.size()) : 1);
         offsets = n.attr("array")(moves, "b");
         auto s = shape(offsets);
-        if (s.size() != 2 || !s[0] || s[1] != dims.size())
+        if (s.size() != 2 || !s[0] || s[1] != std::ssize(dims))
             throw nb::value_error("invalid offsets shape");
         original = offsets.attr("copy")();
         geometry = grid(dims, offsets, lengths(offsets, sampling), false);

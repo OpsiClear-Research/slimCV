@@ -1785,8 +1785,6 @@ CsIdx count_pixel_edges(const Grid& grid, const Shape& ids, Index count, CsIdx* 
     const auto workers = std::min<std::size_t>(rows, slimcv::detail::active_workers(est_edges));
     const auto x_axis = grid.shape().size() - 1;
     const auto move_count = grid.offsets().size();
-    const auto rank = grid.shape().size();
-    const Index row_stride = (rank == 2 || rank == 3) ? grid.shape().back() : 1;
 
     std::array<Index, 64> small_deltas{};
     std::vector<Index> large_deltas;
@@ -1798,6 +1796,8 @@ CsIdx count_pixel_edges(const Grid& grid, const Shape& ids, Index count, CsIdx* 
     for (std::size_t m = 0; m < move_count; ++m) deltas_ptr[m] = grid.delta(m);
 
 #ifdef SLIMCV_AVX2
+    const auto rank = grid.shape().size();
+    const Index row_stride = (rank == 2 || rank == 3) ? grid.shape().back() : 1;
     const bool has_avx2_isa = slimcv::has_avx2();
     bool dummy_canonical = false;
     const bool use_masked_2d_avx2 =

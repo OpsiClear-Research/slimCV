@@ -86,7 +86,8 @@ template<class T> bool run(const void* const* fields,const void* previous,void* 
 #ifdef SLIMCV_AVX2
   if(has_avx2())checked=simd::structure_validate(old,count,sizeof(T)==4,double(std::numeric_limits<T>::max()),valid);
 #endif
-  if(!valid)return false;for(;checked<count;++checked)if(!std::isfinite(old[checked]))return false;
+  if(!valid)return false;
+  for(;checked<count;++checked)if(!std::isfinite(old[checked]))return false;
  }
  if(n==2){
   const auto blocks=(count+7)/8;
@@ -195,7 +196,8 @@ namespace slimcv {
 bool meijering_accumulate_into(const void* const* fields,const void* previous,void* output,std::size_t count,std::size_t n,bool single,double alpha){
  if(n<1 || n>5)throw std::invalid_argument("Meijering dimension must be 1..5");
  if(count>std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/(n*n*sizeof(double)))throw std::overflow_error("Meijering dimensions overflow");
- if(!count)return true;if(!fields || !output)throw std::invalid_argument("nonnull Meijering fields/output required");
+ if(!count)return true;
+ if(!fields || !output)throw std::invalid_argument("nonnull Meijering fields/output required");
  for(std::size_t f=0;f<n*(n+1)/2;++f)if(!fields[f])throw std::invalid_argument("nonnull Meijering component required");
  if(!std::isfinite(alpha))return false;
  return single ? run<float>(fields,previous,output,count,n,alpha) : run<double>(fields,previous,output,count,n,alpha);

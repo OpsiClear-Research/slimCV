@@ -173,13 +173,15 @@ void adaptive_filter_into(const void* input,void* output,PixelType type,const st
     if(method==AdaptiveMethod::median)for(std::size_t d=0;d<shape.size();++d)if(window[d]%2==0 || (std::any_of(window.begin(),window.end(),[](auto w){return w>1;}) && modes[d]!=modes[0]))throw std::invalid_argument("median requires odd windows and one border mode");
     if(std::find(shape.begin(),shape.end(),0)!=shape.end())return;
     std::size_t count=1;for(auto n:shape)count=checked_product(count,n);
-    if(!count)return;if(!input || !output)throw std::invalid_argument("nonnull adaptive buffers required");
+    if(!count)return;
+    if(!input || !output)throw std::invalid_argument("nonnull adaptive buffers required");
     if(type==PixelType::float32)run(static_cast<const float*>(input),static_cast<float*>(output),count,shape,window,modes,method,cval,zero_strides);
     else run(static_cast<const double*>(input),static_cast<double*>(output),count,shape,window,modes,method,cval,zero_strides);
 }
 void adaptive_offset_into(const void* input,void* output,std::size_t count,PixelType source,PixelType target,double value) {
     if((source!=PixelType::float32 && source!=PixelType::float64)||(target!=PixelType::float32 && target!=PixelType::float64))throw std::invalid_argument("adaptive floating offset required");
-    if(!count)return;if(!input || !output)throw std::invalid_argument("nonnull adaptive offset buffers required");
+    if(!count)return;
+    if(!input || !output)throw std::invalid_argument("nonnull adaptive offset buffers required");
     checked_product(count,1);
     if(source==PixelType::float32){if(target==PixelType::float32)offset(static_cast<const float*>(input),static_cast<float*>(output),count,value);else offset(static_cast<const float*>(input),static_cast<double*>(output),count,value);}
     else {if(target==PixelType::float32)offset(static_cast<const double*>(input),static_cast<float*>(output),count,value);else offset(static_cast<const double*>(input),static_cast<double*>(output),count,value);}

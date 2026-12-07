@@ -595,8 +595,17 @@ void components_prepare_bool_into(const ComponentsView& view,std::uint8_t* outpu
     const auto count=count_of(view.shape);if(!count)return;
     if(!view.data || !output)throw std::invalid_argument("nonnull component preparation storage required");
     const auto workers=detail::active_workers(count);
-    std::vector<std::size_t> cstrides(view.shape.size());std::size_t stride=1;bool contiguous=true;
-    for(auto axis=view.shape.size();axis-->0;) {cstrides[axis]=stride;if(view.shape[axis]>1 && view.strides[axis]!=std::ptrdiff_t(stride))contiguous=false;stride*=view.shape[axis];}
+    std::vector<std::size_t> cstrides(view.shape.size());std::size_t stride=1;
+#ifdef SLIMCV_AVX2
+    bool contiguous=true;
+#endif
+    for(auto axis=view.shape.size();axis-->0;) {
+        cstrides[axis]=stride;
+#ifdef SLIMCV_AVX2
+        if(view.shape[axis]>1 && view.strides[axis]!=std::ptrdiff_t(stride))contiguous=false;
+#endif
+        stride*=view.shape[axis];
+    }
     std::vector<std::vector<std::size_t>> coordinates(std::size_t(workers),std::vector<std::size_t>(view.shape.size()));
     detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t id) {
 #ifdef SLIMCV_AVX2

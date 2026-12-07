@@ -48,7 +48,8 @@ bool polynomial_apply(const double* coords, std::size_t count, const double* par
             output[2 * i] = u;
             output[2 * i + 1] = v;
         }
-        finite &= std::isfinite(output[2 * i]) & std::isfinite(output[2 * i + 1]);
+        finite &= std::isfinite(output[2 * i]);
+        finite &= std::isfinite(output[2 * i + 1]);
     }
     return finite;
 }
@@ -87,7 +88,8 @@ bool polynomial_constraints(const double* src, const double* dst,
         }
         u[columns - 1] = weight * dst[2 * i];
         v[columns - 1] = weight * dst[2 * i + 1];
-        finite &= std::isfinite(u[columns - 1]) & std::isfinite(v[columns - 1]);
+        finite &= std::isfinite(u[columns - 1]);
+        finite &= std::isfinite(v[columns - 1]);
     }
     return finite;
 }

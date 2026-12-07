@@ -1,4 +1,5 @@
 #include "bind_api_transform.hpp"
+#include <iterator>
 
 namespace transform_api {
 namespace {
@@ -69,9 +70,9 @@ Obj resize(Obj image, Obj output_shape, Obj order, std::string mode, Obj cval, b
         auto dims = shape_of(a);
         dims.resize(target.size(), 1);
         a = nb::cast<array>(a.attr("reshape")(tuple_of(dims)));
-    } else if (target.size() + 1 == a.ndim())
+    } else if (std::ssize(target) + 1 == a.ndim())
         target.push_back(a.shape(a.ndim() - 1));
-    else if (target.size() < a.ndim())
+    else if (std::ssize(target) < a.ndim())
         throw nb::value_error("output_shape length cannot be smaller than the image number of dimensions");
     auto dt = a.dtype();
     if (!strchr("biuf", dt.kind()) || dt.itemsize() > 8)
@@ -108,7 +109,7 @@ Obj resize(Obj image, Obj output_shape, Obj order, std::string mode, Obj cval, b
     if (antialias) {
         if (!sigma.is_none()) {
             auto s = real_points(sigma);
-            if (s.size() != 1 && s.size() != sigmas.size())
+            if (s.size() != 1 && s.size() != std::ssize(sigmas))
                 throw nb::value_error("invalid anti_aliasing_sigma shape");
             bool up = false;
             for (size_t i = 0; i < sigmas.size(); ++i) {
@@ -200,18 +201,18 @@ Obj local_resize(Obj image, Shape target, bool grid, bool preserve, Obj axis) {
     if (a.ndim() == 0)
         throw nb::value_error("expected an image with spatial dimensions");
     int ch = axis.is_none() ? -1 : int(normalize_axis(index(axis), a.ndim()));
-    if (target.size() == a.ndim() - 1) {
+    if (std::ssize(target) == a.ndim() - 1) {
         if (ch < 0)
             target.push_back(a.shape(a.ndim() - 1));
         else
             target.insert(target.begin() + ch, a.shape(ch));
     }
-    if (target.size() < a.ndim() || (ch >= 0 && target.size() != a.ndim()))
+    if (std::ssize(target) < a.ndim() || (ch >= 0 && std::ssize(target) != a.ndim()))
         throw nb::value_error("output shape does not match image rank");
     if (ch >= 0 && target[ch] != a.shape(ch))
         throw nb::value_error(
             "Cannot reshape along the channel_axis. Use channel_axis=None to reshape along all axes.");
-    if (target.size() > a.ndim()) {
+    if (std::ssize(target) > a.ndim()) {
         auto shape = shape_of(a);
         shape.resize(target.size(), 1);
         a = nb::cast<array>(a.attr("reshape")(tuple_of(shape)));

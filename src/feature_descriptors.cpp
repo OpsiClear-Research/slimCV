@@ -70,7 +70,7 @@ void lbp_rows(const std::uint8_t* image, int rows, int cols, int points, int mar
                     for (int p = 0; p < points; ++p) {
                         const auto& col = horizontal[p];
                         const auto get = [&](const std::uint8_t* row, int index) -> double {
-                            if constexpr (!decltype(interior)::value) {
+                            if constexpr (!std::remove_cvref_t<decltype(interior)>::value) {
                                 if (!row || index < 0 || index >= cols) return 0;
                             }
                             return row[index];

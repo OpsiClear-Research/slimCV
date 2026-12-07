@@ -43,7 +43,9 @@ void checkerboard_level_set_into(LevelSetShape shape,std::int64_t square_size,
     if(!shape.ndim){*output=0;return;}
     const auto columns=shape.dimensions[shape.ndim-1];
     const auto divisor=magnitude(square_size);const bool negative=square_size<0;
+#ifdef SLIMCV_AVX2
     const bool vectorized=has_avx2();
+#endif
     std::vector<std::int8_t> pattern(columns);
     for(std::size_t start=0;start<columns;) {
         const auto quotient=start/divisor,remainder=start%divisor;
@@ -95,7 +97,10 @@ bool disk_level_set_into(LevelSetShape shape,const std::int64_t* center,double r
         const auto delta=shape.ndim?std::int64_t(i)-center[shape.ndim-1]:std::int64_t(0);
         last_axis[i]=double(delta*delta);
     }
-    const bool vectorized=has_avx2();std::atomic<bool> capture_failed{false};
+#ifdef SLIMCV_AVX2
+    const bool vectorized=has_avx2();
+#endif
+    std::atomic<bool> capture_failed{false};
     partition(shape.count,shape.count>=parallel_min?workers:1,[&](auto begin,auto end,auto) {
         Capture capture;
         if(!capture.active()){capture_failed.store(true,std::memory_order_relaxed);return;}

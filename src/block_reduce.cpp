@@ -118,7 +118,8 @@ unsigned run(const BlockReduceInput& in,const std::vector<std::size_t>& factors,
         if constexpr(std::is_floating_point_v<Acc>)flags.fetch_or(capture.flags(),std::memory_order_relaxed);
     });
     const auto result=flags.load(std::memory_order_relaxed);
-    if(result&16u)throw std::runtime_error("cannot capture block sum floating environment");return result;
+    if(result&16u)throw std::runtime_error("cannot capture block sum floating environment");
+    return result;
 }
 }
 unsigned block_reduce_sum(const BlockReduceInput& in,const std::vector<std::size_t>& factors,void* out,const std::vector<std::size_t>& strides){

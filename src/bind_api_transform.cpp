@@ -8,8 +8,8 @@ PyObject* forward_call(PyObject* function, PyObject* const* args, Py_ssize_t cou
 }
 void publish_signatures(nb::module_& module) {
 #define ENTRY(name, args)                                                                                  \
-    {#name, reinterpret_cast<PyCFunction>(forward_call), METH_FASTCALL | METH_KEYWORDS,                    \
-     #name args "\n--\n\n"}
+    {#name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(forward_call)),                  \
+     METH_FASTCALL | METH_KEYWORDS, #name args "\n--\n\n"}
     static PyMethodDef entries[] = {
         ENTRY(integral_image, "(image, *, dtype=None)"),
         ENTRY(integrate, "(ii, start, end)"),
@@ -247,7 +247,7 @@ Obj downscale(Obj image, Obj factors, Obj cval, Obj) {
     bool scalar = PyArray_IsScalar(factors.ptr(), Generic) ||
                   (PyNumber_Check(factors.ptr()) && !PyArray_Check(factors.ptr())) ||
                   PyUnicode_Check(factors.ptr());
-    if (!scalar && nb::len(factors) != n)
+    if (!scalar && nb::len(factors) != size_t(n))
         throw nb::value_error("`block_size` must be a scalar or have the same length as `image.shape`");
     Shape blocks, after, shape;
     for (int i = 0; i < n; ++i) {

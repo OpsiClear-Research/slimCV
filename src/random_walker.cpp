@@ -19,7 +19,7 @@
 #elif defined(__GNUC__)
 #pragma GCC optimize ("fp-contract=off")
 #endif
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on, push)
 #pragma fp_contract(off)
 #endif
@@ -593,6 +593,6 @@ std::optional<RandomWalkerResult> random_walker_with_output(
 
 }  // namespace slimcv
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(pop)
 #endif

@@ -53,7 +53,7 @@ template<class T> bool finite(const T* values, Py_ssize_t size) {
     // Keep the arithmetic away from overflow in the native domain. Exceptional
     // inputs retain upstream handling of nonfinite values and NumPy FP policy.
     constexpr auto bound = std::is_same_v<T, float> ? T(1e18) : T(1e140);
-    return std::all_of(values, values + size, [bound](T value) { return std::abs(value) <= bound; });
+    return std::all_of(values, values + size, [](T value) { return std::abs(value) <= bound; });
 }
 
 template<class T>

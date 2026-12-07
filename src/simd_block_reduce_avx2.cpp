@@ -29,7 +29,8 @@ template<class V,class Get>typename V::R pairwise(std::size_t begin,std::size_t 
         typename V::R lanes[8];for(std::size_t j=0;j<8;++j)lanes[j]=get(begin+j);
         std::size_t i=8;for(;i+8<=count;i+=8)for(std::size_t j=0;j<8;++j)lanes[j]=V::add(lanes[j],get(begin+i+j));
         auto sum=V::add(V::add(V::add(lanes[0],lanes[1]),V::add(lanes[2],lanes[3])),V::add(V::add(lanes[4],lanes[5]),V::add(lanes[6],lanes[7])));
-        for(;i<count;++i)sum=V::add(sum,get(begin+i));return sum;
+        for(;i<count;++i)sum=V::add(sum,get(begin+i));
+        return sum;
     }
     auto left=count/2;left-=left%8;const auto a=pairwise<V>(begin,left,get),b=pairwise<V>(begin+left,count-left,get);return V::add(a,b);
 }

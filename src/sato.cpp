@@ -153,7 +153,8 @@ bool sato_accumulate_into(const void* const* fields,const void* previous,void* o
  bool single,bool previous_single,bool output_single,bool value_single,double factor){
  if(n<2 || n>3 || (!single && value_single) || (output_single && !value_single) || (previous && !previous_single && output_single))throw std::invalid_argument("invalid Sato dimensions or precision");
  if(count>std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/(n*sizeof(double)))throw std::overflow_error("Sato dimensions overflow");
- if(!count)return true;if(!fields || !output)throw std::invalid_argument("nonnull Sato fields/output required");
+ if(!count)return true;
+ if(!fields || !output)throw std::invalid_argument("nonnull Sato fields/output required");
  for(std::size_t f=0;f<n*(n+1)/2;++f)if(!fields[f])throw std::invalid_argument("nonnull Sato component required");
  if(!std::isfinite(factor))return false;
  if(n==2)return single ? response<float,2>(fields,previous,output,count,previous_single,output_single,value_single,factor)

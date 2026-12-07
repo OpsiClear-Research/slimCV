@@ -1492,7 +1492,9 @@ uint8_t guo_hall_phase(unsigned code) {
     const auto pairs = std::min(clockwise, counterclockwise);
     if (transitions != 1 || (pairs != 2 && pairs != 3))
         return 0;
-    return !((bit(1) || bit(2) || !bit(7)) && bit(0)) | ((!((bit(5) || bit(6) || !bit(3)) && bit(4))) << 1);
+    const int first = !((bit(1) || bit(2) || !bit(7)) && bit(0));
+    const int second = !((bit(5) || bit(6) || !bit(3)) && bit(4));
+    return first | (second << 1);
 }
 
 unsigned planar_code(const uint8_t* p, Py_ssize_t pitch) {

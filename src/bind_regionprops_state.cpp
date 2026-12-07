@@ -203,7 +203,8 @@ void bind_regionprops_state(nb::module_& m) {
         slimcv::bindings::check_array_storage(coordinates);
         const auto* data=static_cast<const std::intptr_t*>(coordinates.data());auto* result=static_cast<double*>(output.mutable_data());
         bool ok;{nb::gil_scoped_release release;ok=slimcv::detail::regionprops_coords_scaled_multiply_f64_into(data,count,ndim,coefficients,result,workers);}
-        if(!ok)return nb::none();return output;
+        if(!ok)return nb::none();
+        return output;
     },nb::arg("absolute"),nb::arg("spacing"),nb::arg("workers"));
     m.def("regionprops_state_coords_scaled_add_f64_into",[](const nb::object& value,const nb::object& offset,const nb::object& budget)->nb::object {
         int workers;if(!exact_array(value) || !scaled_workers(budget,workers))return nb::none();
@@ -300,7 +301,8 @@ void bind_regionprops_state(nb::module_& m) {
         return nb::bool_(true);
     },nb::arg("state"),nb::arg("index"),nb::arg("labels").noconvert(),nb::arg("output").noconvert());
     m.def("regionprops_state_population",[](const slimcv::bindings::array& a)->nb::object {
-        if(!bool_storage(a))return nb::none();slimcv::bindings::check_array_storage(a);
+        if(!bool_storage(a))return nb::none();
+        slimcv::bindings::check_array_storage(a);
         const auto* data=static_cast<const std::uint8_t*>(a.data());
         const auto count_in=std::size_t(a.size());
         std::size_t count;{nb::gil_scoped_release release;count=slimcv::detail::regionprops_mask_population(data,count_in);}

@@ -14,7 +14,7 @@
 
 #ifdef SLIMCV_AVX2
 #include <immintrin.h>
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable: 4752)
 #define CHAN_VESE_AVX2 __declspec(noinline)
@@ -366,7 +366,7 @@ CHAN_VESE_AVX2 std::size_t evolve_avx2(const T* image, const T* phi, const T* up
 
 #undef CHAN_VESE_AVX2
 #undef CHAN_VESE_AVX_INLINE
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
 #endif
@@ -388,11 +388,12 @@ T evolve_tile(const T* image, const T* phi, std::size_t height, std::size_t widt
             next[i] = evolve_pixel(image[i], phi[i], phi[left], phi[right],
                                    phi[up + col], phi[down + col], params);
             difference[i - first] = square(next[i] - phi[i]);
+        };
+        if (col == 0) {
+            pixel(i, width == 1 ? i : i + 1);
             ++i;
             ++col;
-        };
-        if (col == 0)
-            pixel(i, width == 1 ? i : i + 1);
+        }
         const auto interior_end = std::min(row_start + width - 1, row_end);
 #ifdef SLIMCV_AVX2
         if (vectorized && i < interior_end && interior_end - i >= AvxLanes<T>::count) {
@@ -402,10 +403,12 @@ T evolve_tile(const T* image, const T* phi, std::size_t height, std::size_t widt
             col += processed;
         }
 #endif
-        for (; i < interior_end;)
+        for (; i < interior_end; ++i, ++col)
             pixel(i - 1, i + 1);
-        if (i < row_end)
+        if (i < row_end) {
             pixel(i - 1, i);
+            ++i;
+        }
     }
     return leaf_sum(count, -T(0), [&](std::size_t offset) { return difference[offset]; });
 }

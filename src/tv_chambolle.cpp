@@ -63,7 +63,8 @@ Layout layout(const void* data,TvScalarType type,const std::vector<std::size_t>&
         const auto stride=magnitude(r.strides[a]);
         if(r.shape[a]>1 && stride>limit/(r.shape[a]-1))throw std::overflow_error("TV byte stride extent overflow");
         const auto distance=stride*(r.shape[a]-1);auto& side=r.strides[a]<0 ? below:above;
-        if(distance>limit-side)throw std::overflow_error("TV byte stride sum overflow");side+=distance;
+        if(distance>limit-side)throw std::overflow_error("TV byte stride sum overflow");
+        side+=distance;
     }
     const auto address=reinterpret_cast<std::uintptr_t>(data);
     if(address<below || above>std::numeric_limits<std::uintptr_t>::max()-address || r.bytes>std::numeric_limits<std::uintptr_t>::max()-address-above)
@@ -72,11 +73,21 @@ Layout layout(const void* data,TvScalarType type,const std::vector<std::size_t>&
     if(writable && !planes) {
         std::array<std::pair<std::size_t,std::size_t>,4> axes{};std::size_t used=0;
         for(std::size_t a=0;a<r.rank;++a)if(r.shape[a]>1)axes[used++]={magnitude(r.strides[a]),r.shape[a]};
-        std::sort(axes.begin(),axes.begin()+used);std::size_t occupied=r.bytes;
+        for(std::size_t i=1;i<used;++i) {
+            const auto axis=axes[i];
+            std::size_t j=i;
+            while(j>0 && axis<axes[j-1]) {
+                axes[j]=axes[j-1];
+                --j;
+            }
+            axes[j]=axis;
+        }
+        std::size_t occupied=r.bytes;
         for(std::size_t i=0;i<used;++i) {
             if(axes[i].first<occupied)throw std::invalid_argument("TV output must not overlap itself");
             const auto extra=axes[i].first*(axes[i].second-1);
-            if(extra>limit-occupied)throw std::overflow_error("TV output extent overflow");occupied+=extra;
+            if(extra>limit-occupied)throw std::overflow_error("TV output extent overflow");
+            occupied+=extra;
         }
     }
     return r;
@@ -225,7 +236,7 @@ template<class T> T scalar(std::uint64_t raw) {
 }
 
 #ifdef SLIMCV_TV_ROW_AVX2
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable: 4752)
 #define TV_ROW_INLINE __forceinline
@@ -293,7 +304,7 @@ TV_ROW_ENTRY std::size_t gradient_norm_row_avx2(const unsigned char* row,const u
 
 #undef TV_ROW_INLINE
 #undef TV_ROW_ENTRY
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
 #endif

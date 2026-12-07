@@ -541,7 +541,7 @@ object matches(object first, object second, object metric, double p, double max_
                 else if (name == "sokalsneath")
                     value = 2 * mismatch / (tt + 2 * mismatch);
                 else if (name == "yule")
-                    value = tf * ft ? 2 * tf * ft / (tt * ff + tf * ft) : 0.;
+                    value = (tf * ft != 0.) ? 2 * tf * ft / (tt * ff + tf * ft) : 0.;
                 else if (name == "kulczynski1")
                     value = tt / mismatch;
                 else

@@ -1,6 +1,7 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
+#include <iterator>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
@@ -36,7 +37,7 @@ Obj label_buffer(Obj labels) {
     if (!a.ndim() || !a.size())
         unsupported("empty RAG labels");
     Obj dtype = a.attr("dtype").attr("newbyteorder")("=");
-    if (a.dtype().kind() == 'i' && a.itemsize() == 1 || a.dtype().kind() == 'u' && a.itemsize() >= 4)
+    if ((a.dtype().kind() == 'i' && a.itemsize() == 1) || (a.dtype().kind() == 'u' && a.itemsize() >= 4))
         dtype = np().attr("dtype")("int64");
     return np().attr("require")(a, dtype, nb::make_tuple("C", "A"));
 }
@@ -354,7 +355,7 @@ Obj weighted_distance_sums(Obj ptr, Obj idx, Obj weights, size_t count) {
     auto rows = nb::cast<Shape>(ptr.attr("tolist")());
     auto indices = nb::cast<Shape>(idx.attr("tolist")());
     auto data = nb::cast<std::vector<double>>(weights.attr("tolist")());
-    if (rows.size() != count + 1 || rows.front() != 0 || rows.back() != indices.size() ||
+    if (rows.size() != count + 1 || rows.front() != 0 || rows.back() != std::ssize(indices) ||
         indices.size() != data.size() || !std::is_sorted(rows.begin(), rows.end()))
         throw nb::value_error("invalid CSR arrays");
     using Neighbor = std::pair<double, size_t>;

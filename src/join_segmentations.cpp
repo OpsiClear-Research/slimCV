@@ -100,9 +100,11 @@ std::size_t count(const ComponentsView& view) {
     if(view.shape.size()!=view.strides.size() || view.swap || view.half)throw std::invalid_argument("join source requires native integer view");
     std::size_t n=1;for(auto extent:view.shape) {
         if(!extent)throw std::invalid_argument("zero-size array to reduction operation minimum which has no identity");
-        if(extent>std::size_t(PTRDIFF_MAX)/8/n)throw std::overflow_error("join dimensions overflow");n*=extent;
+        if(extent>std::size_t(PTRDIFF_MAX)/8/n)throw std::overflow_error("join dimensions overflow");
+        n*=extent;
     }
-    if(!view.data)throw std::invalid_argument("join source data is null");return n;
+    if(!view.data)throw std::invalid_argument("join source data is null");
+    return n;
 }
 std::vector<std::uint64_t> words(const ComponentsView& view,JoinType type,std::size_t n) {
     std::vector<std::uint64_t> out(n);const auto workers=detail::active_workers(n);

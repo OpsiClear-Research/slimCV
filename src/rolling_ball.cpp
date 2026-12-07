@@ -10,7 +10,9 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 namespace slimcv { namespace {
 constexpr std::size_t rank_limit=32;
 std::size_t product(const std::vector<std::ptrdiff_t>& shape,bool positive=false) {

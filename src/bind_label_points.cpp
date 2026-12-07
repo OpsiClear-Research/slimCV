@@ -73,6 +73,6 @@ void bind_label_points(nb::module_& module) {
             accepted = slimcv::detail::label_points_into(input, destination, workers);
         }
         if (!accepted) return nb::none();
-        return std::move(output);
+        return output;
     }, nb::arg("indices").noconvert(), nb::arg("shape").noconvert(), nb::arg("workers"));
 }

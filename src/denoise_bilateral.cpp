@@ -9,7 +9,7 @@
 #if defined(SLIMCV_AVX2) && (defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__))
 #include <immintrin.h>
 #define SLIMCV_BILATERAL_AVX2
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable: 4752)
 #define BILATERAL_AVX_ENTRY __declspec(noinline)
@@ -146,7 +146,7 @@ BILATERAL_AVX_ENTRY void evaluate_gray_avx2(
     _mm256_storeu_pd(output, _mm256_div_pd(sum, total));
 }
 #undef BILATERAL_AVX_ENTRY
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
 #endif

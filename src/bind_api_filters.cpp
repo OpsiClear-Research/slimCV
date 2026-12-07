@@ -52,10 +52,6 @@ bool truth(nb::handle v) {
 void warn(const std::string& message, PyObject* category = PyExc_UserWarning) {
     if (PyErr_WarnEx(category, message.c_str(), 1)) throw nb::python_error();
 }
-void unsupported(const char* message) {
-    PyErr_SetString(PyExc_NotImplementedError, message);
-    throw nb::python_error();
-}
 void check_2d(const array& a, const char* name = "image") {
     if (!a.size()) throw nb::value_error(("The parameter `" + std::string(name) + "` cannot be an empty array").c_str());
     if (a.ndim() != 2) throw nb::value_error(("The parameter `" + std::string(name) + "` must be a 2-dimensional array").c_str());

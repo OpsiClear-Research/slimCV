@@ -14,7 +14,7 @@
 #endif
 #ifdef SLIMCV_AVX2
 #include <immintrin.h>
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define SLIMCV_TV_AVX2 __declspec(noinline)
 #else
 #define SLIMCV_TV_AVX2 __attribute__((target("avx2,no-fma")))

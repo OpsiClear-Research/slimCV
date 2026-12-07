@@ -217,7 +217,7 @@ Obj find_boundaries(Obj labels, int conn, const std::string& mode, Obj bg) {
     auto a = b::as_array(labels);
     auto dims = shape(a);
     if (dims.empty() || dims.size() > 8 ||
-        !PyArray_ISINTEGER(reinterpret_cast<PyArrayObject*>(a.ptr())) && a.dtype().num() != NPY_BOOL)
+        (!PyArray_ISINTEGER(reinterpret_cast<PyArrayObject*>(a.ptr())) && a.dtype().num() != NPY_BOOL))
         unsupported("find_boundaries");
     int selected = mode_number(mode);
     Obj out;
@@ -226,7 +226,7 @@ Obj find_boundaries(Obj labels, int conn, const std::string& mode, Obj bg) {
         for (auto& n : dims) {
             if (n == 0)
                 throw nb::value_error("negative dimensions are not allowed");
-            if (n > (1 << 24) || (2 * n - 1) > (1 << 24) / count)
+            if (n > (1 << 24) || size_t(2 * n - 1) > (1 << 24) / count)
                 unsupported("find_boundaries output budget");
             n = 2 * n - 1;
             count *= n;

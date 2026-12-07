@@ -290,7 +290,7 @@ void gaussian_result(T& target, T value, T alpha) {
 }
 
 #ifdef SLIMCV_SNAKES_AVX2
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 // The rest of this translation unit must retain the baseline ISA.
 #pragma warning(push)
 #pragma warning(disable: 4752)
@@ -396,7 +396,7 @@ SNAKES_AVX_ENTRY std::size_t gaussian_span_avx2(
 
 #undef SNAKES_AVX_INLINE
 #undef SNAKES_AVX_ENTRY
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
 #endif

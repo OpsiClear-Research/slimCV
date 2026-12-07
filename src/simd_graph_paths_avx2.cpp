@@ -208,13 +208,8 @@ int run_bidir_2d_avx2(const GraphPaths2DParams& p) {
     const std::size_t mc = p.move_count;
     const std::int32_t S = p.major_stride;
     std::int16_t sp_moves[8]{};
-    bool is_3x3 = false;
-    bool is_4conn = false;
-    if (mc == 8 && map_3x3_deltas(p.deltas, S, sp_moves)) {
-        is_3x3 = true;
-    } else if (mc == 4 && map_4conn_deltas(p.deltas, S, sp_moves)) {
-        is_4conn = true;
-    } else {
+    const bool is_3x3 = mc == 8 && map_3x3_deltas(p.deltas, S, sp_moves);
+    if (!is_3x3 && (mc != 4 || !map_4conn_deltas(p.deltas, S, sp_moves))) {
         return -1;
     }
 
@@ -354,7 +349,7 @@ int run_bidir_2d_avx2(const GraphPaths2DParams& p) {
     }
 
     constexpr double kSqrt2Minus1 = 0.41421356237309504880;
-    const auto heuristic = [astar_mode, astar_scale, kSqrt2Minus1](
+    const auto heuristic = [astar_mode, astar_scale](
         std::int32_t q1, std::int32_t r1, std::int32_t q2, std::int32_t r2) -> double {
         if (astar_mode == 0) return 0.0;
         const std::int32_t dq = q1 >= q2 ? (q1 - q2) : (q2 - q1);

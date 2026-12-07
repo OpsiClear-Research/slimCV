@@ -348,7 +348,7 @@ void bind_projections(nb::module_& t) {
             auto count = limit(total, order.size());
             nb::list keep;
             std::vector<std::pair<Py_ssize_t, Py_ssize_t>> centers;
-            for (Py_ssize_t i = 0; i < order.size() && centers.size() < count; ++i) {
+            for (Py_ssize_t i = 0; i < order.size() && centers.size() < size_t(count); ++i) {
                 auto j = order.data()[i], cx = index(x[j]), cy = index(y[j]);
                 if ((dx != 1 || dy != 1) && std::any_of(centers.begin(), centers.end(), [&](auto p) {
                         return std::abs(p.first - cx) <= dx && std::abs(p.second - cy) <= dy;

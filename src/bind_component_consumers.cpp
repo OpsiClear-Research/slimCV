@@ -120,11 +120,13 @@ slimcv::bindings::array flattened(const slimcv::bindings::array& a) {
 slimcv::bindings::array cast(const slimcv::bindings::array& a,slimcv::bindings::dtype dtype,NPY_ORDER order) {
     auto* descriptor=reinterpret_cast<PyArray_Descr*>(dtype.ptr());
     Py_INCREF(descriptor);auto result=checked(PyArray_NewLikeArray(array(a),order,descriptor,0));
-    if(PyArray_CopyInto(array(result),array(a))<0)throw nb::python_error();return result;
+    if(PyArray_CopyInto(array(result),array(a))<0)throw nb::python_error();
+    return result;
 }
 slimcv::bindings::array scalar(slimcv::bindings::dtype dtype,nb::handle value) {
     slimcv::bindings::array output(dtype,std::vector<Py_ssize_t>{});
-    if(PyObject_SetItem(output.ptr(),nb::tuple().ptr(),value.ptr())<0)throw nb::python_error();return output;
+    if(PyObject_SetItem(output.ptr(),nb::tuple().ptr(),value.ptr())<0)throw nb::python_error();
+    return output;
 }
 using Labels=slimcv::bindings::array_t<std::intptr_t,slimcv::bindings::array::c_style>;
 const std::intptr_t* label_data(const Labels& labels,std::vector<std::intptr_t>& storage,
@@ -240,7 +242,8 @@ void bind_component_consumers(nb::module_& m) {
     },nb::arg("keys").noconvert());
     m.def("consumer_invert",[](const slimcv::bindings::array& a,const slimcv::bindings::array& out){
         if(out.dtype().kind()!='b')throw nb::type_error("boolean consumer output required");
-        if(!out.writeable())throw nb::value_error("output array is read-only");same_shape(a,out);
+        if(!out.writeable())throw nb::value_error("output array is read-only");
+        same_shape(a,out);
         const auto out_dtype=out.dtype();
         const auto out_shape=shape(out);
         const bindings::ValidatedView out_view(out,out_dtype,"consumer invert output changed during allocation",

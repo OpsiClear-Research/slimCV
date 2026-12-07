@@ -74,7 +74,8 @@ template<class T> double ordered_sum_block(const T* input,std::size_t n) {
     }
     T r[8];V::store(r,first);if constexpr(std::is_same_v<T,double>)V::store(r+4,second);
     T total=T(T(T(r[0]+r[1])+T(r[2]+r[3]))+T(T(r[4]+r[5])+T(r[6]+r[7])));
-    for(;i<n;++i)total=T(total+input[i]);return double(total);
+    for(;i<n;++i)total=T(total+input[i]);
+    return double(total);
 }
 template<class T> std::size_t count(const T* input,std::size_t n,T pivot,std::size_t& out) {
     using V=Vector<T>;const auto& order=pack_table<V::lanes>();const auto threshold=V::set(pivot);std::size_t i=0;

@@ -25,7 +25,8 @@ void validate(const ComponentsView& v) {
 }
 template<class T>T word(const ComponentsView& v,std::size_t i) {
     unsigned char data[sizeof(T)];std::memcpy(data,static_cast<const unsigned char*>(v.data)+std::ptrdiff_t(i)*v.strides[0],sizeof(T));
-    if(v.swap)std::reverse(data,data+sizeof(T));T result;std::memcpy(&result,data,sizeof(T));return result;
+    if(v.swap)std::reverse(data,data+sizeof(T));
+    T result;std::memcpy(&result,data,sizeof(T));return result;
 }
 double value(const ComponentsView& v,std::size_t i) {
     if(v.half)return detail::decode_half(word<std::uint16_t>(v,i));
@@ -42,11 +43,13 @@ double value(const ComponentsView& v,std::size_t i) {
     case PixelType::float32:out=word<float>(v,i);break;
     case PixelType::float64:out=word<double>(v,i);break;
     }
-    if(!std::isfinite(out))throw std::invalid_argument("golden nonfinite frontier");return out;
+    if(!std::isfinite(out))throw std::invalid_argument("golden nonfinite frontier");
+    return out;
 }
 double quantize(double v,unsigned bits) {
     if(bits==16)return detail::decode_half(detail::encode_half(float(v)));
-    if(bits==32)return float(v);return v;
+    if(bits==32)return float(v);
+    return v;
 }
 template<class T>T remainder_source(T a,T b) {
     T mod=std::fmod(a,b);T div=(a-mod)/b;

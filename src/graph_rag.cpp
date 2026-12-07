@@ -1659,10 +1659,12 @@ bool extract_induced_csc(std::span<const std::int32_t> offsets,
     return nonzero;
 }
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on, push)
 #pragma fp_contract(off)
-#elif defined(__GNUC__) && !defined(__clang__)
+#elif defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
 #pragma GCC push_options
 #pragma GCC optimize ("fp-contract=off")
 #endif
@@ -1672,7 +1674,7 @@ double sequential_dot3(double d0, double d1, double d2) {
 #endif
     return (d0 * d0 + d1 * d1) + d2 * d2;
 }
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(pop)
 #elif defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options

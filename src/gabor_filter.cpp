@@ -48,7 +48,7 @@ template<class T> void store(void* destination,std::size_t offset,const double* 
     }
 }
 template<class T> void prepare(const void* image,double* padded,std::size_t height,std::size_t width,
-    std::size_t pitch,const std::vector<std::ptrdiff_t>& xmap,PixelType type,double cval,int workers) {
+    std::size_t pitch,const std::vector<std::ptrdiff_t>& xmap,[[maybe_unused]] PixelType type,double cval,int workers) {
     const auto radius=(pitch-width)/2;
     detail::partition(height,workers,[&](auto begin,auto end,auto){
         for(auto y=begin;y<end;++y){auto* row=padded+y*pitch;const auto* source=static_cast<const T*>(image)+y*width;
@@ -127,7 +127,8 @@ void convolve(const void* image,void* real,void* imaginary,PixelType type,
 #endif
             for(;x<width;++x){double re=0.,im=0.;
                 for(const auto& t:taps){const auto value=t.row ? t.row[x] : cval;
-                    if(t.real!=0)re+=t.real*value;if(t.imaginary!=0)im+=t.imaginary*value;}
+                    if(t.real!=0)re+=t.real*value;
+                    if(t.imaginary!=0)im+=t.imaginary*value;}
                 r[x]=re;i[x]=im;
             }
             if(store_row){store_row(real,y*width,r,width);store_row(imaginary,y*width,i,width);}

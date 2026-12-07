@@ -107,11 +107,11 @@ struct StorageGuard {
         const auto item=first.array.itemsize();
         if(item<=0)throw nb::type_error("H-extrema requires positive storage itemsize");
         const auto limit=std::size_t(std::numeric_limits<std::ptrdiff_t>::max());
-        auto add=[limit](std::size_t a,std::size_t b) {
+        auto add=[](std::size_t a,std::size_t b) {
             if(b>limit || a>limit-b)throw nb::value_error("H-extrema storage extent overflows");
             return a+b;
         };
-        auto multiply=[limit](std::size_t a,std::size_t b) {
+        auto multiply=[](std::size_t a,std::size_t b) {
             if(b && a>limit/b)throw nb::value_error("H-extrema storage extent overflows");
             return a*b;
         };
@@ -247,7 +247,8 @@ void bind_h_extrema(nb::module_& module) {
     module.def("h_extrema_counts",[](bool reset) {
         nb::dict out;const char* names[]={"range","seed","mask"};
         for(std::size_t i=0;i<3;++i){nb::dict row;row["attempted"]=counters[2*i].load();row["completed"]=counters[2*i+1].load();out[names[i]]=row;}
-        if(reset)for(auto& count:counters)count=0;return out;
+        if(reset)for(auto& count:counters)count=0;
+        return out;
     },nb::arg("reset")=false);
     module.def("h_extrema_integer_range",[](slimcv::bindings::array image) {
         ++counters[0];Owners owner(image);Input input(owner);owner.check();slimcv::HExtremaRange result;
@@ -281,7 +282,8 @@ void bind_h_extrema(nb::module_& module) {
         .def("check",&StorageGuard::check);
     module.def("h_extrema_real_counts",[](bool reset) {
         nb::dict out;out["attempted"]=real_counters[0].load();out["completed"]=real_counters[1].load();
-        if(reset)for(auto& count:real_counters)count=0;return out;
+        if(reset)for(auto& count:real_counters)count=0;
+        return out;
     },nb::arg("reset")=false);
     const char* formats[]={"?","u1","i1","u2","i2","u4","i4","u8","i8","f2","f4","f8"};
     auto scalar_types=slimcv::bindings::sized_tuple(12);

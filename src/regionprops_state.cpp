@@ -9,7 +9,9 @@
 #include <xmmintrin.h>
 #endif
 
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 #include <cstring>
 #include <limits>
 #include <map>

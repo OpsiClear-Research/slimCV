@@ -169,7 +169,7 @@ template<class T> void convolve(const T* input,T* output,std::size_t count,const
     const auto x=position%length;
     const auto* base=input+(position-x)*stride;
     const auto samples=[&](std::size_t j){return sample(base,offsets(x,original_radius-j));};
-    T value,derivative_value;
+    T value,derivative_value{};
     convolve_point(double(input[position*stride]),value,derivative_output ? &derivative_value : nullptr,full,samples);
     std::fill_n(output+position*stride,stride,value);
     if(derivative_output)std::fill_n(derivative_output+position*stride,stride,derivative_value);

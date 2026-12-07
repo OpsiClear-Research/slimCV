@@ -7,7 +7,9 @@
 #include <stdexcept>
 #include <vector>
 #include <cfenv>
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 
 namespace slimcv { namespace {
 constexpr std::size_t limit=std::size_t(1)<<20;

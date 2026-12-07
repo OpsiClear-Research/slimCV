@@ -166,8 +166,9 @@ struct ShapeSpan {
         : data(values.data()), size(static_cast<Py_ssize_t>(values.size())) {}
     ShapeSpan(const std::vector<Py_ssize_t>& values) noexcept
         : data(values.data()), size(static_cast<Py_ssize_t>(values.size())) {}
+    // List-backed views are consumed by init_array within the calling expression.
     ShapeSpan(std::initializer_list<Py_ssize_t> values) noexcept
-        : data(values.begin()), size(static_cast<Py_ssize_t>(values.size())) {}
+        : ShapeSpan(std::span<const Py_ssize_t>(values)) {}
     template <std::size_t N>
     ShapeSpan(const std::array<Py_ssize_t, N>& values) noexcept
         : data(values.data()), size(static_cast<Py_ssize_t>(N)) {}
@@ -461,8 +462,7 @@ template <> struct has_arg_defaults<nanobind::handle> : std::true_type {};
 
 template <>
 struct type_caster<slimcv::bindings::dtype> {
-    using Value = slimcv::bindings::dtype;
-    NB_TYPE_CASTER(Value, Value::Name)
+    NB_TYPE_CASTER(slimcv::bindings::dtype, slimcv::bindings::dtype::Name)
 
     type_caster() : value() {}
 
@@ -495,8 +495,7 @@ struct type_caster<slimcv::bindings::dtype> {
 
 template <>
 struct type_caster<slimcv::bindings::array> {
-    using Value = slimcv::bindings::array;
-    NB_TYPE_CASTER(Value, Value::Name)
+    NB_TYPE_CASTER(slimcv::bindings::array, slimcv::bindings::array::Name)
 
     type_caster() : value() {}
 
@@ -518,8 +517,8 @@ struct type_caster<slimcv::bindings::array> {
 
 template <typename T, int ExtraFlags>
 struct type_caster<slimcv::bindings::array_t<T, ExtraFlags>> {
-    using Value = slimcv::bindings::array_t<T, ExtraFlags>;
-    NB_TYPE_CASTER(Value, Value::Name)
+    using Array = slimcv::bindings::array_t<T, ExtraFlags>;
+    NB_TYPE_CASTER(Array, Array::Name)
 
     type_caster() : value() {}
 

@@ -17,8 +17,8 @@ void expose(nb::handle owner, PyMethodDef &def, bool method = false) {
     owner.attr(def.ml_name) = fn;
 }
 #define FEATURE_SIGNATURE(name, args)                                                                        \
-    {#name, reinterpret_cast<PyCFunction>(forward_call), METH_FASTCALL | METH_KEYWORDS,                      \
-     #name "(" args ")\n--\n\n"}
+    {#name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(forward_call)),                  \
+     METH_FASTCALL | METH_KEYWORDS, #name "(" args ")\n--\n\n"}
 } // namespace
 
 void bind_api_feature(nb::module_ &m) {

@@ -43,7 +43,7 @@ double nl_weight(double distance) {
 }
 
 #ifdef SLIMCV_NLM_AVX2
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable: 4752)
 #define NLM_AVX_INLINE __forceinline
@@ -166,7 +166,7 @@ NLM_AVX_ENTRY int nl_patches_avx2(const double* sums, const double* padded, doub
 
 #undef NLM_AVX_INLINE
 #undef NLM_AVX_ENTRY
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
 #endif

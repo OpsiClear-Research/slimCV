@@ -19,7 +19,7 @@
 
 #ifdef SLIMCV_AVX2
 #include <immintrin.h>
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable: 4752)
 #define FLOW_AVX2 __declspec(noinline)
@@ -445,7 +445,7 @@ FLOW_AVX2 std::size_t tvl1_data_float(const float* flow_y, const float* flow_x,
     }
     return i;
 }
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
 #undef FLOW_AVX2

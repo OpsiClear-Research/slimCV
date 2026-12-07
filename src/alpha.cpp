@@ -64,7 +64,7 @@ void gray_expand_rows_into(const void* image,const void* alpha,void* output,std:
     std::size_t item_bytes,int channels,const std::ptrdiff_t* image_offsets,const std::ptrdiff_t* alpha_offsets,
     std::ptrdiff_t image_step,std::ptrdiff_t alpha_step,std::size_t swap_component,const std::size_t* byte_order) {
     if(channels!=3 && channels!=4)throw std::invalid_argument("three or four output channels required");
-    if(swap_component && (swap_component!=2 && swap_component!=4 && swap_component!=8 || item_bytes%swap_component))throw std::invalid_argument("invalid byte-swap component");
+    if(swap_component && ((swap_component!=2 && swap_component!=4 && swap_component!=8) || item_bytes%swap_component))throw std::invalid_argument("invalid byte-swap component");
     if(byte_order)for(std::size_t j=0;j<item_bytes;++j)if(byte_order[j]>=item_bytes)throw std::invalid_argument("byte permutation exceeds item storage");
     const auto count=checked_pixels(rows,columns,item_bytes,channels);
     if(!count || !item_bytes)return;

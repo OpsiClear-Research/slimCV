@@ -213,11 +213,14 @@ MarkMask mark_boundaries_mask(const ComponentsView& labels,const detail::FindBou
         const auto logical=cstrides(out.shape);std::int64_t signed_background;std::memcpy(&signed_background,&p.background_bits,8);const auto background=double(signed_background);
         for(std::size_t i=0;i<values.size();++i){bool different=false;for(std::size_t d=0;d<out.shape.size();++d){const auto coordinate=(i/std::size_t(logical[d]))%out.shape[d];if(coordinate)different|=values[i]!=values[i-std::size_t(logical[d])];if(coordinate+1<out.shape[d])different|=values[i]!=values[i+std::size_t(logical[d])];}out.values[i]=std::uint8_t(different&&(p.mode!=detail::FindBoundaryMode::inner||!p.background_representable||values[i]!=background));}return out;
     }
-    if(!detail::find_boundaries_shape(labels,p.mode,out.shape))throw std::invalid_argument("mark label dtype/shape frontier");out.values.resize(count(out.shape));auto strides=cstrides(out.shape);
-    if(!detail::find_boundaries_into(labels,p,out.values.data(),strides,workers))throw std::invalid_argument("mark label exact-promotion frontier");return out;
+    if(!detail::find_boundaries_shape(labels,p.mode,out.shape))throw std::invalid_argument("mark label dtype/shape frontier");
+    out.values.resize(count(out.shape));auto strides=cstrides(out.shape);
+    if(!detail::find_boundaries_into(labels,p,out.values.data(),strides,workers))throw std::invalid_argument("mark label exact-promotion frontier");
+    return out;
 }
 MarkMask mark_boundaries_outline(const MarkMask& mask){
-    if(mask.shape.size()!=2)throw std::invalid_argument("outline footprint rank requires2D labels");const auto h=mask.shape[0],w=mask.shape[1];MarkMask out{mask.shape,std::vector<std::uint8_t>(mask.values.size())};
+    if(mask.shape.size()!=2)throw std::invalid_argument("outline footprint rank requires2D labels");
+    const auto h=mask.shape[0],w=mask.shape[1];MarkMask out{mask.shape,std::vector<std::uint8_t>(mask.values.size())};
     // The square Boolean footprint is separable. No arithmetic or conversion
     // is introduced; repeated border samples retain the same Boolean OR.
     std::vector<std::uint8_t> horizontal(mask.values.size());

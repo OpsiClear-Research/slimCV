@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
-#if defined(_MSC_VER) && defined(_M_X64)
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
 #include <intrin.h>
 #endif
 
@@ -16,10 +16,10 @@ inline double fft_angle_nearest(std::uint64_t n) {
     for (;;) {
         const auto high = shift == 64 ? m : shift ? m >> (64-shift) : 0;
         const auto low = shift == 64 ? 0 : m << shift;
-#if defined(_MSC_VER) && defined(_M_X64)
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
         quotient = _udiv128(high, low, n, &remainder);
 #else
-        const auto numerator = (static_cast<unsigned __int128>(high) << 64) | low;
+        const auto numerator = (static_cast<__uint128_t>(high) << 64) | low;
         quotient = static_cast<std::uint64_t>(numerator / n);
         remainder = static_cast<std::uint64_t>(numerator % n);
 #endif

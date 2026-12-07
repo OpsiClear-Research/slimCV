@@ -39,7 +39,7 @@ template<class Output> void prepare(const void* input,Output* output,std::size_t
 #undef RAW
 }
 template<class T> void accumulate(T* output,const std::vector<std::size_t>& shape,const std::vector<std::size_t>& physical,
-    std::size_t count,int workers,PixelType type) {
+    std::size_t count,int workers,[[maybe_unused]] PixelType type) {
     std::size_t logical_stride=count;
     for(std::size_t axis=0;axis<shape.size();++axis) {
         const auto length=shape[axis];logical_stride/=length;

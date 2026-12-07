@@ -143,7 +143,7 @@ bool fit_mesh(const double* src, const double* dst, Py_ssize_t n, slimcv::Piecew
         return true;
     using Point = std::array<double, 2>;
     using Face = slimcv::PiecewiseSimplex;
-    if (n < 3 || n > slimcv::piecewise_affine_max_controls)
+    if (n < 3 || size_t(n) > slimcv::piecewise_affine_max_controls)
         return false;
     Point low{src[0], src[1]}, high = low;
     for (int i = 0; i < n; ++i)

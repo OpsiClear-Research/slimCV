@@ -4,12 +4,12 @@
 #include "slimcv/runtime.hpp"
 #include "execution.hpp"
 #include "half.hpp"
+#include "simd_environment.hpp"
 #include <array>
 #include <cmath>
 #include <cfenv>
 #include <algorithm>
 #include <cstring>
-#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #if defined(__SSE2__) || defined(_M_X64)
@@ -51,7 +51,7 @@ std::vector<std::uint32_t> packed(const FiniteRadonInput& a,std::size_t rows,std
 void projections(const std::vector<std::uint32_t>& x,std::size_t n,std::uint32_t* out,bool inverse,int workers){
     // Each projection is independent. Shift computed once per row; two spans,
     // no per-element modulus, rolled buffer, allocation or shared reduction.
-    const bool simd=std::getenv("SLIMCV_DISABLE_SIMD")==nullptr;
+    const bool simd=detail::simd_enabled_by_environment();
     detail::partition(n,n*n*n>=detail::parallel_min?workers:1,[&](std::size_t lo,std::size_t hi,std::size_t){
         for(std::size_t m=lo;m<hi;++m){auto* dst=out+m*n;
             for(std::size_t r=0;r<n;++r){const auto shift=(m*r)%n;const auto start=inverse&&shift?n-shift:shift;const auto* src=x.data()+r*n;accumulate(dst,src+start,n-start,simd);accumulate(dst+n-start,src,start,simd);}
@@ -74,7 +74,8 @@ template<class T>T pair_sum(const T* a,std::size_t n,std::size_t step,bool compl
     if(n<=block){std::array<T,8> r{};for(std::size_t k=0;k<lanes;++k)r[k]=a[k*step];std::size_t k=lanes;
         for(;k+lanes<=n;k+=lanes)for(std::size_t j=0;j<lanes;++j)r[j]=T(r[j]+a[(k+j)*step]);
         T s=complex?T(T(r[0]+r[1])+T(r[2]+r[3])):T(T(T(r[0]+r[1])+T(r[2]+r[3]))+T(T(r[4]+r[5])+T(r[6]+r[7])));
-        for(;k<n;++k)s=T(s+a[k*step]);return s;
+        for(;k<n;++k)s=T(s+a[k*step]);
+        return s;
     }
     auto first=n/2;first-=first%lanes;return T(pair_sum(a,first,step,complex)+pair_sum(a+first*step,n-first,step,complex));
 }
@@ -150,7 +151,8 @@ FiniteRadonTransform frt2(const FiniteRadonInput& a,int workers,FiniteRadonNotic
     if(floating(a))return a.type==PixelType::float64?project_float<double>(a,n,false,budget,notice,context):project_float<float>(a,n,false,budget,notice,context);
     out.values.resize((n+1)*n);
     auto x=packed(a,n,n);projections(x,n,out.values.data(),false,budget);
-    for(std::size_t r=0;r<n;++r)for(std::size_t c=0;c<n;++c)out.values[n*n+r]+=x[r*n+c];return out;
+    for(std::size_t r=0;r<n;++r)for(std::size_t c=0;c<n;++c)out.values[n*n+r]+=x[r*n+c];
+    return out;
 }
 FiniteRadonTransform finite_radon_inverse_prefix(const FiniteRadonInput& a,int workers,FiniteRadonNotice notice,void* context){
     const int budget=captured(workers);const auto n=extent(a,true);if(!n)throw std::out_of_range("index 0 is out of bounds for axis 0 with size 0");

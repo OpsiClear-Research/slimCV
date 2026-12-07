@@ -11,7 +11,9 @@
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
 #include <xmmintrin.h>
 #endif
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 namespace slimcv::detail { namespace {
 class Capture {
     std::fenv_t saved_; bool valid_;

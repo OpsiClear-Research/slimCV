@@ -652,7 +652,8 @@ nb::dict regionprops_table(object labels, object intensity, object properties, b
         if (type.empty()) {
             // Infer size-dependent columns even when this particular image
             // contains only one region (or several equally sized regions).
-            const auto &sample = nb::cast<RegionProperties &>(regions[0]);
+            object first_region = regions[0];
+            const auto &sample = nb::cast<RegionProperties &>(first_region);
             object fn = sample.extras[canonical.c_str()];
             const int arity = required_arguments(fn);
             auto rng = np().attr("random").attr("default_rng")();

@@ -6,8 +6,10 @@
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
 #pragma GCC optimize ("fp-contract=off")
+#elif defined(__clang__)
+#pragma clang fp contract(off)
 #endif
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on, push)
 #pragma fp_contract(off)
 #endif
@@ -120,7 +122,7 @@ bool corner_orientations_f64_into(const double* image, std::size_t rows,
 
 }  // namespace slimcv
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(pop)
 #endif
 #if defined(__GNUC__) && !defined(__clang__)

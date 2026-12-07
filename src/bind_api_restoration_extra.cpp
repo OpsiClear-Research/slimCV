@@ -1,6 +1,7 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
+#include <iterator>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
@@ -234,8 +235,8 @@ Obj calibrate_denoiser(Obj image, Obj fn, nb::dict params, int stride, bool appr
     nb::list settings, losses;
     nb::dict interpolated;
     Obj product = nb::module_::import_("itertools").attr("product");
-    for (auto values : product(*nb::tuple(params.attr("values")()))) {
-        auto kw = nb::cast<nb::dict>(builtins.attr("dict")(builtins.attr("zip")(params, values)));
+    for (auto parameter_values : product(*nb::tuple(params.attr("values")()))) {
+        auto kw = nb::cast<nb::dict>(builtins.attr("dict")(builtins.attr("zip")(params, parameter_values)));
         settings.append(kw);
         int rank = int(shape(image).size()) - !kw.attr("get")("channel_axis").is_none();
         auto count = phase_count(rank, stride);
@@ -277,9 +278,9 @@ Shape shifts(Obj value, int rank, bool channels, int pad) {
     Shape out = nb::cast<bool>(np().attr("isscalar")(value))
                     ? Shape(rank - channels, nb::cast<Py_ssize_t>(value))
                     : nb::cast<Shape>(value);
-    if (channels && out.size() == rank - 1)
+    if (channels && std::ssize(out) == rank - 1)
         out.push_back(pad);
-    if (out.size() != rank)
+    if (std::ssize(out) != rank)
         throw nb::value_error("shift arguments should have length ndim");
     return out;
 }

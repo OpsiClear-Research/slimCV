@@ -121,7 +121,9 @@ template<class T> void select(T* data,const std::vector<std::size_t>& ranks,
 
 template<class Input,class Value=Input,bool Half=false> bool run(const ContrastView& view,const Plan& p,
     const std::array<Query,2>& wanted,std::array<double,2>& output) {
+#ifdef SLIMCV_AVX2
     const bool vectorized=has_avx2();
+#endif
     const bool endpoint_queries=std::all_of(wanted.begin(),wanted.end(),[&](const Query& q) {
         return q.weight==0 && (q.lower==0 || q.lower==p.count-1);
     });

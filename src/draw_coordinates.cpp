@@ -10,7 +10,9 @@
 #if defined(__SSE2__) || defined(_M_X64)
 #include <xmmintrin.h>
 #endif
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 
 #ifdef SLIMCV_AVX2
 namespace slimcv::simd {

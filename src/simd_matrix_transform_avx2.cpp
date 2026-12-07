@@ -8,7 +8,7 @@ void matrix_transform_cooperlake_gemv_n(const MatrixReadView& points,const doubl
     double* out,std::size_t d) {
     // One validated input row; load each signed/unaligned coordinate once.
     // No row gather or fourth-matrix-row access for K3.
-    double x[4];
+    double x[4]{};
     for(std::size_t k=0;k<d;++k)std::memcpy(x+k,
         static_cast<const unsigned char*>(points.data)+std::ptrdiff_t(k)*points.column_stride,8);
     const auto k=d+1;

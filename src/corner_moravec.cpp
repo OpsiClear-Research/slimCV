@@ -17,7 +17,7 @@
 #elif defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on, push)
 #pragma fp_contract(off)
 #endif
@@ -56,7 +56,7 @@ double sum_three_by_three(const double* p, int width) {
 }
 
 #ifdef MORAVEC_AVX2
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable: 4752)
 #define MORAVEC_AVX_INLINE __forceinline
@@ -95,7 +95,7 @@ void window_one_avx2(const double* sq_pp, const double* sq_pm, double* response,
 
 #undef MORAVEC_AVX_INLINE
 #undef MORAVEC_AVX_ENTRY
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
 #endif
@@ -174,7 +174,7 @@ bool corner_moravec_u8_into(const std::uint8_t* image, std::size_t rows,
     constexpr double reciprocal = 1.0 / 255.0;
     std::vector<double> pixels(rows * columns);
     std::transform(image, image + pixels.size(), pixels.begin(),
-        [reciprocal](std::uint8_t pixel) { return double(pixel) * reciprocal; });
+        [](std::uint8_t pixel) { return double(pixel) * reciprocal; });
     std::fill_n(response, pixels.size(), 0.0);
 
     const int height = static_cast<int>(rows);
@@ -189,7 +189,7 @@ bool corner_moravec_u8_into(const std::uint8_t* image, std::size_t rows,
 
 }  // namespace slimcv
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(pop)
 #endif
 #if defined(__GNUC__) && !defined(__clang__)

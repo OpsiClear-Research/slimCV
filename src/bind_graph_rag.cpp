@@ -497,7 +497,7 @@ nb::object merge_mapping(const nb::dict& nodes, std::size_t slots,
         }
         ++region;
     }
-    return std::move(mapping);
+    return mapping;
 }
 
 nb::list heap_entry(PyObject* weight, PyObject* first, PyObject* second) {

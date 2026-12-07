@@ -28,14 +28,7 @@ def harness():
         raise IRError("fft_angle.hpp normalization/rounding boundaries changed")
     signature = "(std::uint64_t n, unsigned shift, std::uint64_t quotient, std::uint64_t remainder)"
     return f"""
-#include <cstdint>
-#include <cstring>
-// Select the portable division used by Linux even when Clang targets Win64.
-// Standard headers have already seen the platform's normal configuration.
-#pragma push_macro("_M_X64")
-#undef _M_X64
 #include "fft_angle.hpp"
-#pragma pop_macro("_M_X64")
 
 extern "C" double full_angle(std::uint64_t n) {{
     [[clang::always_inline]] return slimcv::detail::fft_angle_nearest(n);

@@ -57,7 +57,9 @@ bool epipolar_lines(const double* points, std::size_t count,
         output[3 * i] = a;
         output[3 * i + 1] = b;
         output[3 * i + 2] = c;
-        finite &= std::isfinite(a) & std::isfinite(b) & std::isfinite(c);
+        finite &= std::isfinite(a);
+        finite &= std::isfinite(b);
+        finite &= std::isfinite(c);
     }
     return finite;
 }
@@ -79,7 +81,8 @@ bool epipolar_residuals(const double* src, const double* dst, std::size_t count,
         const auto e = dot(transpose + 3, u, v);
         const auto denominator = std::sqrt(a * a + b * b + d * d + e * e);
         output[i] = std::abs(u * a + v * b + c) / denominator;
-        finite &= std::isfinite(denominator) & std::isfinite(output[i]);
+        finite &= std::isfinite(denominator);
+        finite &= std::isfinite(output[i]);
     }
     return finite;
 }

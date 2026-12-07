@@ -335,14 +335,16 @@ void strided_regular(const ComponentsView& view,const FindBoundaryParameters& pa
     auto background=[&](T v){return parameters.background_representable &&
         static_cast<std::uint64_t>(v)==parameters.background_bits;};
     auto read=[&](std::ptrdiff_t offset){T v;std::memcpy(&v,static_cast<const char*>(view.data)+offset,sizeof(T));
-        if constexpr(Boolean)v=v!=0;return v;};
+        if constexpr(Boolean)v=v!=0;
+        return v;};
     std::array<std::size_t,8> axes{};for(std::size_t d=0;d<rank;++d)axes[d]=d;
     auto magnitude=[](std::ptrdiff_t s){return s<0?std::size_t(-(s+1))+1:std::size_t(s);};
     std::sort(axes.begin(),axes.begin()+rank,[&](auto a,auto b){
         const auto x=magnitude(view.strides[a]),y=magnitude(view.strides[b]);return x<y || (x==y && a<b);});
     const bool has_interior=std::all_of(view.shape.begin(),view.shape.end(),[](auto n){return n>=3;});
     auto offsets=[&](const std::vector<Delta>& neighbors){std::vector<std::ptrdiff_t> result;
-        if(has_interior)for(const auto& delta:neighbors){std::ptrdiff_t offset=0;for(std::size_t d=0;d<rank;++d)offset+=delta[d]*view.strides[d];result.push_back(offset);}return result;};
+        if(has_interior)for(const auto& delta:neighbors){std::ptrdiff_t offset=0;for(std::size_t d=0;d<rank;++d)offset+=delta[d]*view.strides[d];result.push_back(offset);}
+        return result;};
     const auto near_offsets=offsets(near),full_offsets=fused?std::vector<std::ptrdiff_t>{}:offsets(full);
     partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t){
         Position p{};auto word=begin;
@@ -354,7 +356,8 @@ void strided_regular(const ComponentsView& view,const FindBoundaryParameters& pa
                 bool interior=has_interior;
                 for(std::size_t d=0;d<rank && interior;++d)interior=p[d]>0 && p[d]+1<view.shape[d];
                 auto neighbor_offset=[&](const Delta& delta){auto offset=input_offset;
-                    for(std::size_t d=0;d<rank;++d)if((delta[d]<0 && p[d])||(delta[d]>0 && p[d]+1<view.shape[d]))offset+=delta[d]*view.strides[d];return offset;};
+                    for(std::size_t d=0;d<rank;++d)if((delta[d]<0 && p[d])||(delta[d]>0 && p[d]+1<view.shape[d]))offset+=delta[d]*view.strides[d];
+                    return offset;};
                 T minimum=sentinel,maximum=std::numeric_limits<T>::lowest(),inverted_min=sentinel;
                 for(std::size_t k=0;k<near.size();++k){
                     const auto value=read(interior?input_offset+near_offsets[k]:neighbor_offset(near[k]));

@@ -41,7 +41,8 @@ void bind_mark_boundaries(nb::module_& m){
     auto* descr = dtype.descr();
     Py_INCREF(descr);
     auto* result = PyArray_FromAny(value.ptr(), descr, 0, 0, NPY_ARRAY_FORCECAST, nullptr);
-    if(!result)throw nb::python_error();return nb::steal<slimcv::bindings::array>(result);
+    if(!result)throw nb::python_error();
+    return nb::steal<slimcv::bindings::array>(result);
  });
  m.def("mark_boundaries_prepare",[](const slimcv::bindings::array& image,bool subpixel,bool modern,int workers)->slimcv::bindings::array{
     auto v=view(image,true);

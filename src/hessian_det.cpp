@@ -127,7 +127,8 @@ bool hessian_det_approx_into(const void* input, PixelType type, double* output,
 bool hessian_det_from_fields_into(const void* const* input,void* output,std::size_t count,std::size_t n,bool single){
  if(n<2 || n>5)throw std::invalid_argument("determinant dimensions must be 2..5");
  if(count>std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/(n*n*sizeof(double)))throw std::overflow_error("determinant shape overflow");
- if(!count)return true;if(!input || !output)throw std::invalid_argument("nonnull determinant buffers required");
+ if(!count)return true;
+ if(!input || !output)throw std::invalid_argument("nonnull determinant buffers required");
  for(std::size_t f=0;f<n*(n+1)/2;++f)if(!input[f])throw std::invalid_argument("nonnull determinant field required");
  return single ? fields(input,static_cast<float*>(output),count,n) : fields(input,static_cast<double*>(output),count,n);
 }

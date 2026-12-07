@@ -17,7 +17,8 @@ std::vector<I> coordinates(I k,const std::vector<I>& s,bool f=false){
         auto a=f?j:s.size()-1-j;c[a]=k%s[a];k/=s[a];}return c;
 }
 I offset(const std::vector<I>& c,const std::vector<I>& strides){I v=0;
-    for(std::size_t a=0;a<c.size();++a)v+=c[a]*strides[a];return v;}
+    for(std::size_t a=0;a<c.size();++a)v+=c[a]*strides[a];
+    return v;}
 template<class T>T load(const T* p,I bytes){T v;std::memcpy(&v,reinterpret_cast<const char*>(p)+bytes,sizeof(T));return v;}
 // The existing crop traversal uses the same C-order odometer. Keep one index
 // per traversal and update the two offsets only on axis advance/carry.

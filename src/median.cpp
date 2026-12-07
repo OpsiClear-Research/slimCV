@@ -57,7 +57,8 @@ template<class T> T select(T* values,std::size_t count,std::size_t rank) {
     std::ptrdiff_t low=0,high=std::ptrdiff_t(count)-1;
     while(low<high){const auto pivot=values[low];auto left=low-1,right=high+1;
         for(;;){do --right;while(values[right]>pivot);do ++left;while(values[left]<pivot);
-            if(left>=right)break;std::swap(values[left],values[right]);}
+            if(left>=right)break;
+            std::swap(values[left],values[right]);}
         if(rank<=std::size_t(right))high=right;else low=right+1;
     }return values[rank];
 }
@@ -84,7 +85,8 @@ template<class T> class RankWindow {
         } else {
             while(2*i+1<length){auto child=2*i+1;
                 if(child+1<length && better(heap[child+1],heap[child],maximum))++child;
-                if(!better(heap[child],item,maximum))break;move(child);
+                if(!better(heap[child],item,maximum))break;
+                move(child);
             }
         }
         heap[i]=item;
@@ -331,7 +333,7 @@ template<class W> using MedianRowLoader=void(*)(const void*,PixelType,std::size_
 template<class W> MedianInfo run_nd(const void* input,PixelType source,void* output,PixelType target,
     const std::vector<std::size_t>& shape,const std::vector<std::size_t>& window,
     const std::vector<std::vector<std::size_t>>& coordinates,std::size_t rank,GaussianBorder border,
-    W constant,bool nd_rank,bool zero_strides,bool source_cval,bool unordered,bool negative_zero,
+    W constant,bool nd_rank,bool zero_strides,bool source_cval,[[maybe_unused]] bool unordered,[[maybe_unused]] bool negative_zero,
     std::size_t n,int workers,const MedianPadding& padding,MedianReader<W> read_at,
     MedianRowLoader<W> load_row,const W* singleton=nullptr) {
     const auto& ip=padding.input_pitches;
@@ -370,7 +372,9 @@ template<class W> MedianInfo run_nd(const void* input,PixelType source,void* out
         });
         return {};
     }
+#ifdef SLIMCV_AVX2
     const bool vectorize=!unordered && !negative_zero && coordinates.size()<=32;
+#endif
     const auto pp=pitches(padding.shape);
     std::vector<W> padded(padding.count);
     const auto width=padding.shape.back(),left=window.back()/2,right=window.back()-left-1;

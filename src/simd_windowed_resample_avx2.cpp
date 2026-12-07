@@ -3,7 +3,7 @@
 #ifdef SLIMCV_AVX2
 #include <immintrin.h>
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on, push)
 #pragma fp_contract(off)
 #elif defined(__clang__)
@@ -92,7 +92,7 @@ std::size_t resample_vert_f32_avx2(const float* src, float* dst, std::size_t wid
 
 }  // namespace slimcv::detail
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(pop)
 #endif
 #endif

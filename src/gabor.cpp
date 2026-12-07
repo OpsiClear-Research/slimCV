@@ -9,7 +9,7 @@
 namespace slimcv {
 namespace {
 void kernel_into(void* output,bool single,std::size_t height,std::size_t width,
-                       const GaborParameters& p,bool accurate) {
+                       const GaborParameters& p,[[maybe_unused]] bool accurate) {
     const auto limit=std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/(2*sizeof(double));
     if(!output || !height || !width || height%2!=1 || width%2!=1 || width>limit || height>limit/width)
         throw std::invalid_argument("nonempty odd Gabor dimensions and a valid output buffer required");

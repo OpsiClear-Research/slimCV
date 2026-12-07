@@ -59,7 +59,9 @@ void map_array_into(const MapArrayInput& input,MapArrayOutput output,int workers
     for(std::size_t k=0;k<input.key_count;++k){const auto key=input.keys[k]&mask;low=std::min(low,key);high=std::max(high,key);}
     const auto range=high-low;
     const bool dense=input.key_count && range<65536 && range+1<=std::max<std::size_t>(input.count,256);
-        const bool vectorized=has_avx2();
+#ifdef SLIMCV_AVX2
+    const bool vectorized=has_avx2();
+#endif
     const auto threads=input.count>=parallel_min?workers:1;
     if(dense) {
         const auto cells=std::size_t(range+1),slot=std::max<std::size_t>(bytes,4);

@@ -16,6 +16,7 @@ on:
       - 'src/fft_angle*'
       - 'src/simd_*'
       - 'tests/test_formal_runner.py'
+      - 'tests/test_llvm_ir_range.py'
       - 'tests/test_repo_contracts.py'
       - 'tests/test_verify_tool.py'
       - 'tests/test_verification_profiles.py'
@@ -36,6 +37,7 @@ on:
       - 'src/fft_angle*'
       - 'src/simd_*'
       - 'tests/test_formal_runner.py'
+      - 'tests/test_llvm_ir_range.py'
       - 'tests/test_repo_contracts.py'
       - 'tests/test_verify_tool.py'
       - 'tests/test_verification_profiles.py'
@@ -66,7 +68,7 @@ jobs:
       - name: Test verification runners, receipts, and repository contracts
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: pytest -q tests/test_formal_runner.py tests/test_repo_contracts.py tests/test_verify_tool.py tests/test_verification_profiles.py tests/test_release_receipts.py
+        run: pytest -q tests/test_formal_runner.py tests/test_llvm_ir_range.py tests/test_repo_contracts.py tests/test_verify_tool.py tests/test_verification_profiles.py tests/test_release_receipts.py
       - name: Run Lean 4 + LLVM-IR/Z3 proofs and source pins
         run: |
           python formal/run_formal.py --all --require-tools --receipt build/verify-receipts/formal-verify.json

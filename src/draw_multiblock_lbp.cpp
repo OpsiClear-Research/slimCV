@@ -3,9 +3,9 @@
 #include <slimcv/draw_multiblock_lbp.hpp>
 #include "execution.hpp"
 #include "half.hpp"
+#include "simd_environment.hpp"
 #include <cfenv>
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -14,7 +14,9 @@
 #include <emmintrin.h>
 #define LBP_SSE2 1
 #endif
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 namespace slimcv { namespace {
 std::size_t count(const std::vector<std::ptrdiff_t>& shape) {
     std::size_t n=1;for(auto s:shape){if(s<0)throw std::invalid_argument("negative LBP dimension");if(s&&n>std::size_t(PTRDIFF_MAX)/std::size_t(s))throw std::overflow_error("LBP shape overflow");n*=std::size_t(s);}return n;
@@ -26,7 +28,8 @@ template<class T> std::vector<T> pack(const MultiblockLbpInput& in){
     if(in.image.itemsize!=sizeof(T))throw std::invalid_argument("LBP input itemsize mismatch");
     const auto n=count(in.image.shape);std::vector<T> a(n);std::vector<CropSlice> slices;std::vector<std::ptrdiff_t> strides(in.image.shape.size());std::ptrdiff_t stride=sizeof(T);
     for(std::size_t k=in.image.shape.size();k-->0;){strides[k]=stride;if(in.image.shape[k]&&stride>PTRDIFF_MAX/in.image.shape[k])throw std::overflow_error("LBP copy span overflow");stride*=in.image.shape[k];}
-    for(auto s:in.image.shape)slices.push_back({0,s});crop_copy_into(in.image,slices,a.data(),strides);
+    for(auto s:in.image.shape)slices.push_back({0,s});
+    crop_copy_into(in.image,slices,a.data(),strides);
     if(in.byte_swapped&&sizeof(T)>1)for(auto& value:a){auto* p=reinterpret_cast<unsigned char*>(&value);std::reverse(p,p+sizeof(T));}
     return a;
 }
@@ -57,7 +60,8 @@ void sum64(const double* a,const double* b,double* out,std::size_t n,bool simd){
     for(;k<n;++k)out[k]=a[k]+b[k];
 }
 std::size_t color_index(std::size_t flat,const std::vector<std::ptrdiff_t>& patch,const MultiblockLbpColor& color){
-    if(color.shape.size()>patch.size())throw std::invalid_argument("LBP color cannot broadcast");std::size_t index=0,stride=1;
+    if(color.shape.size()>patch.size())throw std::invalid_argument("LBP color cannot broadcast");
+    std::size_t index=0,stride=1;
     for(std::size_t k=patch.size();k-->0;){auto dim=std::size_t(patch[k]);auto coord=dim?flat%dim:0;if(dim)flat/=dim;
         if(k+color.shape.size()>=patch.size()){auto s=color.shape[k+color.shape.size()-patch.size()];if(s!=1&&s!=patch[k])throw std::invalid_argument("LBP color cannot broadcast");if(s!=1)index+=coord*stride;stride*=std::size_t(s);}}
     return index;
@@ -73,7 +77,12 @@ MultiblockLbpImage draw_multiblock_lbp(const MultiblockLbpInput& in,const Multib
     else switch(in.type){
     case PixelType::float32:result.float32=pack<float>(in);break;
     case PixelType::float64:converted=pack<double>(in);break;
-    case PixelType::boolean:{auto words=pack<std::uint8_t>(in);converted.resize(n);for(std::size_t k=0;k<n;++k)converted[k]=words[k]!=0?1.:0.;break;}
+    case PixelType::boolean: {
+        auto words=pack<std::uint8_t>(in);
+        converted.resize(n);
+        for(std::size_t k=0;k<n;++k)converted[k]=words[k]!=0?1.:0.;
+        break;
+    }
     case PixelType::uint8:converted=normalized<std::uint8_t>(in);break;case PixelType::int8:converted=normalized<std::int8_t>(in);break;
     case PixelType::uint16:converted=normalized<std::uint16_t>(in);break;case PixelType::int16:converted=normalized<std::int16_t>(in);break;
     case PixelType::uint32:converted=normalized<std::uint32_t>(in);break;case PixelType::int32:converted=normalized<std::int32_t>(in);break;
@@ -84,7 +93,7 @@ MultiblockLbpImage draw_multiblock_lbp(const MultiblockLbpInput& in,const Multib
     else result.float64=std::move(converted);
     result.is_half=in.half;
     if(p.prepare_only){if(result.is_half){result.float16.resize(total);for(std::size_t k=0;k<total;++k)result.float16[k]=detail::encode_half(result.float32[k]);}return result;}
-    bool simd=p.simd&&std::getenv("SLIMCV_DISABLE_SIMD")==nullptr;
+    bool simd=p.simd&&detail::simd_enabled_by_environment();
 #ifdef LBP_SSE2
     result.sse2_enabled=simd;
 #else
@@ -126,7 +135,8 @@ double read_word(const MultiblockLbpFloatView& v,std::ptrdiff_t offset){
 void write_word(const MultiblockLbpFloatView& v,std::ptrdiff_t offset,double value){
     unsigned char b[8];const auto n=v.image.itemsize;
     if(n==2){auto x=detail::encode_half(float(value));std::memcpy(b,&x,2);}else if(n==4){float x=float(value);std::memcpy(b,&x,4);}else if(n==8)std::memcpy(b,&value,8);else throw std::invalid_argument("LBP floating width");
-    if(v.swapped)std::reverse(b,b+n);std::memcpy(const_cast<unsigned char*>(static_cast<const unsigned char*>(v.image.data))+offset,b,n);
+    if(v.swapped)std::reverse(b,b+n);
+    std::memcpy(const_cast<unsigned char*>(static_cast<const unsigned char*>(v.image.data))+offset,b,n);
 }
 }
 unsigned multiblock_lbp_binary(const MultiblockLbpFloatView& a,const MultiblockLbpFloatView& b,const MultiblockLbpFloatView& out,bool plus){
@@ -140,7 +150,7 @@ unsigned multiblock_lbp_binary(const MultiblockLbpFloatView& a,const MultiblockL
 #ifdef LBP_SSE2
     auto packed=[](const MultiblockLbpFloatView& v){std::ptrdiff_t stride=std::ptrdiff_t(v.image.itemsize);for(std::size_t d=v.image.shape.size();d-->0;){if(v.image.shape[d]>1&&v.image.strides[d]!=stride)return false;stride*=v.image.shape[d];}return !v.swapped;};
     const bool scalar_a=a.image.shape.empty(),scalar_b=b.image.shape.empty();
-    if(std::getenv("SLIMCV_DISABLE_SIMD")==nullptr&&packed(a)&&packed(b)&&packed(out)&&a.image.itemsize==out.image.itemsize&&b.image.itemsize==out.image.itemsize&&(scalar_a||a.image.shape==out.image.shape)&&(scalar_b||b.image.shape==out.image.shape)){
+    if(detail::simd_enabled_by_environment()&&packed(a)&&packed(b)&&packed(out)&&a.image.itemsize==out.image.itemsize&&b.image.itemsize==out.image.itemsize&&(scalar_a||a.image.shape==out.image.shape)&&(scalar_b||b.image.shape==out.image.shape)){
         if(out.image.itemsize==8){const auto* x=static_cast<const double*>(a.image.data);const auto* y=static_cast<const double*>(b.image.data);auto* z=const_cast<double*>(static_cast<const double*>(out.image.data));for(;k+2<=n;k+=2){const auto xx=scalar_a?_mm_set1_pd(read_word(a,0)):_mm_loadu_pd(x+k),yy=scalar_b?_mm_set1_pd(read_word(b,0)):_mm_loadu_pd(y+k);_mm_storeu_pd(z+k,plus?_mm_add_pd(xx,yy):_mm_mul_pd(xx,yy));}}
         else if(out.image.itemsize==4){const auto* x=static_cast<const float*>(a.image.data);const auto* y=static_cast<const float*>(b.image.data);auto* z=const_cast<float*>(static_cast<const float*>(out.image.data));for(;k+4<=n;k+=4){const auto xx=scalar_a?_mm_set1_ps(float(read_word(a,0))):_mm_loadu_ps(x+k),yy=scalar_b?_mm_set1_ps(float(read_word(b,0))):_mm_loadu_ps(y+k);_mm_storeu_ps(z+k,plus?_mm_add_ps(xx,yy):_mm_mul_ps(xx,yy));}}
     }

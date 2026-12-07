@@ -119,7 +119,8 @@ Number number(const ReconstructionView& v,std::size_t i) {
     case ReconstructionType::float16: {
         n.integral=false;n.float_bits=16;auto e=(u>>10)&31,frac=u&1023;
         n.f=e==31 ? (frac ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity()) : e ? std::ldexp(double(1024+frac),int(e)-25) : std::ldexp(double(frac),-24);
-        if(u&32768)n.f=-n.f;break;
+        if(u&32768)n.f=-n.f;
+        break;
     }
     case ReconstructionType::float32:{std::uint32_t x=std::uint32_t(u);float f;std::memcpy(&f,&x,4);n.integral=false;n.float_bits=32;n.f=f;break;}
     case ReconstructionType::float64:n.integral=false;n.float_bits=64;std::memcpy(&n.f,&u,8);break;
@@ -191,7 +192,8 @@ template<class T> T canonical(T v,ReconstructionZero z) {
 template<class T> std::uint64_t key(T v,bool erosion) {
     using U=typename std::conditional<sizeof(T)==4,std::uint32_t,std::uint64_t>::type;
     U u;std::memcpy(&u,&v,sizeof(T));const U sign=U(1)<<(sizeof(T)*8-1);u=(u&sign) ? ~u : u^sign;
-    if(erosion)u=~u;return u;
+    if(erosion)u=~u;
+    return u;
 }
 unsigned bit_width(std::uint64_t u) {unsigned n=0;if(u>>32){u>>=32;n+=32;}if(u>>16){u>>=16;n+=16;}if(u>>8){u>>=8;n+=8;}if(u>>4){u>>=4;n+=4;}if(u>>2){u>>=2;n+=2;}if(u>>1){u>>=1;++n;}return n+unsigned(u!=0);}
 template<class T> struct Queue {

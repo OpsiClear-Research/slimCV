@@ -245,13 +245,13 @@ void bind_geometry(nb::module_& t) {
                         ")";
              })
         .def("__getattr__",
-             [error, hint](Failure& f, std::string name) {
+             [error](Failure& f, std::string name) {
                  PyErr_SetString(error.ptr(), ("FailedEstimation has no attribute '" + name + "'. " +
                                                f.message + "\n\nHint: " + hint)
                                                   .c_str());
                  throw nb::python_error();
              })
-        .def("__call__", [error, hint](Failure& f, nb::args, nb::kwargs) {
+        .def("__call__", [error](Failure& f, nb::args, nb::kwargs) {
             PyErr_SetString(
                 error.ptr(),
                 ("FailedEstimation is not callable. " + f.message + "\n\nHint: " + hint).c_str());

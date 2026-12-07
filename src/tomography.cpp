@@ -21,7 +21,7 @@
 #if defined(SLIMCV_AVX2) && (defined(_M_X64) || defined(__x86_64__))
 #include <immintrin.h>
 #define SLIMCV_TOMOGRAPHY_SIMD
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
 #define SLIMCV_TOMOGRAPHY_AVX2 __declspec(noinline)
 #else
 #define SLIMCV_TOMOGRAPHY_AVX2 __attribute__((target("avx2"), noinline))
@@ -413,10 +413,10 @@ void project_ray(const T* image, T* update, int size, double cosine, double sine
     const auto [col_begin, col_end] = axis_span<true, false>(end, T(1), T(size - 1), col_at);
     const int begin = std::max(row_begin, col_begin);
     const int stop = std::max(begin, std::min(row_end, col_end));
-    const auto forward = [&]<bool Interior, class U>(std::bool_constant<Interior>, const U* pixels,
+    const auto forward = [&]<bool Interior, class U>(std::bool_constant<Interior>, [[maybe_unused]] const U* pixels,
                                                      int first, int last) {
-        constexpr bool packed = Interior && vector_taps && std::same_as<U, double>;
 #ifdef SLIMCV_TOMOGRAPHY_SIMD
+        constexpr bool packed = Interior && vector_taps && std::same_as<U, double>;
         __m128d sums;
         if constexpr (packed) sums = _mm_set_pd(norm, total);
 #endif
@@ -471,9 +471,11 @@ void project_ray(const T* image, T* update, int size, double cosine, double sine
     forward(std::true_type{}, image, begin, stop);
     forward(std::false_type{}, image, stop, end);
     const T deviation = norm > T(0) ? -(total - projection) / norm : T(0);
-    const auto back = [&]<bool Interior, class U>(std::bool_constant<Interior>, U* destination,
+    const auto back = [&]<bool Interior, class U>(std::bool_constant<Interior>, [[maybe_unused]] U* destination,
                                                   int first, int last) {
+#ifdef SLIMCV_TOMOGRAPHY_SIMD
         constexpr bool packed = Interior && vector_taps && std::same_as<U, double>;
+#endif
         for (int k = first; k < last; ++k) {
             const auto& sample = samples[k];
             const auto base = sample.base;

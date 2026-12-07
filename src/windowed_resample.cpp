@@ -12,7 +12,7 @@
 #include <type_traits>
 #include <vector>
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on, push)
 #pragma fp_contract(off)
 #elif defined(__clang__)
@@ -618,6 +618,6 @@ void windowed_resample_into(const void* src, void* dst, PixelType type,
 
 }  // namespace slimcv
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(pop)
 #endif

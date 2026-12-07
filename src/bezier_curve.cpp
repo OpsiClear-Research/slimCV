@@ -111,7 +111,7 @@ struct Builder {
         Int vc=c0-2*c1+c2,vr=r0-2*r1+r2;
         double dc=double(c0-c1),dr=double(r0-r1),ww,t,q;
         if(dc*double(c2-c1)>0) {
-            if(dr*double(r2-r1)) {
+            if(dr*double(r2-r1) != 0.0) {
                 if(std::abs(dc*double(vr))>std::abs(dr*double(vc))) {
                     c0=c2;c2=static_cast<Int>(dc+double(c1));r0=r2;r2=static_cast<Int>(dr+double(r1));
                 }

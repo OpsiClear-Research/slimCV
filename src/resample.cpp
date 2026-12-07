@@ -183,7 +183,7 @@ template<class Input,class Output,bool Boolean=false> void sample_into(const Inp
     std::array<const ZoomPoint*,64> local;
     std::vector<const ZoomPoint*> scratch;
     if(threads>1 || rank>local.size())scratch.resize(std::size_t(threads)*rank);
-    (void)source;(void)target;
+    (void)source;(void)target;(void)options;
     #ifdef SLIMCV_AVX2
     const bool vectorized=options.allow_simd && has_avx2();
     const auto outer_corners=plan.corners/std::size_t(plan.order+1);

@@ -117,7 +117,6 @@ template<class M,class C,class W> typename M::R ciede2000_distance(
 template<class M,class W> typename M::R weighted_distance(typename M::R (&a)[3],typename M::R (&b)[3],
     DistanceMetric metric,const DistanceParameters& p,bool promoted_cmc,bool legacy_ciede2000,
     const DistanceSecondChroma<M>* second_chroma=nullptr) {
-    using R=typename M::R;
     const auto one=M::c(1);
     const auto L1=a[0],L2=b[0];
     auto C1=M::hypot(a[1],a[2]);

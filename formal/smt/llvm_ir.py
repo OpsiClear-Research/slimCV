@@ -155,6 +155,60 @@ class Value:
         return pack(self.lanes)
 
 
+@dataclass(frozen=True)
+class ValueAttrs:
+    noundef: bool
+    bounds: tuple | None
+
+    def apply(self, value):
+        if self.bounds is not None:
+            lo, hi = self.bounds
+            valid = tuple(z3.And(ok, z3.ULT(x - lo, hi - lo))
+                          for x, ok in zip(value.lanes, value.valid))
+            value = Value(value.ty, value.lanes, valid)
+        return value, z3.And(*value.valid) if self.noundef else True
+
+
+def read_attributes(text, ty):
+    """Read leading parameter/return attributes, leaving the operand intact."""
+    noundef = False
+    bounds = None
+    while match := re.match(r"(noundef|zeroext|signext|inreg|range\(([^()]*)\))(?=\s|$)\s*", text):
+        text = text[match.end():]
+        if match[1] == "noundef":
+            noundef = True
+        elif match[2] is not None:
+            parts = operands(match[2])
+            if len(parts) != 2 or bounds is not None:
+                raise IRError(f"malformed range attribute {match[1]}")
+            bound_type, lo = read_type(parts[0])
+            if not ty.atom.startswith("i") or bound_type != Type(ty.atom):
+                raise IRError(f"range type {bound_type} does not match integer lanes of {ty}")
+            limits = (lo, parts[1])
+            if not all(re.fullmatch(r"-?\d+|true|false", token) for token in limits):
+                raise IRError(f"expected integer range bounds in {match[1]}")
+            bounds = tuple(literal(bound_type, token, {}).bits for token in limits)
+            if bounds[0].as_long() == bounds[1].as_long():
+                raise IRError(f"equal range bounds in {match[1]}")
+    return ValueAttrs(noundef, bounds), text
+
+
+def return_type(text, *, definition=False):
+    match = re.search(rf"(?<!\S)({_TYPE})$", text)
+    if not match:
+        raise IRError(f"expected return type in {text!r}")
+    ty, _ = read_type(match[1])
+    prefix = text[:match.start()].strip()
+    if definition:
+        # Linkage, visibility and calling convention precede return attributes.
+        first = re.search(r"\b(?:noundef|range)\b", prefix)
+        prefix = prefix[first.start():] if first else ""
+    attrs, rest = read_attributes(prefix, ty)
+    if rest:
+        raise IRError(f"unsupported return attributes {rest!r}")
+    return ty, attrs
+
+
 def choose(condition, yes, no):
     if yes.ty != no.ty:
         raise IRError("type mismatch at control-flow join")
@@ -451,19 +505,19 @@ def instruction(text, env):
             valid.append(z3.And(ok, guards[i]))
         return Value(Type(a.ty.atom, mask.ty.count), tuple(words), tuple(valid)), True
     if op == "call":
-        match = re.fullmatch(rf"(?:noundef )?({_TYPE}) @(llvm\.[\w.]+)\((.*)\)(?: #\d+)?", rest)
+        match = re.fullmatch(r"([^@]+) @(llvm\.[\w.]+)\((.*)\)(?: #\d+)?", rest)
         if not match:
             raise IRError(f"expected an inlined function or supported intrinsic in {text}")
-        result_type, _ = read_type(match[1])
+        result_type, result_attrs = return_type(match[1])
         args, safety = [], []
         for part in operands(match[3]):
             ty, arg = read_type(part)
-            defined_arg = arg.startswith("noundef ")
-            value = literal(ty, arg.removeprefix("noundef "), env)
-            if defined_arg:
-                safety.extend(value.valid)
+            attrs, token = read_attributes(arg, ty)
+            value, safe = attrs.apply(literal(ty, token, env))
             args.append(value)
-        return intrinsic(match[2], result_type, args), z3.And(*safety)
+            safety.append(safe)
+        result, safe = result_attrs.apply(intrinsic(match[2], result_type, args))
+        return result, z3.And(safe, *safety)
     if op == "freeze":
         value = typed(rest, env)
         lanes = tuple(z3.If(ok, x, z3.FreshConst(x.sort(), "frozen"))
@@ -483,21 +537,22 @@ class Execution:
 
 class Function:
     def __init__(self, ir, name):
-        pattern = rf"^define [^\n]*?({_TYPE}) @{re.escape(name)}\(([^\n]*)\)[^{{\n]*\{{\s*\n(.*?)^}}"
+        pattern = (rf"^define ([^@\n]+) @{re.escape(name)}\(((?:[^()\n]|\([^()\n]*\))*)\)"
+                   rf"[^{{\n]*\{{\s*\n(.*?)^}}")
         match = re.search(pattern, ir, re.M | re.S)
         if not match:
             raise IRError(f"missing LLVM definition @{name}")
         self.name = name
-        self.result, _ = read_type(match[1])
+        self.result, self.result_attrs = return_type(match[1], definition=True)
         self.args = []
         for part in operands(match[2]) if match[2].strip() else []:
             ty, arg = read_type(part)
-            arg_match = re.fullmatch(rf"(?:(?:noundef|zeroext|signext|inreg) )*(%{_NAME})", arg)
-            if not arg_match:
+            attrs, token = read_attributes(arg, ty)
+            if not re.fullmatch(rf"%{_NAME}", token):
                 raise IRError(f"unsupported parameter {part!r} in @{name}")
-            self.args.append((arg_match[1], ty))
+            self.args.append((token, ty, attrs))
         blocks = {}
-        current = str(sum(k[1:].isdigit() for k, _ in self.args))
+        current = str(sum(k[1:].isdigit() for k, _, _ in self.args))
         for line in match[3].splitlines():
             line = line.partition(";")[0].strip()
             if not line:
@@ -559,6 +614,7 @@ class Function:
             value = typed(end[4:], env)
             if value.ty != self.result:
                 raise IRError(f"wrong return type in @{self.name}")
+            value, _ = self.result_attrs.apply(value)
             return [], (z3.And(reach, *value.valid), value.bits)
         if end == "unreachable":
             return [], None
@@ -579,10 +635,12 @@ class Function:
         if len(args) != len(self.args):
             raise IRError(f"wrong number of arguments to @{self.name}")
         env = {}
-        for (name, ty), raw in zip(self.args, args):
+        safety = []
+        for (name, ty, attrs), raw in zip(self.args, args):
             word = bv(raw, ty.count * ty.width) if isinstance(raw, int) else raw
-            env[name] = Value.from_bits(ty, word)
-        start = [(None, z3.BoolVal(True))]
+            env[name], safe = attrs.apply(Value.from_bits(ty, word))
+            safety.append(safe)
+        start = [(None, z3.simplify(z3.And(*safety)))]
         exits = []
         if self.order is not None:
             incoming = {self.entry: start}

@@ -181,7 +181,8 @@ ConsumerCounts consumer_count(const std::intptr_t* input,std::size_t count) {
 #ifdef SLIMCV_AVX2
                 if(has_avx2())n=simd::components_equal_prefix(input+i,end-i,&value,sizeof(value));
 #endif
-                while(i+n<end && input[i+n]==value)++n;counts[std::size_t(value)]+=std::intptr_t(n);i+=n;
+                while(i+n<end && input[i+n]==value)++n;
+                counts[std::size_t(value)]+=std::intptr_t(n);i+=n;
             }
         });
         result.keys.resize(bins);result.sizes.resize(bins);
@@ -214,9 +215,7 @@ void consumer_filter_into(const std::intptr_t* labels,const ConsumerCounts& coun
     }
 #endif
     raster(out,[&](auto i,char* p) {
-        const auto key=std::uint64_t(labels[i]);std::intptr_t size=0;
-        if(dense) {if(key<counts.sizes.size())size=counts.sizes[std::size_t(key)];}
-        else {const auto found=std::lower_bound(counts.keys.begin(),counts.keys.end(),key);if(found!=counts.keys.end() && *found==key)size=counts.sizes[std::size_t(found-counts.keys.begin())];}
+        const auto size=size_of(std::uint64_t(labels[i]));
         if(double(size)<=threshold)zero_word<T>(p,out.itemsize);
     });
     });

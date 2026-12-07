@@ -123,7 +123,8 @@ bool compare(CompareInput first,CompareInput second,void* output,std::size_t cou
                 return;
             }
             if(method!=CompareMethod::checkerboard){
-                if(!span(offset(first,begin),offset(second,begin),static_cast<unsigned char*>(output)+begin*output_size,end-begin,output_type,method))refused.store(true);return;
+                if(!span(offset(first,begin),offset(second,begin),static_cast<unsigned char*>(output)+begin*output_size,end-begin,output_type,method))refused.store(true);
+                return;
             }
             const auto covered_rows=grid.row_tiles&&grid.column_tiles?grid.row_step*grid.row_tiles:0;
             for(auto row=begin;row<end;++row){
