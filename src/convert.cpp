@@ -241,6 +241,16 @@ template<class Input, class Output> ConversionInfo convert(const Input* p, Outpu
          std::is_same_v<Output, double>);
     if constexpr (!hot_pair) {
         return run_convert_erased(p, out, n, type_id<Input>(), type_id<Output>(), info, track, &convert_tail<Input, Output>);
+    } else if (threads == 1 && !track) {
+        std::size_t consumed = 0;
+        ConversionInfo status;
+#ifdef SLIMCV_AVX2
+        if (has_avx2() && !info.nan_to_integer)
+            consumed = simd::convert(p, out, n, type_id<Input>(), type_id<Output>(),
+                                     info.downcast_without_scaling, status);
+#endif
+        convert_tail<Input, Output>(p, out, consumed, n, info, status);
+        return info;
     } else {
         const auto slots = track ? static_cast<std::size_t>(threads) : 0;
         std::vector<unsigned char> overflows(slots), underflows(slots), invalids(slots);

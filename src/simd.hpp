@@ -140,6 +140,7 @@ bool gamma_simple(const float*, float*, std::size_t, double, double);
 bool gamma_simple(const double*, double*, std::size_t, double, double);
 bool exposure(const float*, float*, std::size_t, int, double, double, bool);
 bool exposure(const double*, double*, std::size_t, int, double, double, bool);
+std::size_t convert_f64_to_bool_avx2(const double*, unsigned char*, std::size_t) noexcept;
 std::size_t convert(const void*, void*, std::size_t, PixelType, PixelType, bool, ConversionInfo&);
 #endif
 }

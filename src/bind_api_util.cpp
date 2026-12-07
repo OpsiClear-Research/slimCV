@@ -82,9 +82,12 @@ nb::object convert(const array& a, int target, bool force_copy) {
     auto dt = nb::steal<dtype>((PyObject*)PyArray_DescrFromType(target));
     const auto output_type = b::pixel_type(dt);
     const bool fortran = (in.flags() & array::f_style) && !(in.flags() & array::c_style);
-    if (fortran)
-        in = b::as_array(in.attr("ravel")("K"));
-    in = contiguous(in, in.dtype().num());
+    const bool native_aligned = (in.flags() & NPY_ARRAY_ALIGNED) && b::is_native_byteorder(in.dtype());
+    if (!(native_aligned && ((in.flags() & array::c_style) || fortran))) {
+        if (fortran)
+            in = b::as_array(in.attr("ravel")("K"));
+        in = contiguous(in, in.dtype().num());
+    }
     auto out = fortran ? b::empty_f_array(dt, a.shape(), int(a.ndim()), true)
                        : b::empty_c_array(dt, a.shape(), int(a.ndim()));
     ConversionInfo info;

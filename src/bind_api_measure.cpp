@@ -7,6 +7,7 @@
 #include "euler_number.hpp"
 #include "perimeter.hpp"
 #include "perimeter_crofton.hpp"
+#include "polygon.hpp"
 #include "shannon_entropy.hpp"
 #include "spline_detail.hpp"
 #include "subdivide_polygon_simd.hpp"
@@ -77,7 +78,13 @@ b::array array(nb::handle value) {
     return a;
 }
 object memoryview_array(nb::handle value) {
-    return np().attr("asarray")(builtins().attr("memoryview")(value));
+    auto mv = nb::steal<object>(PyMemoryView_FromObject(value.ptr()));
+    if (!mv.is_valid())
+        throw nb::python_error();
+    auto view = nb::steal<object>(PyArray_FromAny(mv.ptr(), nullptr, 0, 0, 0, nullptr));
+    if (!view.is_valid())
+        throw nb::python_error();
+    return view;
 }
 object not_implemented(const char *msg) {
     PyErr_SetString(PyExc_NotImplementedError, msg);
@@ -173,6 +180,66 @@ object shannon_entropy(object image, object base) {
 
 object points_in_poly(object points, object verts) {
     auto p = array(points), v = array(verts);
+    if (b::is_exact_ndarray(p) && b::is_exact_ndarray(v) && p.ndim() == 2 && v.ndim() == 2 &&
+        p.shape(1) >= 2 && v.shape(1) >= 2 && p.dtype().num() == NPY_DOUBLE &&
+        v.dtype().num() == NPY_DOUBLE && (p.flags() & NPY_ARRAY_ALIGNED) &&
+        (v.flags() & NPY_ARRAY_ALIGNED) && b::is_native_byteorder(p.dtype()) &&
+        b::is_native_byteorder(v.dtype())) {
+        const Py_ssize_t count = p.shape(0), verts_n = v.shape(0);
+        if (verts_n == 0 && count != 0)
+            throw nb::value_error("polygon vertices must be nonempty for nonempty work");
+
+        auto copy_cols = [](const b::array &src, Py_ssize_t rows, double *x_out, double *y_out) {
+            if (rows <= 0)
+                return;
+            const Py_ssize_t s0 = src.strides(0), s1 = src.strides(1);
+            if (s0 == Py_ssize_t(2 * sizeof(double)) && s1 == Py_ssize_t(sizeof(double))) {
+                const auto *d = static_cast<const double *>(src.data());
+                for (Py_ssize_t i = 0; i < rows; ++i) {
+                    x_out[i] = d[2 * i];
+                    y_out[i] = d[2 * i + 1];
+                }
+            } else {
+                const auto *bytes = static_cast<const char *>(src.data());
+                for (Py_ssize_t i = 0; i < rows; ++i) {
+                    x_out[i] = *reinterpret_cast<const double *>(bytes + i * s0);
+                    y_out[i] = *reinterpret_cast<const double *>(bytes + i * s0 + s1);
+                }
+            }
+        };
+
+        double px_stack[512], py_stack[512], vx_stack[64], vy_stack[64];
+        std::vector<double> px_heap, py_heap, vx_heap, vy_heap;
+        double *px = px_stack, *py = py_stack, *vx = vx_stack, *vy = vy_stack;
+        if (count > 512) {
+            px_heap.resize(std::size_t(count));
+            py_heap.resize(std::size_t(count));
+            px = px_heap.data();
+            py = py_heap.data();
+        }
+        if (verts_n > 64) {
+            vx_heap.resize(std::size_t(verts_n));
+            vy_heap.resize(std::size_t(verts_n));
+            vx = vx_heap.data();
+            vy = vy_heap.data();
+        }
+        copy_cols(p, count, px, py);
+        copy_cols(v, verts_n, vx, vy);
+
+        b::array_t<bool> output(count);
+        if (count > 0) {
+            const int workers = b::current_workers();
+            const d::PolygonView poly{vx, vy, std::size_t(verts_n)};
+            auto *out = reinterpret_cast<std::uint8_t *>(output.mutable_data());
+            if (workers > 1 || std::size_t(count) * std::size_t(verts_n) >= 4096) {
+                nb::gil_scoped_release release;
+                d::points_in_poly(poly, px, py, std::size_t(count), out, workers);
+            } else {
+                d::points_in_poly(poly, px, py, std::size_t(count), out, workers);
+            }
+        }
+        return memoryview_array(output);
+    }
     auto column = [](const b::array &a, int i) {
         return a[nb::make_tuple(all(), i)].attr("astype")("float64");
     };

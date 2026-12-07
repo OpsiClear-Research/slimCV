@@ -27,10 +27,14 @@ void labels4(const detail::PolygonView& polygon,__m256d x,__m256d y,std::uint8_t
         vertices=_mm256_or_pd(vertices,vertex);
         active=_mm256_andnot_pd(vertex,active);
         if (!_mm256_movemask_pd(active)) break;
-        auto straddles=_mm256_and_pd(active,_mm256_xor_pd(_mm256_cmp_pd(y0,zero,_CMP_GT_OQ),_mm256_cmp_pd(y1,zero,_CMP_GT_OQ)));
-        right=_mm256_xor_pd(right,_mm256_and_pd(straddles,_mm256_cmp_pd(crossing(x0,y0,x1,y1,straddles),zero,_CMP_GT_OQ)));
-        straddles=_mm256_and_pd(active,_mm256_xor_pd(_mm256_cmp_pd(y0,zero,_CMP_LT_OQ),_mm256_cmp_pd(y1,zero,_CMP_LT_OQ)));
-        left=_mm256_xor_pd(left,_mm256_and_pd(straddles,_mm256_cmp_pd(crossing(x0,y0,x1,y1,straddles),zero,_CMP_LT_OQ)));
+        const auto straddles_r=_mm256_and_pd(active,_mm256_xor_pd(_mm256_cmp_pd(y0,zero,_CMP_GT_OQ),_mm256_cmp_pd(y1,zero,_CMP_GT_OQ)));
+        const auto straddles_l=_mm256_and_pd(active,_mm256_xor_pd(_mm256_cmp_pd(y0,zero,_CMP_LT_OQ),_mm256_cmp_pd(y1,zero,_CMP_LT_OQ)));
+        const auto straddles=_mm256_or_pd(straddles_r,straddles_l);
+        if (_mm256_movemask_pd(straddles)) {
+            const auto cross=crossing(x0,y0,x1,y1,straddles);
+            right=_mm256_xor_pd(right,_mm256_and_pd(straddles_r,_mm256_cmp_pd(cross,zero,_CMP_GT_OQ)));
+            left=_mm256_xor_pd(left,_mm256_and_pd(straddles_l,_mm256_cmp_pd(cross,zero,_CMP_LT_OQ)));
+        }
         x1=x0; y1=y0;
     }
     const unsigned vertex_bits=unsigned(_mm256_movemask_pd(vertices));

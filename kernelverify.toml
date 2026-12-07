@@ -47,3 +47,8 @@ ctest --test-dir "{tmpdir}/asan" --output-on-failure \
   -R "^(pixel_ops_native|bezier_curve_native|graph_algebra_proof|profile_coordinates_native)"
 """]
 env = { ASAN_OPTIONS = "detect_leaks=0", UBSAN_OPTIONS = "print_stacktrace=1:halt_on_error=1" }
+
+[performance]
+commands = [
+  ["{python}", "formal/verify_perf.py", "--receipt", "build/verify-receipts/perf-verify.json"],
+]

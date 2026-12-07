@@ -54,11 +54,6 @@ template<class T> void bounds16(const T* p, std::size_t n, double& low, double& 
     low = double(*std::min_element(minima,minima+16)); high = double(*std::max_element(maxima,maxima+16));
     for (; i < n; ++i) { low = std::min(low,double(p[i])); high = std::max(high,double(p[i])); }
 }
-__m128i compare_double(const double* p) {
-    const auto compare = _mm256_castpd_si256(_mm256_cmp_pd(_mm256_loadu_pd(p),_mm256_set1_pd(0.5),_CMP_GT_OQ));
-    const auto lanes = _mm256_shuffle_epi32(compare,_MM_SHUFFLE(2,0,2,0));
-    return _mm_unpacklo_epi64(_mm256_castsi256_si128(lanes),_mm256_extracti128_si256(lanes,1));
-}
 void store_ints(void* out, __m256i values, PixelType target) {
     const auto low = _mm256_castsi256_si128(values), high = _mm256_extracti128_si256(values,1);
     if (target == PixelType::int16) _mm_storeu_si128(static_cast<__m128i*>(out),_mm_packs_epi32(low,high));
@@ -87,6 +82,50 @@ std::uint32_t maximum(const std::uint32_t* p, std::size_t n) { return maximum_wi
 std::int32_t maximum(const std::int32_t* p, std::size_t n) { return maximum_wide(p,n); }
 std::uint64_t maximum(const std::uint64_t* p, std::size_t n) { return maximum_wide(p,n); }
 std::int64_t maximum(const std::int64_t* p, std::size_t n) { return maximum_wide(p,n); }
+std::size_t convert_f64_to_bool_avx2(const double* p, unsigned char* out, std::size_t n) noexcept {
+    const auto half = _mm256_set1_pd(0.5);
+    const auto ones32 = _mm256_set1_epi8(1);
+    const auto shuf32 = _mm256_setr_epi8(
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15,
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15);
+    std::size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        const auto c0 = _mm256_cmp_pd(_mm256_loadu_pd(p + i), half, _CMP_GT_OQ);
+        const auto c1 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 4), half, _CMP_GT_OQ);
+        const auto c2 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 8), half, _CMP_GT_OQ);
+        const auto c3 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 12), half, _CMP_GT_OQ);
+        const auto p01 = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castpd_ps(c0), _mm256_castpd_ps(c1), _MM_SHUFFLE(2, 0, 2, 0)));
+        const auto p23 = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castpd_ps(c2), _mm256_castpd_ps(c3), _MM_SHUFFLE(2, 0, 2, 0)));
+        const auto w0 = _mm256_packs_epi32(p01, p23);
+
+        const auto c4 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 16), half, _CMP_GT_OQ);
+        const auto c5 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 20), half, _CMP_GT_OQ);
+        const auto c6 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 24), half, _CMP_GT_OQ);
+        const auto c7 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 28), half, _CMP_GT_OQ);
+        const auto p45 = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castpd_ps(c4), _mm256_castpd_ps(c5), _MM_SHUFFLE(2, 0, 2, 0)));
+        const auto p67 = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castpd_ps(c6), _mm256_castpd_ps(c7), _MM_SHUFFLE(2, 0, 2, 0)));
+        const auto w1 = _mm256_packs_epi32(p45, p67);
+
+        const auto lo = _mm256_permute2x128_si256(w0, w1, 0x20);
+        const auto hi = _mm256_permute2x128_si256(w0, w1, 0x31);
+        const auto b = _mm256_packs_epi16(lo, hi);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), _mm256_and_si256(_mm256_shuffle_epi8(b, shuf32), ones32));
+    }
+    if (i + 16 <= n) {
+        const auto c0 = _mm256_cmp_pd(_mm256_loadu_pd(p + i), half, _CMP_GT_OQ);
+        const auto c1 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 4), half, _CMP_GT_OQ);
+        const auto c2 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 8), half, _CMP_GT_OQ);
+        const auto c3 = _mm256_cmp_pd(_mm256_loadu_pd(p + i + 12), half, _CMP_GT_OQ);
+        const auto p01 = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castpd_ps(c0), _mm256_castpd_ps(c1), _MM_SHUFFLE(2, 0, 2, 0)));
+        const auto p23 = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castpd_ps(c2), _mm256_castpd_ps(c3), _MM_SHUFFLE(2, 0, 2, 0)));
+        const auto w = _mm256_packs_epi32(p01, p23);
+        const auto b = _mm_packs_epi16(_mm256_castsi256_si128(w), _mm256_extracti128_si256(w, 1));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i),
+                         _mm_and_si128(_mm_shuffle_epi8(b, _mm256_castsi256_si128(shuf32)), _mm256_castsi256_si128(ones32)));
+        i += 16;
+    }
+    return i;
+}
 std::size_t convert(const void* source, void* destination, std::size_t n,
                     PixelType input, PixelType output, bool unscaled, ConversionInfo& info) {
     std::size_t i = 0;
@@ -249,12 +288,7 @@ std::size_t convert(const void* source, void* destination, std::size_t n,
                 _mm256_storeu_si256(reinterpret_cast<__m256i*>(out+i),_mm256_and_si256(ordered,_mm256_set1_epi8(1)));
             }
         } else {
-            const auto* p = static_cast<const double*>(source);
-            for (; i+16 <= n; i += 16) {
-                const auto a = _mm_packs_epi32(compare_double(p+i),compare_double(p+i+4));
-                const auto b = _mm_packs_epi32(compare_double(p+i+8),compare_double(p+i+12));
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(out+i),_mm_and_si128(_mm_packs_epi16(a,b),_mm_set1_epi8(1)));
-            }
+            return convert_f64_to_bool_avx2(static_cast<const double*>(source), out, n);
         }
         return i;
     }
