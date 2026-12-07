@@ -12,8 +12,6 @@
 #endif
 
 namespace slimcv::detail {
-void rasterize_polygon(const PolygonView& polygon, DrawPolygonPlan& plan, int workers);
-
 namespace {
 constexpr std::intptr_t coordinate_limit = 1<<20;
 bool valid_workers(int workers) noexcept {

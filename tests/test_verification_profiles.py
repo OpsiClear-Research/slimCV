@@ -1,9 +1,11 @@
 """Hermetic unit tests for SlimCV verification profiles, receipts, and cleanup (W01-W03)."""
+from functools import partial
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -133,3 +135,36 @@ def test_cli_dry_run():
     data = json.loads(proc.stdout)
     assert data["profile"] == "wasm"
     assert [s["name"] for s in data["steps"]] == ["npm-ci", "build", "test"]
+
+
+def test_perf_plan_and_dry_run(capsys):
+    argv = (sys.executable, "formal/verify_perf.py", "--receipt", "build/verify-receipts/perf-verify.json")
+    plan = verify.build_plan("perf")
+    assert plan.repo_root == ROOT
+    assert plan.build_dir is None
+    assert plan.compiler_hint is None
+    assert plan.steps == (verify.StepSpec("perf", argv, str(ROOT)),)
+
+    assert verify.main(["--profile", "perf", "--dry-run"]) == 0
+    dry_run = json.loads(capsys.readouterr().out)
+    assert dry_run["profile"] == "perf"
+    assert dry_run["repo_root"] == str(ROOT)
+    assert dry_run["steps"] == [
+        {"name": "perf", "argv": list(argv), "cwd": str(ROOT), "env_set": {}, "env_unset": []}
+    ]
+
+
+@pytest.mark.parametrize(("child_code", "cli_code", "status"), [(0, 0, "PASS"), (7, 1, "FAIL")])
+def test_perf_cli_propagates_child_result(child_code, cli_code, status, tmp_path, monkeypatch):
+    runner = Mock(return_value=subprocess.CompletedProcess([], child_code, stdout="", stderr=""))
+    monkeypatch.setattr(verify, "execute_plan", partial(verify.execute_plan, runner=runner))
+    summary_path = tmp_path / "profile-summary.json"
+    assert verify.main(["--profile", "perf", "--receipt", str(summary_path)]) == cli_code
+    step, = verify.build_plan("perf").steps
+    runner.assert_called_once()
+    assert runner.call_args.args == (list(step.argv),)
+    assert runner.call_args.kwargs["cwd"] == str(ROOT)
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["compiler_version"] == "n/a"
+    assert summary["status"] == status
+    assert summary["steps"][0]["exit_code"] == child_code

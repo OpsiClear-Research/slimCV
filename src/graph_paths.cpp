@@ -1744,6 +1744,7 @@ inline void visit_pixel_rows(const Grid& grid, const Index* ids, std::size_t beg
         std::addressof(visit));
 }
 
+#ifdef SLIMCV_AVX2
 inline bool check_3x3_2d_deltas(const Index* deltas, Index row_stride, bool& canonical) {
     canonical = false;
     if (row_stride < 3) return false;
@@ -1770,6 +1771,7 @@ inline bool check_3x3_2d_deltas(const Index* deltas, Index row_stride, bool& can
     canonical = exact;
     return seen == 0xFFu;
 }
+#endif
 
 template<class CsIdx>
 CsIdx count_pixel_edges(const Grid& grid, const Shape& ids, Index count, CsIdx* indptr) {

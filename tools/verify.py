@@ -146,6 +146,14 @@ def build_plan(
                                   "--receipt", "build/verify-receipts/formal-verify.json"), str(root))
         return ProfilePlan(profile, root, None, None, None, None, None, (step,))
 
+    if profile == "perf":
+        step = StepSpec(
+            "perf",
+            (sys.executable, "formal/verify_perf.py", "--receipt", "build/verify-receipts/perf-verify.json"),
+            str(root),
+        )
+        return ProfilePlan(profile, root, None, None, None, None, None, (step,))
+
     if profile == "asan-ubsan":
         bdir = "build/asan-ubsan"
         suites = (
@@ -315,7 +323,7 @@ def execute_plan(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="SlimCV verification profile planner")
     parser.add_argument("--profile", required=True,
-                        choices=["msvc", "gcc13", "python-msvc", "python-gcc13", "wasm", "formal", "asan-ubsan"])
+                        choices=["msvc", "gcc13", "python-msvc", "python-gcc13", "wasm", "formal", "perf", "asan-ubsan"])
     parser.add_argument("--python-version", default="3.13", choices=SUPPORTED_PYTHON_VERSIONS)
     parser.add_argument("--install-sdk", action="store_true")
     parser.add_argument("--dry-run", action="store_true")

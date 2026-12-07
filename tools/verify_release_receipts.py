@@ -1,10 +1,11 @@
-"""Receipt validator deriving release/benchmark summaries from recorded cases (W05)."""
+"""Validate SlimCV release, benchmark, formal, and KernelVerify receipts."""
 from __future__ import annotations
 
 import argparse
 import json
 import math
 from pathlib import Path
+import re
 import statistics
 import sys
 from typing import Sequence
@@ -35,6 +36,122 @@ def validate_verify_receipt(receipt: dict, *, require_selected_files: bool = Fal
 
     if require_selected_files and "selected_files" not in receipt and "steps" not in receipt:
         raise AssertionError("Receipt missing selected_files or command step trace")
+
+
+def _passed(value: object, name: str) -> dict:
+    if not isinstance(value, dict) or value.get("passed") is not True:
+        raise AssertionError(f"{name} must report passed=true")
+    if value.get("status", "passed") != "passed" or value.get("skipped"):
+        raise AssertionError(f"{name} did not run successfully")
+    return value
+
+
+def _integer(record: dict, key: str) -> int:
+    value = record.get(key)
+    if type(value) is not int:
+        raise AssertionError(f"{key} must be an integer, got {value!r}")
+    return value
+
+
+def _nonempty_list(record: dict, key: str) -> list:
+    items = record.get(key)
+    if not isinstance(items, list) or not items:
+        raise AssertionError(f"{key} must be a nonempty list")
+    return items
+
+
+def _successful_child(value: object, name: str) -> dict:
+    child = _passed(value, name)
+    if _integer(child, "exit_code") != 0:
+        raise AssertionError(f"{name} exited with {child['exit_code']}")
+    return child
+
+
+def _validate_proof_header(receipt: dict) -> None:
+    _passed(receipt, "receipt")
+    if _integer(receipt, "schema_version") != 1:
+        raise AssertionError("schema_version must be 1")
+
+
+def _validate_pins(value: object, *, require_count: bool = False) -> None:
+    pins = _passed(value, "pins")
+    entries = _nonempty_list(pins, "entries")
+    if require_count and _integer(pins, "checked") != len(entries):
+        raise AssertionError("pins.checked must equal the number of entries")
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("matched") is not True:
+            raise AssertionError("Each pin must report matched=true")
+        path = entry.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise AssertionError("Each pin must have a path")
+        expected = entry.get("expected_sha256")
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+            raise AssertionError(f"{path}: invalid expected_sha256")
+        if entry.get("actual_sha256") != expected:
+            raise AssertionError(f"{path}: actual_sha256 differs from expected_sha256")
+        if "bytes" in entry and _integer(entry, "bytes") <= 0:
+            raise AssertionError(f"{path}: bytes must be positive")
+
+
+def _validate_lean(lean: dict, *, minimum_reports: int) -> None:
+    if lean.get("errors") != []:
+        raise AssertionError("Lean errors must be an empty list")
+    if minimum_reports > 0 or "axiom_reports" in lean:
+        if _integer(lean, "axiom_reports") < minimum_reports:
+            raise AssertionError(f"Lean axiom_reports must be at least {minimum_reports}")
+
+
+def _validate_scripts(suite: dict, minimum_controls: int) -> None:
+    if _integer(suite, "caught_negative_controls") < minimum_controls:
+        raise AssertionError(f"Expected at least {minimum_controls} caught negative controls")
+    for index, value in enumerate(_nonempty_list(suite, "scripts")):
+        script = _successful_child(value, f"scripts[{index}]").get("script")
+        if not isinstance(script, str) or not script.strip():
+            raise AssertionError(f"scripts[{index}] must name the executed script")
+
+
+def _validate_commands(layer: dict, name: str) -> None:
+    for index, value in enumerate(_nonempty_list(layer, "commands")):
+        command = _successful_child(value, f"{name}.commands[{index}]")
+        argv = _nonempty_list(command, "argv")
+        if not all(isinstance(arg, str) for arg in argv) or not argv[0].strip():
+            raise AssertionError(f"{name}.commands[{index}].argv must contain an executable and string arguments")
+
+
+def validate_formal_receipt(receipt: dict) -> None:
+    """Require matching source pins and successful Lean and SMT executions."""
+    _validate_proof_header(receipt)
+    _validate_pins(receipt.get("source_pins"))
+    suites = receipt.get("suites")
+    if not isinstance(suites, dict):
+        raise AssertionError("Missing formal suites")
+    lean = _successful_child(suites.get("lean"), "suites.lean")
+    smt = _passed(suites.get("smt"), "suites.smt")
+    if lean.get("status") != "passed" or smt.get("status") != "passed":
+        raise AssertionError("Both formal suites must report status=passed")
+    _validate_lean(lean, minimum_reports=1)
+    _validate_scripts(smt, minimum_controls=1)
+
+
+def validate_kernelverify_receipt(receipt: dict) -> None:
+    """Require successful evidence for all four SlimCV KernelVerify layers."""
+    _validate_proof_header(receipt)
+    if "structural" in receipt:
+        raise AssertionError("structural must be nested under layers")
+    layers = receipt.get("layers")
+    if not isinstance(layers, dict):
+        raise AssertionError("Missing KernelVerify layers")
+    structural = _passed(layers.get("structural"), "layers.structural")
+    _validate_pins(structural.get("pins"), require_count=True)
+    lean = _successful_child(structural.get("lean"), "structural.lean")
+    _validate_lean(lean, minimum_reports=0)
+    refinement = _passed(layers.get("refinement"), "layers.refinement")
+    _validate_scripts(refinement, minimum_controls=3)
+    boundary = _passed(layers.get("boundary"), "layers.boundary")
+    _validate_commands(boundary, "boundary")
+    _successful_child(boundary.get("sanitizer"), "boundary.sanitizer")
+    performance = _passed(layers.get("performance"), "layers.performance")
+    _validate_commands(performance, "performance")
 
 
 def validate_benchmark_receipt(
@@ -108,11 +225,24 @@ def validate_benchmark_receipt(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Validate SlimCV verification and benchmark receipts")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-receipt", type=Path, default=None)
+    parser.add_argument("--formal-receipt", type=Path)
+    parser.add_argument("--kernelverify-receipt", type=Path)
     parser.add_argument("--bench-receipt", type=Path, default=None)
     parser.add_argument("--check-fingerprint", action="store_true")
     args = parser.parse_args(argv)
+    for path, validate in (
+        (args.formal_receipt, validate_formal_receipt),
+        (args.kernelverify_receipt, validate_kernelverify_receipt),
+    ):
+        if path is not None:
+            try:
+                validate(json.loads(path.read_text(encoding="utf-8")))
+            except (AssertionError, OSError, ValueError) as exc:
+                print(f"{path}: {exc}", file=sys.stderr)
+                return 1
+            print(f"Verified {path}")
     if args.verify_receipt:
         validate_verify_receipt(json.loads(args.verify_receipt.read_text(encoding="utf-8")))
         print(f"Verified verify-receipt: {args.verify_receipt}")

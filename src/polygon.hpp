@@ -3,12 +3,15 @@
 #include <cstdint>
 
 namespace slimcv::detail {
+struct DrawPolygonPlan;
+
 // Stable native float64 contiguous columns, prepared in source order.
 struct PolygonView {
     const double* x;
     const double* y;
     std::size_t vertices;
 };
+void rasterize_polygon(const PolygonView&, DrawPolygonPlan&, int workers);
 // Internal scalar classifier: caller has established vertices > 0.
 std::uint8_t polygon_label(const PolygonView&, double x, double y) noexcept;
 // Output is disjoint contiguous byte storage. Preserve labels 0/1/2/3 even

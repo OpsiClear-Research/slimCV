@@ -265,8 +265,8 @@ def test_pruned_agent_docs_stay_pruned():
         assert size <= 1024, f"Active tracked markdown {rel} exceeds 1024 B limit ({size} B)"
 
 
-def test_no_shadowed_top_level_definitions_in_tools_and_formal():
-    for folder in ("tools", "formal"):
+def test_no_shadowed_top_level_definitions_in_python_scripts():
+    for folder in ("tools", "formal", "tests", "benchmarks"):
         base = ROOT / folder
         if not base.exists():
             continue

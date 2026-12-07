@@ -29,6 +29,7 @@ template<class T> void zero_word(void* out,std::size_t bytes) {
     if constexpr(std::is_void_v<T>)std::memset(out,0,bytes);
     else {const T zero=0;std::memcpy(out,&zero,sizeof(T));}
 }
+#ifdef SLIMCV_AVX2
 bool disjoint(const void* a,std::size_t a_bytes,const void* b,std::size_t b_bytes) {
     const auto first=reinterpret_cast<std::uintptr_t>(a),second=reinterpret_cast<std::uintptr_t>(b),maximum=std::numeric_limits<std::uintptr_t>::max();
     if(a_bytes>maximum-first || b_bytes>maximum-second)return false;
@@ -40,6 +41,7 @@ bool c_order(const ConsumerRaster& out) {
     for(auto axis=out.shape.size();axis-->0;){if(out.shape[axis]>1 && out.strides[axis]!=std::ptrdiff_t(stride))return false;stride*=out.shape[axis];}
     return true;
 }
+#endif
 std::size_t count_of(const std::vector<std::size_t>& shape) {
     if(std::find(shape.begin(),shape.end(),0)!=shape.end())return 0;
     std::size_t count=1;

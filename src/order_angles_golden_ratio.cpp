@@ -16,10 +16,6 @@ namespace slimcv { namespace {
 // npy_clear_floatstatus_barrier clears0x1d, NOT inexact or denormal, before real
 // scalar arithmetic. Never restore/mask the outgoing target status to gold.
 void source_clear(){constexpr int mask=FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW;if(std::fetestexcept(mask))std::feclearexcept(mask);}
-std::size_t bytes(const ComponentsView& v) {
-    if(v.half)return 2;
-    switch(v.type){case PixelType::boolean:case PixelType::uint8:case PixelType::int8:return 1;case PixelType::uint16:case PixelType::int16:return 2;case PixelType::uint32:case PixelType::int32:case PixelType::float32:return 4;default:return 8;}
-}
 void validate(const ComponentsView& v) {
     if(v.shape.size()!=1||v.strides.size()!=1)throw std::invalid_argument("golden angles require a1D view");
     const auto n=v.shape[0];if(n&&!v.data)throw std::invalid_argument("golden angles missing storage");

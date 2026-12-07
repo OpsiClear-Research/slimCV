@@ -71,8 +71,7 @@ target_sources(slimcv PRIVATE src/window.cpp)
 target_sources(slimcv PRIVATE src/moments.cpp src/moments_hu.cpp src/moments_normalized.cpp src/inertia.cpp src/coords.cpp)
 target_sources(slimcv PRIVATE src/windowed_resample.cpp src/pixel_ops.cpp src/image_layout_stats.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_property(SOURCE src/image_layout_stats.cpp src/pixel_ops.cpp src/execution.cpp APPEND PROPERTY
-        COMPILE_OPTIONS -Werror=unused-function)
+    target_compile_options(slimcv PRIVATE -Werror=unused-function)
 endif()
 set_target_properties(slimcv PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(slimcv PUBLIC cxx_std_20)
@@ -355,6 +354,12 @@ else()
         src/ellipsoid_stats.cpp src/bind_ellipsoid_stats.cpp src/expand_labels.cpp src/bind_expand_labels.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     target_compile_options(slimcv PRIVATE -Wall -Wextra -Wpedantic -ffunction-sections -fdata-sections)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_property(SOURCE src/polygon.cpp APPEND PROPERTY COMPILE_OPTIONS -Werror=missing-declarations)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set_property(SOURCE src/polygon.cpp APPEND PROPERTY COMPILE_OPTIONS -Werror=missing-prototypes)
 endif()
 
 if(SLIMCV_BUILD_PYTHON)
