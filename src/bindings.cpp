@@ -4,6 +4,7 @@
 #include <numpy/ufuncobject.h>
 
 #include "bind_core_internal.hpp"
+#include "bind_api_common.hpp"
 #include "simd_morphology_avx2.hpp"
 #include "simd_small_edge_avx2.hpp"
 #include "slimcv/gaussian_nd.hpp"
@@ -1139,4 +1140,7 @@ NB_MODULE(_core, m) {
     wrap_module_functions_as_builtins(m);
 
     // Native nanobind API submodules (registered incrementally across Waves 1-3)
+    bind_api_util(m);
+    bind_api_exposure(m);
+    bind_api_registration(m);
 }

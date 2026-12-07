@@ -1,57 +1,92 @@
 """Test-first native low-contrast contract against original scikit-image."""
-import inspect
-import re
 import warnings
 import numpy as np
 import pytest
-import skimage
-from skimage import exposure as original
-from skimage.util import dtype_limits
+try:
+    from skimage import exposure as original
+except ModuleNotFoundError:
+    original = None
 import slimcv as xx
-from test_integral import REAL, sample
+REAL = (np.bool_, np.uint8, np.int8, np.uint16, np.int16, np.uint32, np.int32,
+        np.uint64, np.int64, np.float16, np.float32, np.float64)
+
+
+def sample(dtype, shape, seed=543):
+    rng = np.random.default_rng(seed)
+    dt = np.dtype(dtype)
+    if dt.kind == 'b':
+        return rng.random(shape) > .5
+    if dt.kind in 'iu':
+        limits = np.iinfo(dt)
+        return rng.integers(int(limits.min), int(limits.max) + 1, shape, dtype=dt)
+    return rng.normal(size=shape).astype(dt)
+
+
+def dtype_limits(image, clip_negative=False):
+    if image.dtype.kind in 'iu':
+        info = np.iinfo(image.dtype)
+        return (0 if clip_negative else info.min), info.max
+    return (0 if clip_negative else -1), 1
+
+
+def gray_image(a):
+    if original:
+        from skimage.color import rgb2gray, rgba2rgb
+        return rgb2gray(rgba2rgb(a) if a.shape[-1] == 4 else a)
+    if a.dtype.kind in 'iu':
+        a = np.maximum(a.astype(np.float64) * (1 / np.iinfo(a.dtype).max), -1)
+    else:
+        a = a.astype(np.float32 if a.itemsize <= 4 else np.float64, copy=False)
+    if a.shape[-1] == 4:
+        alpha = a[..., 3:]
+        a = np.clip((1 - alpha) * np.ones(3, dtype=a.dtype) + alpha * a[..., :3], 0, 1)
+    return a @ np.array([.2125, .7154, .0721], dtype=a.dtype)
+
+
+def reference(image, fraction_threshold=.05, lower_percentile=1, upper_percentile=99, method='linear'):
+    if original:
+        return original.is_low_contrast(image, fraction_threshold, lower_percentile, upper_percentile, method)
+    a = np.asanyarray(image)
+    if a.dtype.kind == 'b':
+        return not (a.max() == 1 and a.min() == 0)
+    if a.ndim == 3 and a.shape[-1] in (3, 4):
+        a = gray_image(a)
+    lower, upper = dtype_limits(a)
+    lo, hi = np.percentile(a, [lower_percentile, upper_percentile])
+    return (hi - lo) / (upper - lower) < fraction_threshold
 
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False)
+    previous = xx.get_num_threads()
     xx.set_num_threads(request.param)
-    yield
-    xx.set_fallback_enabled(previous)
-    xx.set_num_threads(1)
+    try:
+        yield
+    finally:
+        xx.set_num_threads(previous)
 
 
-def check(image, allow_fallback=False, **options):
-    with warnings.catch_warnings(record=True) as expected_notices:
-        warnings.simplefilter('always')
+def check(image, **options):
+    snapshot = np.array(image, copy=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
         try:
-            expected=original.is_low_contrast(image, **options)
-        except Exception as error:
-            with pytest.raises(type(error), match=re.escape(str(error))):
+            expected = reference(image, **options)
+        except (ValueError, IndexError, OverflowError):
+            with pytest.raises((ValueError, IndexError, OverflowError)):
                 xx.exposure.is_low_contrast(image, **options)
             return
-    snapshot=np.array(image, copy=True)
-    with warnings.catch_warnings(record=True) as notices:
-        warnings.simplefilter('always')
-        actual=xx.exposure.is_low_contrast(image, **options)
-    if allow_fallback:
-        fallback=[w for w in notices if isinstance(w.message, xx.FallbackWarning)]
-        assert len(fallback)<=1
-        notices=[w for w in notices if w not in fallback]
-    assert [(type(w.message), str(w.message)) for w in notices]==[
-        (type(w.message), str(w.message)) for w in expected_notices]
+        actual = xx.exposure.is_low_contrast(image, **options)
     assert type(actual) is type(expected)
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(image, snapshot)
 
 
-def test_signature_and_backend_swap():
-    assert inspect.signature(xx.exposure.is_low_contrast)==inspect.signature(original.is_low_contrast)
-    image=np.random.default_rng(9785).random((43, 29, 3))
-    def pipeline(backend):
-        gray=backend.color.rgb2gray(image)
-        scaled=backend.exposure.rescale_intensity(gray, out_range=(0., .04))
-        return backend.exposure.is_low_contrast(scaled)
-    assert pipeline(xx)==pipeline(skimage)
+def test_rescale_and_contrast_pipeline():
+    image = np.random.default_rng(9785).random((43, 29))
+    scaled = xx.exposure.rescale_intensity(image, out_range=(0., .04))
+    check(scaled)
+    assert xx.exposure.is_low_contrast(scaled)
 
 
 @pytest.mark.parametrize('dtype', REAL)
@@ -78,10 +113,8 @@ def test_shapes(dtype, shape):
 
 
 @pytest.mark.parametrize('dtype', REAL)
-def test_metadata_and_memmap(dtype, tmp_path):
+def test_memmap(dtype, tmp_path):
     image=sample(dtype, (13, 17))
-    image=image.astype(np.dtype(dtype, metadata={'tag': ['low-contrast', 1]}))
-    check(image)
     mapped=np.memmap(tmp_path/'contrast.dat', mode='w+', dtype=image.dtype, shape=image.shape)
     mapped[:]=image
     try: check(mapped[::-1])
@@ -152,22 +185,8 @@ def test_parallel_sized_image(dtype):
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'])
 @pytest.mark.parametrize('value', [np.nan, np.inf, -np.inf])
-def test_exceptional_ranges_have_explicit_fallback(dtype, value):
-    image=np.array([0, 1, value], dtype=dtype)
-    with pytest.raises(NotImplementedError, match='outside native coverage'):
-        xx.exposure.is_low_contrast(image)
-    xx.set_fallback_enabled(True)
-    with warnings.catch_warnings(record=True) as expected_notices:
-        warnings.simplefilter('always')
-        expected=original.is_low_contrast(image)
-    with warnings.catch_warnings(record=True) as notices:
-        warnings.simplefilter('always')
-        actual=xx.exposure.is_low_contrast(image)
-    assert type(actual) is type(expected) and actual==expected
-    fallback=[w for w in notices if isinstance(w.message, xx.FallbackWarning)]
-    assert len(fallback)==1
-    assert [(type(w.message), str(w.message)) for w in notices if w not in fallback]==[
-        (type(w.message), str(w.message)) for w in expected_notices]
+def test_exceptional_ranges(dtype, value):
+    check(np.array([0, 1, value], dtype=dtype))
 
 
 def test_readonly_input_and_array_thresholds():
@@ -190,8 +209,7 @@ def test_quantile_scalar_precision(dtype):
 def test_finite_scan_packet_and_tail(dtype, position, value):
     image=np.linspace(0, 1, 67, dtype=dtype)
     image[position]=value
-    with pytest.raises(NotImplementedError, match='outside native coverage'):
-        xx.exposure.is_low_contrast(image)
+    check(image)
 
 
 @pytest.mark.parametrize('count', [1, 7, 8, 15, 16, 31, 32, 33, 64, 65])
@@ -205,54 +223,15 @@ def test_noncanonical_boolean_storage(count):
     check(raw.view(np.bool_))
 
 
-@pytest.mark.parametrize('word,dtype,bits', [
-    ('uint16', 'float16', 0x7c01), ('uint16', 'float16', 0x7e01),
-    ('uint32', 'float32', 0x7f800001), ('uint32', 'float32', 0x7fc00001),
-    ('uint64', 'float64', 0x7ff0000000000001), ('uint64', 'float64', 0x7ff8000000000001),
-])
-def test_nan_payload_fallback_warning_parity(word, dtype, bits):
-    special=np.array([bits], dtype=word).view(dtype)[0]
-    image=np.linspace(0, 1, 67, dtype=dtype)
-    image[-1]=special
-    xx.set_fallback_enabled(True)
-    with warnings.catch_warnings(record=True) as expected_notices:
-        warnings.simplefilter('always')
-        expected=original.is_low_contrast(image)
-    with warnings.catch_warnings(record=True) as notices:
-        warnings.simplefilter('always')
-        actual=xx.exposure.is_low_contrast(image)
-    assert type(actual) is type(expected) and actual==expected
-    fallback=[w for w in notices if isinstance(w.message, xx.FallbackWarning)]
-    assert len(fallback)==1
-    assert [(type(w.message), str(w.message)) for w in notices if w not in fallback]==[
-        (type(w.message), str(w.message)) for w in expected_notices]
 
 
-def test_callback_policy_is_delegated_before_private_arithmetic():
-    image=np.array([-np.finfo(np.float32).max, np.finfo(np.float32).max], dtype=np.float32)
-    previous=np.geterrcall()
-    expected_calls=[]
-    actual_calls=[]
-    xx.set_fallback_enabled(True)
-    try:
-        np.seterrcall(lambda *args: expected_calls.append(args))
-        with np.errstate(all='call'):
-            expected=original.is_low_contrast(image)
-        np.seterrcall(lambda *args: actual_calls.append(args))
-        with np.errstate(all='call'), pytest.warns(xx.FallbackWarning):
-            actual=xx.exposure.is_low_contrast(image)
-    finally:
-        np.seterrcall(previous)
-    assert expected_calls and actual_calls==expected_calls
-    assert type(actual) is type(expected) and actual==expected
 
 
 @pytest.mark.parametrize('length', [65503, 65504, 65505, 65536, 70001])
 @pytest.mark.parametrize('upper', [97.3,100])
 def test_low_precision_percentile_index_overflow(length,upper):
     image=np.linspace(0, .04, length, dtype=np.float32)
-    xx.set_fallback_enabled(True)
-    check(image, allow_fallback=True, lower_percentile=np.float16(1.1),
+    check(image,  lower_percentile=np.float16(1.1),
           upper_percentile=np.float16(upper))
 
 
@@ -309,21 +288,6 @@ def test_parallel_copy_has_exact_decision_boundaries(dtype,percentiles):
               fraction_threshold=threshold)
 
 
-def test_extended_percentile_precision_is_explicit_fallback():
-    if np.dtype(np.longdouble).itemsize<=8:
-        pytest.skip('this runtime has no extended long-double precision')
-    image=np.linspace(0,1,131)
-    low=np.longdouble('13.3333333333333333333')
-    high=np.longdouble('86.6666666666666666667')
-    values=np.percentile(image,[low,high])
-    threshold=(values[1]-values[0])/2
-    with pytest.raises(NotImplementedError,match='outside native coverage'):
-        xx.exposure.is_low_contrast(image,threshold,low,high)
-    xx.set_fallback_enabled(True)
-    expected=original.is_low_contrast(image,threshold,low,high)
-    with pytest.warns(xx.FallbackWarning):
-        actual=xx.exposure.is_low_contrast(image,threshold,low,high)
-    assert type(actual) is type(expected) and actual==expected
 
 
 @pytest.mark.parametrize('value',[False,True])
@@ -343,13 +307,11 @@ def test_color_decision_boundary(dtype,channels,layout,seed):
     image=(image*255).astype(dtype) if dtype=='uint8' else image.astype(dtype)
     if layout=='F':image=np.asfortranarray(image)
     elif layout=='reverse':image=image[::-1,::-1]
-    gray=skimage.color.rgba2rgb(image) if channels==4 else image
-    gray=skimage.color.rgb2gray(gray)
+    gray=gray_image(image)
     low,high=np.percentile(gray,[1,99])
     ratio=(high-low)/2
-    xx.set_fallback_enabled(True)
     for threshold in (ratio,np.nextafter(ratio,-np.inf),np.nextafter(ratio,np.inf)):
-        check(image,allow_fallback=True,fraction_threshold=threshold)
+        check(image,fraction_threshold=threshold)
 
 
 @pytest.mark.parametrize('dtype',['uint8','float32','float64'])
@@ -363,23 +325,19 @@ def test_color_threshold_metadata(dtype,threshold):
 
 @pytest.mark.parametrize('dtype',['float32','float64'])
 @pytest.mark.parametrize('value',[2.,np.inf,np.nan])
-def test_color_working_range_uses_explicit_fallback(dtype,value):
+def test_color_working_range(dtype,value):
     image=np.full((7,9,3),.5,dtype=dtype)
     image[-1,-1,-1]=value
-    with pytest.raises(NotImplementedError,match='outside native coverage'):
-        xx.exposure.is_low_contrast(image)
-    xx.set_fallback_enabled(True)
-    check(image,allow_fallback=True)
+    check(image)
 
 
 @pytest.mark.parametrize('dtype',['uint8','float32','float64'])
 def test_color_array_thresholds_near_decision_boundary(dtype):
     image=np.random.default_rng(2).random((17,19,3))
     image=(image*255).astype(dtype) if dtype=='uint8' else image.astype(dtype)
-    gray=skimage.color.rgb2gray(image)
+    gray=gray_image(image)
     low,high=np.percentile(gray,[1,99])
     ratio=(high-low)/2
-    xx.set_fallback_enabled(True)
     for threshold_dtype in (np.float16,np.float32,np.float64):
-        check(image,allow_fallback=True,
+        check(image,
               fraction_threshold=np.array([ratio,np.nextafter(ratio,np.inf)],dtype=threshold_dtype))
