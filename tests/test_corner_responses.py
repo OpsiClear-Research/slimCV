@@ -2,6 +2,7 @@
 import inspect,warnings
 import numpy as np
 import pytest
+pytest.importorskip("skimage", reason="live differential reference")
 from skimage import feature as reference
 import slimcv as xx
 
@@ -10,9 +11,9 @@ APIS=('corner_harris','corner_shi_tomasi','corner_foerstner')
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(1)
 
 
 def image(dtype,shape=(19,23)):
@@ -28,7 +29,7 @@ def compare(api,a,**options):
             warnings.simplefilter('always')
             try:value=function(a,**options)
             except Exception as error:value=error
-        return value,[(w.category,str(w.message)) for w in caught if w.category is not xx.FallbackWarning]
+        return value,[(w.category,str(w.message)) for w in caught]
     expected,ew=outcome(getattr(reference,api));actual,aw=outcome(getattr(xx.feature,api));assert aw==ew
     if isinstance(expected,Exception):
         assert (type(actual),str(actual))==(type(expected),str(expected));return
@@ -104,14 +105,12 @@ def test_unused_parameter_protocols():
 
 @pytest.mark.parametrize('dtype',[np.float32,np.float64])
 def test_noble_zero_denominator(dtype):
-    xx.set_fallback_enabled(True)
     compare('corner_harris',np.zeros((7,9),dtype=dtype),method='eps',eps=0)
 
 
 @pytest.mark.parametrize('api',APIS)
 def test_error_policy(api):
     a=image(np.float32)*1e-15
-    xx.set_fallback_enabled(True)
     with np.errstate(under='raise'):compare(api,a,sigma=0)
 
 
@@ -129,7 +128,7 @@ def test_compatibility_warnings_once(api,case):
     elif case=='complex':a=a.astype(np.complex64)
     elif case=='sigma-overflow':options['sigma']=np.float16(300)
     elif case=='tiny':a*=1e-14;options['sigma']=0
-    xx.set_fallback_enabled(True);compare(api,a,**options)
+    compare(api,a,**options)
 
 
 @pytest.mark.parametrize('api',APIS)

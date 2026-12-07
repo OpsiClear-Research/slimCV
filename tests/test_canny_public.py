@@ -4,21 +4,18 @@ import warnings
 
 import numpy as np
 import pytest
-from skimage.feature import canny as original
+try:
+    from skimage.feature import canny as original
+except ModuleNotFoundError:
+    has_reference = False
+else:
+    has_reference = True
+
+live_reference = pytest.mark.skipif(not has_reference, reason="live differential reference")
 
 import slimcv as xx
 from slimcv import _core
-from slimcv._canny import canny
-from slimcv._compat import FallbackWarning
-
-
-@pytest.fixture
-def fallback_disabled():
-    prior = xx.set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        xx.set_fallback_enabled(prior)
+from slimcv.feature import canny
 
 
 def assert_parity(image, **kwargs):
@@ -37,7 +34,8 @@ def assert_parity(image, **kwargs):
         np.testing.assert_array_equal(mask, mask_snapshot)
 
 
-def test_native_export_and_hot_swap(fallback_disabled, monkeypatch):
+@live_reference
+def test_native_export_and_hot_swap(monkeypatch):
     from skimage import feature as stock_feature
 
     assert xx.feature.canny is canny
@@ -70,7 +68,8 @@ def test_native_export_and_hot_swap(fallback_disabled, monkeypatch):
 
 @pytest.mark.parametrize('dtype', [np.bool_, np.int8, np.uint8, np.int16, np.uint16,
                                   np.int32, np.uint32, np.float32, np.float64])
-def test_dtype_threshold_and_mask_matrix(dtype, fallback_disabled):
+@live_reference
+def test_dtype_threshold_and_mask_matrix(dtype):
     rng = np.random.default_rng(927366)
     shape = (19, 31)
     if dtype is np.bool_:
@@ -95,7 +94,8 @@ def test_dtype_threshold_and_mask_matrix(dtype, fallback_disabled):
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64, np.uint8])
-def test_quantiles_gradients_and_edge_plateaus(dtype, fallback_disabled):
+@live_reference
+def test_quantiles_gradients_and_edge_plateaus(dtype):
     rng = np.random.default_rng(55947)
     for shape in [(1, 7), (2, 9), (5, 3), (9, 8), (17, 28)]:
         step = np.zeros(shape, dtype=dtype)
@@ -117,7 +117,8 @@ def test_quantiles_gradients_and_edge_plateaus(dtype, fallback_disabled):
             assert_parity(image, sigma=sigma, mode='reflect', low_threshold=0, high_threshold=0)
 
 
-def test_workers_preserve_result(fallback_disabled):
+@live_reference
+def test_workers_preserve_result():
     image = np.random.default_rng(1126).random((528, 508), dtype=np.float32)
     mask = np.ones(image.shape, dtype=bool)
     mask[55:130, 75:175] = False
@@ -167,11 +168,8 @@ def fallback_cases():
     'anisotropic-sigma', 'negative-sigma', 'decreasing-threshold', 'invalid-quantile',
     'unknown-mode', 'negative-constant', 'mask-shape', 'empty', 'wrong-rank',
 ])
-def test_fallback_contract(image, options, fallback_disabled):
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        canny(image, **options)
-    xx.set_fallback_enabled(True)
-
+@live_reference
+def test_layouts_and_validation(image, options):
     def observe(function):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
@@ -184,13 +182,12 @@ def test_fallback_contract(image, options, fallback_disabled):
     result, error, notices = observe(canny)
     expected, expected_error, expected_notices = observe(original)
     assert error == expected_error
-    assert sum(category is FallbackWarning for category, _ in notices) == 1
-    assert [notice for notice in notices if notice[0] is not FallbackWarning] == expected_notices
+    assert notices == expected_notices
     if error is None:
         np.testing.assert_array_equal(result, expected)
 
 
-def test_private_binding_rejects_unowned_and_unsupported_layouts(fallback_disabled):
+def test_private_binding_rejects_unowned_and_unsupported_layouts():
     image = np.ones((5, 7), dtype=np.float64)
     dangling = np.lib.stride_tricks.as_strided(image, shape=(7, 7), strides=image.strides)
     readonly = image.copy()

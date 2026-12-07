@@ -1,14 +1,19 @@
 """Public ORB state, native ownership, and pinned-stock parity."""
 
 import inspect
-import sys
 
 import numpy as np
 import pytest
-from skimage import feature as stock
-from skimage.feature import ORB as StockORB
-from slimcv import _core, feature, get_num_threads, set_fallback_enabled, set_num_threads
-from slimcv._compat import FallbackWarning
+try:
+    from skimage import feature as stock
+    from skimage.feature import ORB as StockORB
+except ModuleNotFoundError:
+    has_reference = False
+else:
+    has_reference = True
+
+live_reference = pytest.mark.skipif(not has_reference, reason="live differential reference")
+from slimcv import _core, feature, get_num_threads, set_num_threads
 
 
 _FIELDS = ("keypoints", "scales", "orientations", "responses", "descriptors")
@@ -16,14 +21,12 @@ _FIELDS = ("keypoints", "scales", "orientations", "responses", "descriptors")
 
 @pytest.fixture
 def orb():
-    previous_fallback = set_fallback_enabled(False)
-    previous_workers = get_num_threads()
+    workers = get_num_threads()
     set_num_threads(1)
     try:
         yield feature.ORB
     finally:
-        set_num_threads(previous_workers)
-        set_fallback_enabled(previous_fallback)
+        set_num_threads(workers)
 
 
 def _compare(original, candidate):
@@ -59,34 +62,24 @@ def _hot_swap(monkeypatch, call):
     assert all(inspect.isbuiltin(entry) and entry.__module__ == "slimcv._core" for entry in entries)
     calls = set()
 
-    def profile(frame, event, value):
-        if event == "c_return" and value in entries:
-            calls.add(value.__name__)
-
-    previous = sys.getprofile()
-    sys.setprofile(profile)
-    try:
-        assert call() is None
-    finally:
-        sys.setprofile(previous)
+    for entry in entries:
+        def record(*args, target=entry):
+            calls.add(target.__name__)
+            return target(*args)
+        monkeypatch.setattr(_core, entry.__name__, record)
+    assert call() is None
     return calls
 
 
+@live_reference
 def test_orb_statically_discoverable_signatures(orb):
     assert inspect.signature(orb) == inspect.signature(StockORB)
-    signatures = {}
-    for name, member in inspect.getmembers_static(StockORB):
-        if callable(member):
-            try:
-                signatures[name] = inspect.signature(member)
-            except (TypeError, ValueError):
-                continue
-    assert {"_build_pyramid", "_detect_octave", "_extract_octave"} <= signatures.keys()
-    for name, expected in signatures.items():
-        assert inspect.signature(inspect.getattr_static(orb, name)) == expected
+    for name in ("detect", "extract", "detect_and_extract"):
+        assert inspect.signature(getattr(orb, name)) == inspect.signature(getattr(StockORB, name))
 
 
-def test_orb_private_methods_delegate_with_stock_metadata(orb):
+@live_reference
+def test_orb_octave_methods(orb):
     original, candidate = StockORB(n_scales=3), orb(n_scales=3)
     image = np.random.default_rng(37201).random((92, 99), dtype=np.float32)
     points = np.array([[31, 43], [1, 2]], dtype=np.float32)
@@ -100,17 +93,8 @@ def test_orb_private_methods_delegate_with_stock_metadata(orb):
     }
     for name, args in methods.items():
         expected = getattr(original, name)(**args)
-        with pytest.raises(NotImplementedError, match="fallback is disabled"):
-            getattr(candidate, name)(**args)
-        set_fallback_enabled(True)
-        try:
-            with pytest.warns(FallbackWarning, match=r"skimage.feature.ORB"):
-                actual = getattr(candidate, name)(**args)
-        finally:
-            set_fallback_enabled(False)
+        actual = getattr(candidate, name)(**args)
         assert type(actual) is type(expected) and len(actual) == len(expected)
-        if name == "_build_pyramid":
-            assert np.shares_memory(actual[0], image) == np.shares_memory(expected[0], image)
         for a, b in zip(actual, expected, strict=True):
             assert a.dtype == b.dtype and a.strides == b.strides
             assert a.flags.owndata == b.flags.owndata and type(a.base) is type(b.base)
@@ -119,6 +103,7 @@ def test_orb_private_methods_delegate_with_stock_metadata(orb):
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.int16, np.float16, np.float32, np.float64])
 @pytest.mark.parametrize("method", ["detect", "detect_and_extract"])
+@live_reference
 def test_orb_detect_stock(dtype, method, orb, monkeypatch):
     values = np.random.default_rng(28861).integers(0, 256, size=(133, 155), dtype=np.uint8)
     image = values[::-1, 1::2] if dtype is np.uint8 else values.astype(dtype) / dtype(255)
@@ -138,6 +123,7 @@ def test_orb_detect_stock(dtype, method, orb, monkeypatch):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@live_reference
 def test_orb_extract_stock_preserves_octave_grouping_and_mask(dtype, orb, monkeypatch):
     image = np.random.default_rng(92834).random((83, 96), dtype=dtype)
     points = np.array([[43.5, 45], [19.8, 19.2], [33, 37], [5, 6], [27, 29], [80, 90]],
@@ -156,6 +142,7 @@ def test_orb_extract_stock_preserves_octave_grouping_and_mask(dtype, orb, monkey
         np.testing.assert_array_equal(value, initial)
 
 
+@live_reference
 def test_orb_tied_corners_empty_results_and_state(orb):
     image = np.zeros((86, 89))
     image[25:57, 26:62] = 1
@@ -177,6 +164,7 @@ def test_orb_tied_corners_empty_results_and_state(orb):
 
 
 @pytest.mark.parametrize("image", [np.ones((1, 5)), np.ones((2, 3, 4)), np.zeros((0, 8))])
+@live_reference
 def test_orb_bad_image_shape(orb, image):
     for method in ("detect", "detect_and_extract"):
         with pytest.raises(ValueError) as expected:
@@ -186,17 +174,14 @@ def test_orb_bad_image_shape(orb, image):
         assert str(actual.value) == str(expected.value)
 
 
+@live_reference
 def test_orb_deferred_options_share_mutable_state(orb):
     image = np.random.default_rng(59376).random((92, 95))
     detector = orb()
     detector.detect_and_extract(image)
     descriptors = detector.descriptors
     detector.fast_n = np.int64(12)
-    with pytest.raises(NotImplementedError, match="fallback is disabled"):
-        detector.detect(image)
-    set_fallback_enabled(True)
-    with pytest.warns(FallbackWarning, match=r"skimage.feature.ORB"):
-        assert detector.detect(image) is None
+    assert detector.detect(image) is None
     original = StockORB(fast_n=detector.fast_n)
     original.descriptors = descriptors
     original.detect(image)

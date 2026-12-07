@@ -103,7 +103,7 @@ def test_sigma_protocols(gaussian,sigma):
 
 @live_reference
 @pytest.mark.parametrize('kwargs',({'order':'bad'},{'order':'xy'},{'sigma':-1},{'sigma':[1]},{'mode':'invalid'},{'cval':float('inf')},{'use_gaussian_derivatives':1}))
-def test_delegated_contract(kwargs):
+def test_option_validation(kwargs):
 
     a=image(np.float32,(3,4,5)) if kwargs.get('order')=='xy' else image(np.float32)
     def capture(function):
@@ -122,7 +122,7 @@ def test_delegated_contract(kwargs):
 @live_reference
 @pytest.mark.parametrize('gaussian',(False,True))
 @pytest.mark.parametrize('value',(np.nan,np.inf,1e307))
-def test_unsafe_fallback(gaussian,value):
+def test_exceptional_values(gaussian,value):
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -214,7 +214,7 @@ def test_repeated_line_reuse(dtype,mode,layout):
 @live_reference
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 @pytest.mark.parametrize('constant',(1e308,-1e308))
-def test_extreme_cval_fallback(dtype,constant):
+def test_extreme_cval(dtype,constant):
 
     compare(image(dtype),mode='constant',cval=constant,use_gaussian_derivatives=True)
 

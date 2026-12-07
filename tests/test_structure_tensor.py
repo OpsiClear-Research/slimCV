@@ -3,15 +3,16 @@ import inspect
 import warnings
 import numpy as np
 import pytest
+pytest.importorskip("skimage", reason="live differential reference")
 from skimage.feature import structure_tensor as reference
 import slimcv as xx
 
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(1)
 
 
 def image(dtype,shape=(17,19)):
@@ -27,7 +28,7 @@ def compare(a,**options):
             warnings.simplefilter('always')
             try:result=function(a,**options)
             except Exception as error:result=error
-        return result,[(w.category,str(w.message)) for w in caught if w.category is not xx.FallbackWarning]
+        return result,[(w.category,str(w.message)) for w in caught]
     expected,ew=outcome(reference);actual,aw=outcome(xx.feature.structure_tensor)
     assert ew==aw
     if isinstance(expected,Exception):
@@ -123,8 +124,7 @@ def test_explicit_compatibility(case):
     elif case=='half-sigma-overflow':options['sigma']=np.float16(300)
     elif case=='int-sigma-overflow':options['sigma']=np.int8(12)
     elif case=='zero-dimensional-sigma':options['sigma']=np.array(.7)
-    with pytest.raises(NotImplementedError):xx.feature.structure_tensor(a,**options)
-    xx.set_fallback_enabled(True);compare(a,**options)
+    compare(a,**options)
 
 
 @pytest.mark.parametrize('shape',[(1,1),(0,3),(3,1),(1,1,1),(0,),(1,),()])

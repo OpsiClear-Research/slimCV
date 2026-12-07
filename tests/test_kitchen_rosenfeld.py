@@ -1,15 +1,16 @@
 import inspect,warnings
 import numpy as np
 import pytest
+pytest.importorskip("skimage", reason="live differential reference")
 from skimage.feature import corner_kitchen_rosenfeld as reference
 import slimcv as xx
 
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(1)
 
 
 def image(dtype,shape=(17,19)):
@@ -25,7 +26,7 @@ def compare(a,**options):
             warnings.simplefilter('always')
             try:result=function(a,**options)
             except Exception as error:result=error
-        return result,[(w.category,str(w.message)) for w in caught if w.category is not xx.FallbackWarning]
+        return result,[(w.category,str(w.message)) for w in caught]
     expected,ew=outcome(reference);actual,aw=outcome(xx.feature.corner_kitchen_rosenfeld);assert aw==ew
     if isinstance(expected,Exception):assert (type(actual),str(actual))==(type(expected),str(expected));return
     assert type(actual) is type(expected)
@@ -103,8 +104,7 @@ def test_explicit_compatibility(kind):
     elif kind=='rank3':a=a[None]
     elif kind=='bad-mode':options['mode']='bad'
     elif kind=='infinite-cval':options['cval']=np.inf
-    with pytest.raises(NotImplementedError):xx.feature.corner_kitchen_rosenfeld(a,**options)
-    xx.set_fallback_enabled(True);compare(a,**options)
+    compare(a,**options)
 
 
 def test_signature():assert inspect.signature(xx.feature.corner_kitchen_rosenfeld)==inspect.signature(reference)

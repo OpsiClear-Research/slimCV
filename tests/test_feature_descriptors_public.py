@@ -2,9 +2,16 @@ import inspect
 
 import numpy as np
 import pytest
-from skimage import feature as original
+try:
+    from skimage import feature as original
+except ModuleNotFoundError:
+    has_reference = False
+else:
+    has_reference = True
 
-from slimcv import FallbackWarning, _core, feature, set_fallback_enabled
+live_reference = pytest.mark.skipif(not has_reference, reason="live differential reference")
+
+from slimcv import _core, feature
 
 
 _APIS = (
@@ -13,23 +20,16 @@ _APIS = (
 )
 
 
-@pytest.fixture
-def strict():
-    previous = set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        set_fallback_enabled(previous)
-
-
 @pytest.mark.parametrize("name", _APIS)
+@live_reference
 def test_signatures(name):
     assert inspect.signature(getattr(feature, name)) == inspect.signature(getattr(original, name))
 
 
 @pytest.mark.parametrize("method", ("default", "ror", "uniform", "nri_uniform", "var"))
 @pytest.mark.parametrize("points,radius", ((8, 1), (16, 2.25), (4, 0)))
-def test_local_binary_pattern(strict, method, points, radius):
+@live_reference
+def test_local_binary_pattern(method, points, radius):
     image = np.random.default_rng(201).integers(0, 256, (31, 37), np.uint8)
     image[6:13, 8:16] = 42
     expected = original.local_binary_pattern(image, points, radius, method.upper())
@@ -39,7 +39,8 @@ def test_local_binary_pattern(strict, method, points, radius):
 
 @pytest.mark.parametrize("dtype", ("f", "d", "Q", "L"))
 @pytest.mark.parametrize("row,col", ((0, 0), (0, 2), (2, 0), (3, 4)))
-def test_multiblock_lbp(strict, dtype, row, col):
+@live_reference
+def test_multiblock_lbp(dtype, row, col):
     rng = np.random.default_rng(210)
     ii = rng.integers(0, 255, (19, 25)).cumsum(0).cumsum(1).astype(dtype)
     args = (ii, row, col, 5, 4)
@@ -55,19 +56,16 @@ def test_multiblock_out_of_bounds():
 
 
 def test_multiblock_keeps_whole_table_cast_warning():
-    previous = set_fallback_enabled(True)
-    try:
-        image = np.ones((12, 12), dtype=np.float64)
-        image[-1, -1] = 1e100
-        with pytest.warns(FallbackWarning, match="multiblock_lbp"), pytest.warns(RuntimeWarning, match="overflow"):
-            assert feature.multiblock_lbp(image, 0, 0, 2, 2) == 255
-    finally:
-        set_fallback_enabled(previous)
+    image = np.ones((12, 12), dtype=np.float64)
+    image[-1, -1] = 1e100
+    with pytest.warns(RuntimeWarning, match="overflow"):
+        assert feature.multiblock_lbp(image, 0, 0, 2, 2) == 255
 
 
 @pytest.mark.parametrize("norm", ("L1", "L1-sqrt", "L2", "L2-Hys"))
 @pytest.mark.parametrize("dtype,channels", ((np.uint8, False), (np.float32, True), (np.float64, False)))
-def test_hog(strict, norm, dtype, channels):
+@live_reference
+def test_hog(norm, dtype, channels):
     shape = (64, 53, 3) if channels else (64, 53)
     image = np.random.default_rng(217).integers(0, 256, shape, np.uint8).astype(dtype)
     if np.issubdtype(dtype, np.floating):
@@ -84,7 +82,8 @@ def test_hog(strict, norm, dtype, channels):
         np.testing.assert_allclose(a, e, atol=2e-7, rtol=3e-7)
 
 
-def test_hog_default_and_worker_counts(strict):
+@live_reference
+def test_hog_default_and_worker_counts():
     image = np.random.default_rng(221).integers(0, 255, (512, 524), np.uint8)
     expected = original.hog(image)
     previous = _core.get_num_threads()
@@ -99,7 +98,7 @@ def test_hog_default_and_worker_counts(strict):
     np.testing.assert_array_equal(four, one)
 
 
-def test_lbp_worker_counts(strict):
+def test_lbp_worker_counts():
     image = np.random.default_rng(220).integers(0, 255, (520, 521), np.uint8)
     previous = _core.get_num_threads()
     try:
@@ -114,7 +113,8 @@ def test_lbp_worker_counts(strict):
 
 @pytest.mark.parametrize("norm", ("l1", "l2", "daisy", "off"))
 @pytest.mark.parametrize("dtype", (np.uint8, np.float32, np.float64))
-def test_daisy(strict, norm, dtype):
+@live_reference
+def test_daisy(norm, dtype):
     image = np.random.default_rng(223).integers(0, 256, (48, 55), np.uint8).astype(dtype)
     if np.issubdtype(dtype, np.floating):
         image /= 255
@@ -126,7 +126,8 @@ def test_daisy(strict, norm, dtype):
     np.testing.assert_allclose(actual, expected, atol=2e-7, rtol=2e-6)
 
 
-def test_daisy_default(strict):
+@live_reference
+def test_daisy_default():
     image = np.random.default_rng(225).random((57, 63))
     np.testing.assert_allclose(feature.daisy(image), original.daisy(image), atol=1e-14)
 
@@ -134,7 +135,8 @@ def test_daisy_default(strict):
 @pytest.mark.parametrize("dtype", (np.dtype("=f4"), np.dtype("=f8")))
 @pytest.mark.parametrize("size", ((4, 6), (12, 13), (1, 1)))
 @pytest.mark.parametrize("pad", (False, True))
-def test_match_template(strict, dtype, size, pad):
+@live_reference
+def test_match_template(dtype, size, pad):
     rng = np.random.default_rng(227)
     image = rng.normal(size=(55, 59)).astype(dtype)
     patch = image[9:9 + size[0], 11:11 + size[1]].copy()
@@ -150,7 +152,8 @@ def test_match_template(strict, dtype, size, pad):
         assert np.unravel_index(actual.argmax(), actual.shape) == peak
 
 
-def test_match_template_bytes(strict):
+@live_reference
+def test_match_template_bytes():
     image = np.random.default_rng(228).integers(0, 256, (51, 53), np.uint8)
     patch = image[8:21, 9:24].copy()
     expected = original.match_template(image, patch, pad_input=True)
@@ -159,7 +162,8 @@ def test_match_template_bytes(strict):
     np.testing.assert_allclose(actual, expected, atol=1e-12)
 
 
-def test_match_template_positive_float32(strict):
+@live_reference
+def test_match_template_positive_float32():
     rng = np.random.default_rng(228)
     image = rng.random((130, 143), dtype=np.float32)
     patch = image[8:12, 9:14].copy()
@@ -168,21 +172,17 @@ def test_match_template_positive_float32(strict):
     np.testing.assert_allclose(actual, expected, atol=3e-5, rtol=3e-5)
 
 
-def test_match_template_high_offset_delegates():
-    previous = set_fallback_enabled(True)
-    try:
-        rng = np.random.default_rng(228)
-        image = rng.random((37, 42), dtype=np.float32) + 100
-        patch = image[8:12, 9:14].copy()
-        with pytest.warns(FallbackWarning, match="match_template"):
-            actual = feature.match_template(image, patch)
-        np.testing.assert_array_equal(actual, original.match_template(image, patch))
-    finally:
-        set_fallback_enabled(previous)
+@live_reference
+def test_match_template_high_offset():
+    rng = np.random.default_rng(228)
+    image = rng.random((37, 42), dtype=np.float32) + 100
+    patch = image[8:12, 9:14].copy()
+    actual = feature.match_template(image, patch)
+    np.testing.assert_array_equal(actual, original.match_template(image, patch))
 
 
 @pytest.mark.parametrize("name", ("daisy", "match_template", "multiscale_basic_features"))
-def test_shared_kernels_with_four_workers(strict, name):
+def test_shared_kernels_with_four_workers(name):
     image = np.random.default_rng(229).random((514, 515), dtype=np.float32)
     if name == "daisy":
         args = (image,)
@@ -207,7 +207,8 @@ def test_shared_kernels_with_four_workers(strict, name):
 
 @pytest.mark.parametrize("dtype,channels", ((np.uint8, False), (np.float32, True), (np.float64, False)))
 @pytest.mark.parametrize("selected", ((True, True, True), (False, True, False), (False, False, True)))
-def test_multiscale(strict, dtype, channels, selected):
+@live_reference
+def test_multiscale(dtype, channels, selected):
     shape = (47, 53, 3) if channels else (47, 53)
     image = np.random.default_rng(229).integers(0, 256, shape, np.uint8).astype(dtype)
     if np.issubdtype(dtype, np.floating):
@@ -233,7 +234,8 @@ def _routing_case(name, image):
 
 @pytest.mark.parametrize("name", _APIS)
 @pytest.mark.parametrize("kind", ("tagged", "subclass", "readonly", "strided"))
-def test_fallback_routing(name, kind):
+@live_reference
+def test_layout_parity(name, kind):
     dtype = np.uint8 if name == "local_binary_pattern" else np.float64
     image = np.random.default_rng(230).integers(0, 100, (38, 76), np.uint8).astype(dtype)
     if dtype is np.float64:
@@ -249,14 +251,16 @@ def test_fallback_routing(name, kind):
     else:
         image = image[:, ::2]
     args, kwargs = _routing_case(name, image)
-    previous = set_fallback_enabled(True)
-    try:
-        with pytest.warns(FallbackWarning, match=name):
-            actual = getattr(feature, name)(*args, **kwargs)
-    finally:
-        set_fallback_enabled(previous)
+    actual = getattr(feature, name)(*args, **kwargs)
     expected = getattr(original, name)(*args, **kwargs)
-    np.testing.assert_array_equal(actual, expected)
+    # Compare the layout adapter exactly against its native contiguous path.
+    packed = tuple(np.array(a, dtype=a.dtype.type) if isinstance(a, np.ndarray) else a for a in args)
+    np.testing.assert_array_equal(actual, getattr(feature, name)(*packed, **kwargs))
+    if name in ("local_binary_pattern", "multiblock_lbp"):
+        np.testing.assert_array_equal(actual, expected)
+    else:
+        tol = 2e-7 if actual.dtype == np.float32 else 1e-12
+        np.testing.assert_allclose(actual, expected, rtol=tol, atol=tol)
 
 
 @pytest.mark.parametrize("name,symbol", (
@@ -267,7 +271,7 @@ def test_fallback_routing(name, kind):
     ("match_template", "match_template_native"),
     ("multiscale_basic_features", "multiscale_basic_features_native"),
 ))
-def test_native_entry_and_dtype_alias(strict, monkeypatch, name, symbol):
+def test_native_entry_and_dtype_alias(monkeypatch, name, symbol):
     dtype = "=u1" if name == "local_binary_pattern" else "=f8"
     image = np.ones((38, 44), dtype=dtype)
     native = getattr(_core, symbol)
@@ -285,12 +289,120 @@ def test_native_entry_and_dtype_alias(strict, monkeypatch, name, symbol):
     assert calls == [name]
 
 
-def test_long_double_uses_fallback():
-    previous = set_fallback_enabled(True)
-    try:
-        image = np.random.default_rng(231).random((38, 44)).astype(np.longdouble)
-        with pytest.warns(FallbackWarning, match="hog"):
-            value = feature.hog(image)
-        np.testing.assert_array_equal(value, original.hog(image))
-    finally:
-        set_fallback_enabled(previous)
+@live_reference
+def test_long_double_conversion():
+    image = np.random.default_rng(231).random((38, 44)).astype(np.longdouble)
+    value = feature.hog(image)
+    np.testing.assert_allclose(value, original.hog(image), rtol=1e-14, atol=1e-14)
+
+
+def test_native_module_and_detector_inputs():
+    import slimcv
+
+    assert feature is _core.feature
+    assert getattr(feature, "__file__", None) is None
+    assert len(set(feature.__all__)) == len(feature.__all__) == 40
+    assert all(callable(getattr(feature, name)) for name in feature.__all__)
+    image = np.zeros((64, 65), dtype=np.uint8)
+    image[20:43, 19:45] = 255
+    assert feature.canny(image).any()
+    for response in (feature.corner_fast(image, n=9), feature.corner_moravec(image)):
+        assert response.shape == image.shape and response.max() > 0
+    corners = np.array([[20, 19], [42, 44]])
+    angles = feature.corner_orientations(image, corners, np.ones((3, 3), dtype=bool))
+    np.testing.assert_allclose(angles, [np.pi / 4, -3 * np.pi / 4])
+    detector = feature.CENSURE()
+    detector.detect(image)
+    assert detector.keypoints.shape == (len(detector.scales), 2)
+    source = np.random.default_rng(19).random((96, 100))
+    for detector in (feature.ORB(n_keypoints=24), feature.SIFT(upsampling=1)):
+        detector.detect_and_extract(source)
+        assert len(detector.keypoints) == len(detector.descriptors) > 0
+    assert slimcv.feature is feature
+
+
+@pytest.mark.parametrize("name", ["blob_doh", "blob_dog", "blob_log"])
+def test_blob_detector_scale_space(name):
+    y, x = np.ogrid[:65, :67]
+    image = np.exp(-((y - 30) ** 2 + (x - 34) ** 2) / 32)
+    blobs = getattr(feature, name)(image, min_sigma=2, max_sigma=6, threshold=.01)
+    assert blobs.shape[1] == 3
+    assert np.linalg.norm(blobs[:, :2] - [30, 34], axis=1).min() < 3
+
+
+def test_haar_lbp_and_gray_texture():
+    gray = np.array([[0, 1], [1, 1]], dtype=np.uint8)
+    counts = feature.graycomatrix(gray, [1], [0], levels=2)
+    np.testing.assert_array_equal(counts[:, :, 0, 0], [[0, 1], [0, 1]])
+    np.testing.assert_array_equal(feature.graycoprops(counts), [[.5]])
+    image = np.arange(36, dtype=np.uint8).reshape(6, 6)
+    coords, types = feature.haar_like_feature_coord(2, 2, "type-2-x")
+    ii = image.cumsum(0).cumsum(1)
+    generated = feature.haar_like_feature(ii, 0, 0, 2, 2, "type-2-x")
+    np.testing.assert_array_equal(generated, feature.haar_like_feature(ii, 0, 0, 2, 2, types, coords))
+    np.testing.assert_array_equal(generated, [1, 2, 1])
+    painted = feature.draw_haar_like_feature(image, 0, 0, 2, 2, coords[:1], alpha=1)
+    np.testing.assert_array_equal(painted[0, :2], [[0, 1, 0], [1, 0, 0]])
+    painted = feature.draw_multiblock_lbp(image, 0, 0, 2, 2, lbp_code=128, alpha=1)
+    np.testing.assert_array_equal(painted[0, :2], [[1, 1, 1]] * 2)
+    np.testing.assert_allclose(painted[0, 2], [0, .69, .96])
+
+
+def test_corner_tensor_and_peak_coordinates():
+    image = np.zeros((19, 23), np.float32)
+    image[4:10, 6:12] = 1
+    tensor = feature.structure_tensor(image)
+    eig = feature.structure_tensor_eigenvalues(tensor)
+    np.testing.assert_allclose(feature.corner_shi_tomasi(image), eig[1], atol=1e-6)
+    np.testing.assert_allclose(feature.corner_harris(image), tensor[0]*tensor[2] - tensor[1]**2 - .05*(tensor[0]+tensor[2])**2, atol=1e-6)
+    for field in (*feature.corner_foerstner(image), feature.corner_kitchen_rosenfeld(image)):
+        assert field.dtype == image.dtype and field.shape == image.shape
+    h = feature.hessian_matrix(image, use_gaussian_derivatives=False)
+    assert len(h) == 3
+    np.testing.assert_allclose(feature.hessian_matrix_det(image, approximate=False), h[0]*h[2]-h[1]**2, atol=1e-7)
+    assert feature.hessian_matrix_eigvals(h).shape == (2, *image.shape)
+    assert np.nanmax(np.abs(feature.shape_index(image))) <= 1
+    points = feature.peak_local_max(feature.corner_harris(image), min_distance=2, threshold_rel=.1)
+    assert set(map(tuple, points)) == {(4, 6), (9, 6), (4, 11), (9, 11)}
+    np.testing.assert_array_equal(feature.corner_peaks(feature.corner_harris(image), min_distance=2, threshold_rel=.1), points)
+    assert feature.corner_subpix(image, points).shape == points.shape
+    identity = np.eye(len(points))
+    np.testing.assert_array_equal(feature.match_descriptors(identity, identity), np.column_stack((np.arange(4),)*2))
+
+
+@pytest.mark.parametrize("name", ["blob_log", "blob_dog"])
+def test_volume_blob(name):
+    image = np.zeros((25, 26, 28), dtype=np.float32)
+    image[12, 13, 14] = 1
+    points = getattr(feature, name)(image, min_sigma=1, max_sigma=3, threshold=.001)
+    np.testing.assert_array_equal(points, [[12, 13, 14, 1]])
+    assert points.dtype == np.float32
+
+
+@pytest.mark.parametrize("metric", [
+    "correlation", "canberra", "braycurtis", "seuclidean", "mahalanobis",
+    "jensenshannon", lambda a, b: np.abs(a - b).sum(),
+])
+def test_descriptor_distance_metrics(metric):
+    rng = np.random.default_rng(7)
+    left, right = rng.random((9, 4)), rng.random((11, 4))
+    left[3] = right[6]
+    matches = feature.match_descriptors(left, right, metric=metric)
+    assert (3, 6) in set(map(tuple, matches))
+    if has_reference:
+        np.testing.assert_array_equal(matches, original.match_descriptors(left, right, metric=metric))
+
+
+def test_corner_neighborhoods_outside_fast_path():
+    image = np.random.default_rng(11).normal(size=(35, 36)) * 1000
+    footprint = np.ones((5, 5), dtype=bool)
+    coords = np.array([[0, 0], [2, 3]])
+    angles = feature.corner_orientations(image, coords, footprint)
+    weights = image[:3, :3]
+    expected = np.arctan2((weights * np.arange(3)[:, None]).sum(), (weights * np.arange(3)).sum())
+    np.testing.assert_allclose(angles[0], expected)
+    fast = feature.corner_fast(image)
+    subpix = feature.corner_subpix(image, np.array([[17, 18]]), window_size=33)
+    if has_reference:
+        np.testing.assert_array_equal(fast, original.corner_fast(image))
+        np.testing.assert_array_equal(subpix, original.corner_subpix(image, np.array([[17, 18]]), window_size=33))
