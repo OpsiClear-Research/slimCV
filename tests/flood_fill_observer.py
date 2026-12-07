@@ -2,7 +2,7 @@
 import json
 import warnings
 from crop_observer import encode as legacy_encode
-from flood_fill_exception_codec import encode_exception_args
+from _exception_codec import encode_exception_args
 from flood_fill_contract import factory
 
 

@@ -29,6 +29,31 @@ def test_no_tracked_generated_files_and_gitignore_rules():
         assert not any(lower.endswith(suf) for suf in GENERATED_SUFFIXES), f"Tracked binary/archive: {rel}"
 
 
+def test_no_retired_tree_attributes():
+    attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    for line in attributes.splitlines():
+        pattern = line.lstrip().lstrip("/")
+        assert not pattern.startswith(("coverage/", "tools/")), line
+
+
+def test_no_retired_fixture_headers():
+    paths = (
+        "tests/fixtures/draw_multiblock_lbp_sdk_minimum_v1.hpp",
+        "tests/fixtures/draw_multiblock_lbp_sdk_modern_v1.hpp",
+        "tests/fixtures/find_boundaries_originals_v1.hpp",
+        "tests/fixtures/finite_radon_exceptional_saved_v1.hpp",
+        "tests/fixtures/finite_radon_saved_v2.hpp",
+        "tests/fixtures/join_segmentations_originals_v1.hpp",
+        "tests/fixtures/mark_boundaries_native_saved_v1.hpp",
+        "tests/fixtures/mark_wide_outer_sdk_v1.hpp",
+        "tests/fixtures/regular_grid_originals_v1.hpp",
+        "tests/fixtures/variation_of_information_saved_v1.hpp",
+        "tests/profile_coordinates_golden.hpp",
+    )
+    for rel in paths:
+        assert not (ROOT / rel).exists(), rel
+
+
 def test_wasm_pthread_build_and_browser_guard():
     wasm_cmake = (ROOT / "wasm" / "CMakeLists.txt").read_text(encoding="utf-8")
     assert "-pthread" in wasm_cmake

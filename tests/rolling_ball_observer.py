@@ -3,7 +3,7 @@ import json,warnings
 from crop_observer import encode
 from rolling_ball_contract import fixture
 
-from rolling_ball_exception_codec import encode_exception_args as error_value
+from _exception_codec import encode_exception_args as error_value
 
 def observe(call,spec,np):
  args,options,events,buffers=fixture(spec,np);before=encode((args,options),np);result=None;error=None
