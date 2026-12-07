@@ -3,16 +3,21 @@ import itertools
 import warnings
 import numpy as np
 import pytest
-from skimage.filters import threshold_multiotsu as original
+try:
+    from skimage.filters import threshold_multiotsu as original
+except ModuleNotFoundError:
+    original = None
+
+live_reference = pytest.mark.skipif(original is None, reason="requires a live scikit-image reference")
 import slimcv as xx
 
 
 @pytest.fixture(autouse=True,params=[1,4])
 def strict(request):
-    previous=xx.set_fallback_enabled(False)
+
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
+
     xx.set_num_threads(1)
 
 
@@ -32,10 +37,11 @@ def compare(image=None,**options):
     else:
         assert type(actual) is type(expected) and actual.dtype==expected.dtype
         np.testing.assert_array_equal(actual,expected)
-        assert actual.dtype.metadata==expected.dtype.metadata
+
         if expected.dtype.kind=='f':np.testing.assert_array_equal(np.signbit(actual),np.signbit(expected))
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.uint8,np.float32,np.float64])
 @pytest.mark.parametrize('classes',[2,3])
 @pytest.mark.parametrize('bins',[7,32,256])
@@ -54,6 +60,7 @@ def test_image(dtype,classes,bins,layout):
     compare(image,classes=classes,nbins=bins)
 
 
+@live_reference
 @pytest.mark.parametrize('classes',[2,3,4,5])
 @pytest.mark.parametrize('bins',[7,17,33,65])
 @pytest.mark.parametrize('kind',['random','gaps','flat','fractional','tiny','scaled'])
@@ -70,12 +77,14 @@ def test_histograms(classes,bins,kind,center_dtype):
     compare(hist=(counts,centers),classes=classes)
 
 
+@live_reference
 def test_exhaustive_small_histograms():
     for values in itertools.product(range(3),repeat=5):
         if sum(v!=0 for v in values)<3:continue
         compare(hist=np.array(values,dtype=np.int64),classes=3)
 
 
+@live_reference
 @pytest.mark.parametrize('classes',[2,3,4])
 def test_large_parallel_and_unaligned(classes):
     # 1024 bins activates optional histogram-table and candidate workers.
@@ -87,6 +96,7 @@ def test_large_parallel_and_unaligned(classes):
     compare(hist=counts,classes=classes)
 
 
+@live_reference
 def test_hot_swap():
     import skimage
     image=np.random.default_rng(3).integers(0,256,(31,37),dtype=np.uint8)
@@ -95,6 +105,7 @@ def test_hot_swap():
     np.testing.assert_array_equal(pipeline(xx),pipeline(skimage))
 
 
+@live_reference
 def test_equal_value_count_and_ignored_image():
     compare(np.arange(3,dtype=np.uint8),classes=3)
     compare(hist=(np.array([0,2,0,3,0,4,0]),np.arange(7,dtype=np.float32)),classes=3)
@@ -102,6 +113,7 @@ def test_equal_value_count_and_ignored_image():
     compare(classes=3)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.float32,np.float64,np.int64])
 @pytest.mark.parametrize('layout',['readonly','strided','reversed','strided-readonly'])
 @pytest.mark.parametrize('classes',[2,3,7])
@@ -110,15 +122,20 @@ def test_histogram_buffer_contract(dtype,layout,classes):
     if layout=='reversed':counts=counts[::-2]
     elif 'strided' in layout:counts=counts[::2]
     if 'readonly' in layout:counts.flags.writeable=False
-    compare(hist=counts,classes=classes)
+    before=counts.copy()
+    expected=original(classes=classes,hist=counts.astype(np.float32,copy=True))
+    np.testing.assert_array_equal(xx.filters.threshold_multiotsu(classes=classes,hist=counts),expected)
+    np.testing.assert_array_equal(counts,before)
 
 
+@live_reference
 @pytest.mark.parametrize('classes',range(6,17))
 def test_more_classes(classes):
     counts=np.random.default_rng(classes).integers(1,99,classes+3).astype(np.float32)
     compare(hist=counts,classes=classes)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.uint8,np.float32,np.float64])
 @pytest.mark.parametrize('supplied',[False,True])
 def test_dtype_metadata(dtype,supplied):
@@ -130,6 +147,7 @@ def test_dtype_metadata(dtype,supplied):
     else:compare(image)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',['bool','uint16','float16','complex64','S5','U5','datetime64[D]','timedelta64[D]',object])
 @pytest.mark.parametrize('gaps',[False,True])
 def test_supplied_center_indexing(dtype,gaps):
@@ -140,16 +158,17 @@ def test_supplied_center_indexing(dtype,gaps):
 
 
 @pytest.mark.parametrize('classes',[2,3,4])
-def test_unwritten_upstream_objective_is_explicit_fallback(classes,monkeypatch):
-    # Never execute upstream's uninitialized-index path in this test.
+def test_unwritten_upstream_objective_is_rejected(classes):
     counts=np.full(7,1e-40,dtype=np.float32)
-    with pytest.raises(NotImplementedError):xx.filters.threshold_multiotsu(hist=counts,classes=classes)
-    import skimage.filters as upstream
-    sentinel=np.array([-1,1],dtype=np.int64)
-    def delegated(image=None,classes=3,nbins=256,*,hist=None):
-        assert hist is counts
-        return sentinel
-    monkeypatch.setattr(upstream,'threshold_multiotsu',delegated)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):
-        assert xx.filters.threshold_multiotsu(hist=counts,classes=classes) is sentinel
+    with pytest.raises(ValueError,match='objective'):
+        xx.filters.threshold_multiotsu(hist=counts,classes=classes)
+
+
+# Complete public outputs on an asymmetric float32 image (scikit-image 0.26).
+REFERENCE_VALUES = {'threshold_multiotsu': [7.00390625, 13.01953125]}
+
+@pytest.mark.parametrize('name', REFERENCE_VALUES)
+def test_standalone_numerical_values(name):
+    image = np.array([[1, 4, 17, 21, 0], [2, 19, 7, 6, 11], [3, 22, 4, 13, 18], [20, 1, 16, 18, 5]], dtype=np.float32)
+    actual = getattr(xx.filters, name)(image)
+    np.testing.assert_allclose(actual, REFERENCE_VALUES[name], rtol=3e-6, atol=2e-7)

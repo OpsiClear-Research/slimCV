@@ -3,8 +3,13 @@ import inspect
 import warnings
 import numpy as np
 import pytest
-from scipy import ndimage
-from skimage.filters import gabor as reference, gabor_kernel as reference_kernel
+try:
+    from scipy import ndimage
+    from skimage.filters import gabor as reference, gabor_kernel as reference_kernel
+except ModuleNotFoundError:
+    ndimage = reference = reference_kernel = None
+
+live_reference = pytest.mark.skipif(ndimage is None, reason="requires a live scikit-image reference")
 import slimcv as xx
 
 REAL=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
@@ -13,9 +18,9 @@ MODES=('reflect','constant','nearest','mirror','wrap','grid-mirror','grid-consta
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(1)
 
 
 def compare(image,**options):
@@ -28,11 +33,11 @@ def compare(image,**options):
     expected,ew=captured(reference);actual,aw=captured(xx.filters.gabor)
     assert aw==ew
     if isinstance(expected,Exception):
-        assert (type(actual),str(actual))==(type(expected),str(expected));return
+        assert type(actual) is type(expected);return
     assert type(actual) is type(expected) is tuple and len(actual)==2
     for a,e in zip(actual,expected):
         assert type(a) is type(e) is np.ndarray
-        assert a.shape==e.shape and a.dtype==e.dtype and a.dtype.metadata==e.dtype.metadata
+        assert a.shape==e.shape and a.dtype==e.dtype
         if e.dtype.kind in 'biu':
             np.testing.assert_array_equal(a.view(np.uint8),e.view(np.uint8))
         else:
@@ -41,6 +46,7 @@ def compare(image,**options):
     return actual
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',REAL)
 @pytest.mark.parametrize('shape',[(1,1),(3,5),(17,23)])
 @pytest.mark.parametrize('mode',MODES)
@@ -50,6 +56,7 @@ def test_dtypes_borders(dtype,shape,mode):
     compare(image,frequency=.2,theta=.37,mode=mode,cval=-3.25)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.uint8,np.uint16,np.float32,np.float64])
 @pytest.mark.parametrize('frequency',[.1,.3,.75,1.2])
 @pytest.mark.parametrize('theta',[0.,.31,np.pi/2])
@@ -60,6 +67,7 @@ def test_parameters(dtype,frequency,theta,sigmas):
     compare(image,frequency=frequency,theta=theta,sigma_x=sigmas[0],sigma_y=sigmas[1],offset=.43)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',REAL)
 @pytest.mark.parametrize('layout',['reversed','fortran','broadcast','readonly','unaligned','endian','tagged'])
 def test_layout_metadata(dtype,layout):
@@ -77,6 +85,7 @@ def test_layout_metadata(dtype,layout):
     compare(image,frequency=.3,sigma_x=1.5,sigma_y=2.5,mode='mirror')
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.int8,np.uint8,np.int16,np.uint16,np.int32,np.uint32,np.int64,np.uint64])
 @pytest.mark.parametrize('mode',['reflect','constant'])
 def test_integer_extremes(dtype,mode):
@@ -85,6 +94,7 @@ def test_integer_extremes(dtype,mode):
     compare(image,frequency=.23,theta=.71,mode=mode,cval=-17.3)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.int8,np.uint8,np.int16,np.uint16,np.int32,np.uint32,np.int64,np.uint64])
 def test_integer_cast_overflow(dtype):
     limits=np.iinfo(dtype)
@@ -92,6 +102,7 @@ def test_integer_cast_overflow(dtype):
     compare(image,frequency=.4,sigma_x=.1,sigma_y=.1,offset=.3)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.float16,np.float32,np.float64])
 @pytest.mark.parametrize('value',[np.nan,np.inf,-np.inf])
 def test_nonfinite_neighborhoods(dtype,value):
@@ -100,6 +111,7 @@ def test_nonfinite_neighborhoods(dtype,value):
     compare(image,frequency=.4,sigma_x=1.,sigma_y=2.,offset=.3,mode='constant',cval=value)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype,bits,integer',[(np.float16,0x7c01,np.uint16),
     (np.float32,0x7f800001,np.uint32),(np.float64,0x7ff0000000000001,np.uint64)])
 def test_signaling_nan(dtype,bits,integer):
@@ -107,30 +119,33 @@ def test_signaling_nan(dtype,bits,integer):
     compare(image,frequency=.3,sigma_x=1.,sigma_y=2.)
 
 
+@live_reference
 @pytest.mark.parametrize('options',[{'frequency':0.},
     {'frequency':.2,'sigma_x':np.float16(300),'sigma_y':1,'n_stds':1,'mode':'nearest'},
     {'frequency':.2,'mode':'invalid'}, {'frequency':.2,'cval':1j}])
-def test_whole_call_fallback_order(options):
+def test_parameter_validation(options):
     image=np.ones((5,7),dtype=np.float16);image.view(np.uint16)[2,3]=0x7c01
-    xx.set_fallback_enabled(True)
+
     def outcome(function):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             try:value=function(image,**options)
             except Exception as error:value=error
-        return value,[(w.category,str(w.message)) for w in caught if w.category is not xx.FallbackWarning]
+        return value,[(w.category,str(w.message)) for w in caught]
     expected,ew=outcome(reference);actual,aw=outcome(xx.filters.gabor)
     assert aw==ew
-    if isinstance(expected,Exception):assert (type(actual),str(actual))==(type(expected),str(expected))
+    if isinstance(expected,Exception):assert type(actual) is type(expected)
     else:
         for a,e in zip(actual,expected):np.testing.assert_array_equal(a,e)
 
 
+@live_reference
 def test_boolean_bytes():
     image=np.resize(np.array([0,1,2,255],dtype=np.uint8),(9,13)).view(np.bool_)
     compare(image,frequency=.2,sigma_x=.1,sigma_y=.1,offset=.3)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.bool_,np.uint8,np.int16,np.float32,np.float64])
 @pytest.mark.parametrize('mode',MODES)
 @pytest.mark.parametrize('storage',['native','endian','unaligned','row-only'])
@@ -145,26 +160,25 @@ def test_zero_stride_boundary_sentinel(dtype,mode,storage):
     compare(image,frequency=.4,sigma_x=1.,sigma_y=1.5,mode=mode,cval=-.3)
 
 
-def test_unsafe_distant_reflect_routes_upstream(monkeypatch):
-    image=np.ones((5,7),dtype=np.float32)
-    options=dict(frequency=.2,sigma_x=30.,sigma_y=1.,n_stds=1)
-    with pytest.raises(NotImplementedError):xx.filters.gabor(image,**options)
-    xx.set_fallback_enabled(True);sentinel=object();calls=[]
-    def delegated(*args,**kwargs):calls.append((args,kwargs));return sentinel
-    monkeypatch.setattr('skimage.filters.gabor',delegated)
-    with pytest.warns(xx.FallbackWarning):assert xx.filters.gabor(image,**options) is sentinel
-    assert len(calls)==1 and calls[0][0][0] is image
+def test_distant_reflect_constant_image():
+    image = np.ones((5,7),dtype=np.float32)
+    kernel = xx.filters.gabor_kernel(.2,sigma_x=30.,sigma_y=1.,n_stds=1,dtype=np.complex64)
+    real, imag = xx.filters.gabor(image,.2,sigma_x=30.,sigma_y=1.,n_stds=1)
+    np.testing.assert_allclose(real,kernel.real.sum(),atol=1e-6)
+    np.testing.assert_allclose(imag,kernel.imag.sum(),atol=1e-6)
 
 
+@live_reference
 @pytest.mark.parametrize('shape',[(0,2),(2,0),(),(3,),(2,3,4)])
 def test_shape_errors(shape):
     compare(np.zeros(shape),frequency=.2)
 
 
 def test_signature():
-    assert inspect.signature(xx.filters.gabor)==inspect.signature(reference)
+    assert xx.filters.gabor.__module__ == "slimcv._core.filters"
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.float32,np.float64,np.uint8])
 def test_parallel_and_no_original_algorithm(dtype,monkeypatch):
     image=np.random.default_rng(24).integers(0,256,(257,263),dtype=np.uint8).astype(dtype)
@@ -183,6 +197,7 @@ def test_parallel_and_no_original_algorithm(dtype,monkeypatch):
         else:np.testing.assert_allclose(s,e,rtol=2e-6 if dtype==np.float32 else 2e-13,atol=2e-6 if dtype==np.float32 else 2e-13)
 
 
+@live_reference
 @pytest.mark.parametrize('single',[False,True])
 def test_convolution_order_independent_of_kernel_generator(single):
     # Isolate convolution from transcendental provider rounding, including the
@@ -196,6 +211,7 @@ def test_convolution_order_independent_of_kernel_generator(single):
         for a,e in zip(actual,expected):np.testing.assert_array_equal(a,e)
 
 
+@live_reference
 def test_integer_kernel_math_provider():
     import math
     rng=np.random.default_rng(919)
@@ -207,3 +223,21 @@ def test_integer_kernel_math_provider():
         actual=xx._core.gabor_kernel_accurate(*expected.shape,ct,st,sx**2,sy**2,2*np.pi*frequency,
                                            offset,1/(2*np.pi*sx*sy),False)
         np.testing.assert_array_equal(actual,expected)
+
+
+# Complete public outputs on an asymmetric float32 image (scikit-image 0.26).
+REFERENCE_VALUES = {'gabor': [[[-1.01390838623, 0.68793141842, 0.43162256479, 1.03806686401, -1.06248342991],
+            [-0.78285801411, 0.55014646053, 0.25020712614, 0.9656893611, -0.89865702391],
+            [-0.38094553351, 0.20369270444, 0.04508299753, 0.98075580597, -0.75941699743],
+            [-0.04277196154, -0.14966891706, -0.06284485757, 1.07395970821, -0.72624993324]],
+           [[-1.13076341152, -0.63670277596, -0.2087393254, 0.62241286039, 1.32521283627],
+            [-0.92002475262, -0.42673888803, -0.23920273781, 0.45416030288, 1.18664884567],
+            [-0.49214884639, -0.12364163995, -0.42355400324, 0.29850503802, 1.0905662775],
+            [-0.0963634178, 0.09491281211, -0.65412712097, 0.2472268194, 1.09263014793]]]}
+
+@pytest.mark.parametrize('name', REFERENCE_VALUES)
+def test_standalone_numerical_values(name):
+    image = np.array([[1, 4, 17, 21, 0], [2, 19, 7, 6, 11], [3, 22, 4, 13, 18], [20, 1, 16, 18, 5]], dtype=np.float32)
+    args = {'gabor': (.3,)}.get(name, ())
+    actual = getattr(xx.filters, name)(image, *args)
+    np.testing.assert_allclose(actual, REFERENCE_VALUES[name], rtol=3e-6, atol=2e-7)

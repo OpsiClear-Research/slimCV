@@ -1,21 +1,17 @@
 """Stateful NumPy dtype-provider parity; no upstream rank forwarding."""
-import importlib
-import importlib.util
-import os
-from pathlib import Path
 import warnings
 
 import numpy as np
 import pytest
-from skimage.filters import rank as reference
+try:
+    from skimage.filters import rank as reference
+except ModuleNotFoundError:
+    reference = None
 
-if os.environ.get('SLIMCV_RANK_CANDIDATE'):
-    spec = importlib.util.spec_from_file_location('slimcv._rank_policy_candidate', os.environ['SLIMCV_RANK_CANDIDATE'])
-    native = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(native)
-    native._core = importlib.import_module(os.environ['SLIMCV_RANK_BACKEND'])
-else:
-    native = importlib.import_module('slimcv._rank')
+live_reference = pytest.mark.skipif(reference is None, reason="requires a live scikit-image reference")
+
+from slimcv.filters import rank as native
+from slimcv import _core
 
 NAMES = ('minimum', 'maximum', 'mean', 'sum', 'pop')
 
@@ -27,7 +23,7 @@ def record(array):
 def initialize_extended_padding(array):
     # x87 extended floats occupy ten meaningful bytes in sixteen-byte slots.
     # NumPy scalar assignment/fill may copy uninitialized stack padding. Give
-    # each independently constructed input and callback write identical bytes;
+    # each independently constructed input and callback write identical bytes
     # keep full byte-for-byte assertions, including those padding bytes.
     component = array.real.dtype
     if component.kind=='f' and component.itemsize==16 and np.finfo(component).nmant==63:
@@ -109,12 +105,13 @@ def observe(provider, name, dtype, stage, policy, action, signal, capfd):
 
 @pytest.fixture(params=[1, 4])
 def workers(request):
-    previous = native._core.get_num_threads()
-    native._core.set_num_threads(request.param)
+    previous = _core.get_num_threads()
+    _core.set_num_threads(request.param)
     yield request.param
-    native._core.set_num_threads(previous)
+    _core.set_num_threads(previous)
 
 
+@live_reference
 @pytest.mark.parametrize('name', NAMES)
 @pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64])
 @pytest.mark.parametrize('stage', ['image', 'mask', 'footprint'])
@@ -126,6 +123,7 @@ def test_dtype_policy_diagnostics_and_materialized_outputs(name, dtype, stage, p
     assert actual == expected
 
 
+@live_reference
 @pytest.mark.parametrize('name', NAMES)
 @pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64])
 @pytest.mark.parametrize('stage', ['image', 'mask', 'footprint'])
@@ -136,6 +134,7 @@ def test_callback_mutations_and_reentrant_policy(name, dtype, stage, policy, act
     actual = observe(native, name, dtype, stage, policy, action, True, capfd)
     assert actual == expected
 
+@live_reference
 @pytest.mark.parametrize('name', NAMES)
 @pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64, np.longdouble, np.complex64, np.complex128, np.clongdouble])
 @pytest.mark.parametrize('policy', ['call', 'log', 'print'])
@@ -176,6 +175,7 @@ def test_3d_footprint_provider_dtype_and_signal(name, dtype, policy, signal, wor
     assert execute(native) == execute(reference)
 
 
+@live_reference
 @pytest.mark.parametrize('name', NAMES)
 @pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64])
 @pytest.mark.parametrize('hook', ['precision-call', 'multiply-dtype', 'multiply-handler-error'])
@@ -226,6 +226,7 @@ def test_warning_hooks_capture_dtype_shape_and_dynamic_policy(name, dtype, hook,
             np.seterrcall(previous_handler)
     assert execute(native) == execute(reference)
 
+@live_reference
 @pytest.mark.parametrize('name', NAMES)
 def test_stateful_dtype_provider_never_forwards_rank(name, workers, monkeypatch):
     from skimage import util

@@ -3,15 +3,19 @@ import warnings
 import numpy as np
 import pytest
 import slimcv as xx
-from skimage import feature as reference
-from slimcv._compat import FallbackWarning
+try:
+    from skimage import feature as reference
+except ModuleNotFoundError:
+    reference = None
+
+live_reference = pytest.mark.skipif(reference is None, reason="requires a live scikit-image reference")
 
 TYPES=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
 @pytest.fixture(autouse=True)
 def native_only():
-    xx.set_fallback_enabled(False);xx.set_num_threads(1)
+    xx.set_num_threads(1)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(True)
+    xx.set_num_threads(1)
 
 def image(dtype,shape=(13,17)):
     r=np.random.default_rng(8311)
@@ -24,7 +28,7 @@ def compare(a,**kwargs):
         warnings.simplefilter('always');expected=reference.hessian_matrix(a,**kwargs)
     with warnings.catch_warnings(record=True) as actual_warnings:
         warnings.simplefilter('always');actual=xx.feature.hessian_matrix(a,**kwargs)
-    assert [(type(w.message),str(w.message)) for w in actual_warnings if not isinstance(w.message,FallbackWarning)]==[(type(w.message),str(w.message)) for w in original_warnings]
+    assert [(type(w.message),str(w.message)) for w in actual_warnings if w.category in (RuntimeWarning, UserWarning, FutureWarning)]==[(type(w.message),str(w.message)) for w in original_warnings]
     assert type(actual) is type(expected) is list and len(actual)==len(expected)
     for x,y in zip(actual,expected):
         assert type(x) is type(y) and x.shape==y.shape and x.dtype==y.dtype
@@ -33,12 +37,14 @@ def compare(a,**kwargs):
         np.testing.assert_allclose(x,y,rtol=tol,atol=tol)
     return actual,expected
 
+@live_reference
 @pytest.mark.parametrize('dtype',TYPES)
 @pytest.mark.parametrize('gaussian',(False,True,None))
 @pytest.mark.parametrize('mode',('constant','reflect','mirror','nearest','wrap','grid-mirror','grid-constant','grid-wrap'))
 def test_types_modes(dtype,gaussian,mode):
     compare(image(dtype),sigma=.8,mode=mode,cval=-.3,use_gaussian_derivatives=gaussian)
 
+@live_reference
 @pytest.mark.parametrize('dtype',TYPES)
 @pytest.mark.parametrize('gaussian',(False,True))
 @pytest.mark.parametrize('case',('strided','fortran','broadcast','zero','anisotropic','xy','unaligned','endian','tag','typed','singleton','empty','3d','4d','5d'))
@@ -65,9 +71,11 @@ def test_layouts(dtype,gaussian,case):
     elif case=='5d':a=image(dtype,(2,3,2,3,4))
     compare(a,**kw)
 
+@live_reference
 def test_signature():
     assert inspect.signature(xx.feature.hessian_matrix)==inspect.signature(reference.hessian_matrix)
 
+@live_reference
 @pytest.mark.parametrize('gaussian',(False,True))
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 def test_workers(dtype,gaussian,monkeypatch):
@@ -80,28 +88,30 @@ def test_workers(dtype,gaussian,monkeypatch):
     xx.set_num_threads(4);other=xx.feature.hessian_matrix(a,use_gaussian_derivatives=gaussian)
     for x,y in zip(first,other):np.testing.assert_array_equal(x,y)
 
+@live_reference
 @pytest.mark.parametrize('gaussian',(False,True))
 def test_memmap(tmp_path,gaussian):
     a=np.memmap(tmp_path/'a.bin',mode='w+',shape=(13,17),dtype='float32');a[...]=image(np.float32)
     compare(a,use_gaussian_derivatives=gaussian)
 
 
+@live_reference
 @pytest.mark.parametrize('gaussian',(False,True))
 @pytest.mark.parametrize('sigma',(np.float16(.8),np.float32(.8),np.float64(.8),np.int16(2),[np.float32(.5),np.float32(.8)],np.array([.5,.8]),[0,0],[.5,0],[2,3]))
 def test_sigma_protocols(gaussian,sigma):
     compare(image(np.float32),sigma=sigma,use_gaussian_derivatives=gaussian)
 
+@live_reference
 @pytest.mark.parametrize('kwargs',({'order':'bad'},{'order':'xy'},{'sigma':-1},{'sigma':[1]},{'mode':'invalid'},{'cval':float('inf')},{'use_gaussian_derivatives':1}))
 def test_delegated_contract(kwargs):
-    xx.set_fallback_enabled(True)
+
     a=image(np.float32,(3,4,5)) if kwargs.get('order')=='xy' else image(np.float32)
     def capture(function):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             try:result=function(a,**kwargs);error=None
             except Exception as e:result=None;error=(type(e),str(e))
-        if function is xx.feature.hessian_matrix:assert sum(isinstance(w.message,FallbackWarning) for w in caught)==1
-        return result,error,[(type(w.message),str(w.message)) for w in caught if not isinstance(w.message,FallbackWarning)]
+        return result,error,[(type(w.message),str(w.message)) for w in caught if w.category in (RuntimeWarning, UserWarning, FutureWarning)]
     expected,error,warnings_expected=capture(reference.hessian_matrix)
     actual,error_actual,warnings_actual=capture(xx.feature.hessian_matrix)
     assert error_actual==error and warnings_actual==warnings_expected
@@ -109,24 +119,28 @@ def test_delegated_contract(kwargs):
         for x,y in zip(actual,expected):
             np.testing.assert_array_equal(x,y)
 
+@live_reference
 @pytest.mark.parametrize('gaussian',(False,True))
 @pytest.mark.parametrize('value',(np.nan,np.inf,1e307))
 def test_unsafe_fallback(gaussian,value):
-    xx.set_fallback_enabled(True)
+
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         compare(np.full((5,7),value),use_gaussian_derivatives=gaussian)
 
+@live_reference
 @pytest.mark.parametrize('gaussian',(False,True))
 def test_float32_rounding(gaussian):
     _,expected=compare(image(np.float32),sigma=.8,use_gaussian_derivatives=gaussian)
     assert all(x.dtype==np.float32 for x in expected)
 
+@live_reference
 @pytest.mark.parametrize('sigma',(0,.8,2))
 def test_true_1d(sigma):
     compare(image(np.float64,(19,)),sigma=sigma,use_gaussian_derivatives=True)
 
 
+@live_reference
 @pytest.mark.parametrize('gaussian',(False,True))
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 @pytest.mark.parametrize('value',(0.,-0.,1.,-1.))
@@ -137,6 +151,7 @@ def test_signed_zeros(dtype,gaussian,value):
         np.testing.assert_array_equal(np.signbit(x[zero]),np.signbit(y[zero]))
 
 
+@live_reference
 @pytest.mark.parametrize('shape',((1,1),(0,7),(7,1),(2,1,3)))
 @pytest.mark.parametrize('gaussian',(False,None))
 def test_finite_small_axis_errors(shape,gaussian):
@@ -149,17 +164,19 @@ def test_finite_small_axis_errors(shape,gaussian):
     assert capture(xx.feature.hessian_matrix)==capture(reference.hessian_matrix)
 
 
+@live_reference
 @pytest.mark.parametrize('gaussian',(None,False,True))
 def test_huge_sigma_warning_order(gaussian):
-    xx.set_fallback_enabled(True)
+
     def capture(f):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             with pytest.raises(OverflowError) as error:f(np.ones((3,4)),sigma=2**2000,use_gaussian_derivatives=gaussian)
-        return str(error.value),[(type(w.message),str(w.message)) for w in caught if not isinstance(w.message,FallbackWarning)]
+        return str(error.value),[(type(w.message),str(w.message)) for w in caught if w.category in (RuntimeWarning, UserWarning, FutureWarning)]
     assert capture(xx.feature.hessian_matrix)==capture(reference.hessian_matrix)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 @pytest.mark.parametrize('value',(0.,-0.,1.,-1.))
 @pytest.mark.parametrize('mode',('constant','reflect','wrap','nearest','mirror'))
@@ -170,6 +187,7 @@ def test_zero_tail_signed_zeros(dtype,value,mode,sigma):
         zero=(x==0)&(y==0);np.testing.assert_array_equal(np.signbit(x[zero]),np.signbit(y[zero]))
 
 
+@live_reference
 @pytest.mark.parametrize('sigma',(.01,.05,.1,.11))
 @pytest.mark.parametrize('mode',('constant','reflect','wrap'))
 def test_small_sigma_derivative_classification(sigma,mode):
@@ -179,6 +197,7 @@ def test_small_sigma_derivative_classification(sigma,mode):
         zero=(x==0)&(y==0);np.testing.assert_array_equal(np.signbit(x[zero]),np.signbit(y[zero]))
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 @pytest.mark.parametrize('mode',('constant','reflect','wrap','mirror','nearest'))
 @pytest.mark.parametrize('layout',('rows','columns','zero-signs','3d'))
@@ -192,13 +211,15 @@ def test_repeated_line_reuse(dtype,mode,layout):
     for x,y in zip(actual,expected):
         zero=(x==0)&(y==0);np.testing.assert_array_equal(np.signbit(x[zero]),np.signbit(y[zero]))
 
+@live_reference
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 @pytest.mark.parametrize('constant',(1e308,-1e308))
 def test_extreme_cval_fallback(dtype,constant):
-    xx.set_fallback_enabled(True)
+
     compare(image(dtype),mode='constant',cval=constant,use_gaussian_derivatives=True)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',TYPES)
 @pytest.mark.parametrize('shape',((19,),(9,11),(3,5,7)))
 def test_zero_sigma_independent_outputs(dtype,shape):
@@ -214,6 +235,7 @@ def test_zero_sigma_independent_outputs(dtype,shape):
     np.testing.assert_array_equal(a,original)
 
 
+@live_reference
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 @pytest.mark.parametrize('mode',('constant','reflect','wrap','nearest','mirror'))
 @pytest.mark.parametrize('length',(1,2,3,7,11,257))

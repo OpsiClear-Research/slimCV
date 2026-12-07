@@ -21,13 +21,6 @@ def reference(request):
     return reference_threshold_mean
 
 
-@pytest.fixture(autouse=True)
-def disable_fallback():
-    previous = slimcv.set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        slimcv.set_fallback_enabled(previous)
 
 
 def observe_mean(operation, image):

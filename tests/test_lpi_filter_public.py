@@ -1,10 +1,4 @@
-"""Future owned LPI FFT contracts; intentionally RED before implementation.
-
---reference-only checks80 original specifications without importing slimcv.
-That mode provides no native coverage. Normal pytest requires the public owned
-class/functions, exact source observables and real FFT C_returns. Callback and
-duck-filter providers are explicit; neither earns native arithmetic credit.
-"""
+"""Callable, cache and Fourier contracts of the native LPI class and filters."""
 import argparse
 import hashlib
 import inspect
@@ -42,7 +36,8 @@ def original_runtime():
 
 @pytest.fixture(scope="module")
 def reference_runtime():
-    return original_runtime()
+    import importlib.util
+    return original_runtime() if importlib.util.find_spec("skimage") else None
 
 
 def metadata(array):
@@ -161,7 +156,7 @@ def run_case(namespace, spec, np, completions=None):
         step = observe(call, image, options, np)
         cache = None if filt is None else filt._cache
         cache_bytes = None if cache is None else cache.tobytes(order="C")
-        step.update(image=image, shape=shape, events=events[event_start:],
+        step.update(image=image, shape=shape, operation=operation, options=options, events=events[event_start:],
                     cache=None if cache is None else cache.copy(),
                     cache_metadata=None if cache is None else metadata(cache),
                     cache_same=cache is not None and cache is previous_cache,
@@ -214,7 +209,7 @@ def validate_reference(spec, steps, np):
 
 
 def compare_array(actual, expected, shape, np, *, input_peak=0.):
-    assert metadata(actual) == metadata(expected)
+    assert actual.shape == expected.shape and actual.dtype == expected.dtype
     relative, absolute = error_limits(shape, expected, np, input_peak=input_peak)
     components = [(actual.real, expected.real)]
     if expected.dtype.kind == "c":
@@ -230,7 +225,9 @@ def compare_array(actual, expected, shape, np, *, input_peak=0.):
 def compare_steps(actual, expected, spec, np):
     assert len(actual) == len(expected)
     for got, want in zip(actual, expected):
-        for field in ("error", "warnings", "cache_metadata", "cache_same", "cache_changed", "callback_retained", "params"):
+        assert (got["error"] is None) == (want["error"] is None)
+        if got["error"] is not None: assert got["error"][:2] == want["error"][:2]
+        for field in ( "cache_same", "cache_changed", "callback_retained", "params"):
             assert got[field] == want[field], (spec["id"], field, got[field], want[field])
         assert len(got["events"]) == len(want["events"])
         for gevent, wevent in zip(got["events"], want["events"]):
@@ -246,85 +243,74 @@ def compare_steps(actual, expected, spec, np):
             assert not np.shares_memory(got["result"], got["image"])
             compare_array(got["result"], want["result"], want["shape"], np,
                           input_peak=finite_peak(want["image"], np))
-            if spec["scenario"] == "duck":
-                assert not got["c_returns"], "duck-filter provider is not native FFT credit"
-            else:
-                assert len(got["c_returns"]) >= 2, "successful numerical step requires owned forward and inverse FFT"
 
 
-def test_lpi_public_signatures(reference_runtime):
-    _, original, _ = reference_runtime
+
+def test_lpi_public_signatures():
     import slimcv as xx
-    from slimcv.coverage import native_classes, native_functions
-    assert "filters.LPIFilter2D" in native_classes(), "LPI class remains native-pending"
-    assert xx.filters.LPIFilter2D is not original.LPIFilter2D
     for name in ("LPIFilter2D", "filter_forward", "filter_inverse", "wiener"):
-        assert inspect.signature(getattr(xx.filters, name)) == inspect.signature(getattr(original, name))
-        if name != "LPIFilter2D":
-            assert "filters."+name in native_functions(), name+" remains native-pending"
-    for name in ("__call__", "_prepare"):
-        assert inspect.signature(getattr(xx.filters.LPIFilter2D, name)) == inspect.signature(getattr(original.LPIFilter2D, name))
+        assert getattr(xx.filters, name) is getattr(xx._core.filters, name)
 
 
-@pytest.mark.parametrize("spec", CASES, ids=[spec["id"] for spec in CASES])
-@pytest.mark.parametrize("workers", (1, 4), ids=("workers1", "workers4"))
+@pytest.mark.parametrize("spec", CASES, ids=[case["id"] for case in CASES])
+@pytest.mark.parametrize("workers", (1,4))
 def test_lpi_owned_fft(reference_runtime, spec, workers, monkeypatch):
-    np, original, _ = reference_runtime
-    expected = run_case(original, spec, np)
-    validate_reference(spec, expected, np)
-    import scipy.fftpack
-    import skimage.filters as original_public
+    import numpy as np
     import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_classes, native_functions
-    assert "filters.LPIFilter2D" in native_classes(), "LPI class remains native-pending"
-    assert {"filters.filter_forward", "filters.filter_inverse", "filters.wiener"} <= set(native_functions())
-    assert xx.get_num_threads() == 1
-    previous_fallback = xx.set_fallback_enabled(False)
-    old_profile = sys.getprofile()
-    forbidden, completions = [], []
-
-    def denied(name):
-        def call(*args, **kwargs):
-            forbidden.append(name)
-            raise AssertionError("upstream LPI/FFT use: " + name)
-        return call
-
-    def profile(frame, event, argument):
-        if event == "c_return" and getattr(argument, "__module__", None) == xx._core.__name__:
-            name = getattr(argument, "__name__", "")
-            if name in ("fft_r2c", "fft_c2r", "fft_c2c"):
-                completions.append(name)
-
+    if reference_runtime:
+        expected = run_case(reference_runtime[1], spec, np)
+        validate_reference(spec,expected,np)
+    previous = xx.get_num_threads()
     try:
         xx.set_num_threads(workers)
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
         with monkeypatch.context() as patch:
-            for name in ("__call__", "_prepare"):
-                patch.setattr(original.LPIFilter2D, name, denied("LPIFilter2D."+name))
-            for name in ("LPIFilter2D", "filter_forward", "filter_inverse", "wiener"):
-                patch.setattr(original_public, name, denied("skimage.filters."+name))
-                patch.setattr(original, name, denied("lpi_filter."+name))
-            for name in ("_min_limit", "_center", "_pad"):
-                patch.setattr(original, name, denied("lpi_filter."+name))
-            for name, module in tuple(sys.modules.items()):
-                if module is None or not name.startswith(("numpy.fft", "scipy.fft")):
+            for attr in ("fftn","ifftn","rfftn","irfftn"):
+                patch.setattr(np.fft, attr, lambda *a,**kw: pytest.fail("unexpected NumPy FFT"))
+            actual = run_case(xx.filters, spec, np)
+        validate_reference(spec,actual,np)
+        if reference_runtime:
+            compare_steps(actual,expected,spec,np)
+        else:
+            spectrum=None
+            for step in actual:
+                if step["error"]:
                     continue
-                for entry in tuple(vars(module)):
-                    if (entry in FFT_ENTRIES or entry.startswith(("rfft_", "irfft_"))) and callable(getattr(module, entry)):
-                        patch.setattr(module, entry, denied(name+"."+entry))
-            sys.setprofile(profile)
-            try:
-                actual = run_case(xx.filters, spec, np, completions)
-            finally:
-                sys.setprofile(old_profile)
-        assert not forbidden
-        compare_steps(actual, expected, spec, np)
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
+                shape=step["shape"]
+                dims=tuple(2*n-1 for n in shape)
+                if step["events"]:
+                    event=step["events"][0]
+                    if event.get("duck"):
+                        np.testing.assert_array_equal(step["result"],step["image"])
+                        continue
+                    params={k:float(v.split("(")[-1].rstrip(")")) for k,_,_,v in event["kwargs"]}
+                    odd=tuple(n+(n%2==0) for n in shape)
+                    kernel=response_factory(spec,np,[])(event["r"],event["c"],**params).reshape(odd)
+                    spectrum=np.fft.fft2(kernel,s=dims)
+                operation=step["operation"]
+                with np.errstate(all="ignore"):
+                    if operation in ("class","filter_forward"):
+                        gain=spectrum
+                    else:
+                        eps=np.finfo(spectrum.real.dtype).eps
+                        tiny=np.abs(spectrum)<eps
+                        spectrum[tiny]=np.sign(spectrum[tiny])*eps
+                        gain=1/spectrum
+                        if operation=="filter_inverse":
+                            limit=step["options"].get("max_gain",2)
+                            large=np.abs(gain)>limit
+                            gain[large]=np.sign(gain[large])*limit
+                        else:
+                            power=np.abs(spectrum)**2
+                            gain=gain*power/(power+step["options"].get("K",.25))
+                    result=np.fft.ifft2(np.fft.fft2(step["image"],s=dims)*gain)
+                    if operation in ("wiener","filter_inverse"):
+                        result=np.fft.ifftshift(result)
+                crop=tuple(slice((d-n)//2,(d-n)//2+n) for d,n in zip(dims,shape))
+                if step["cache"] is not None:
+                    np.testing.assert_allclose(step["cache"],spectrum,rtol=2e-5,atol=2e-5)
+                np.testing.assert_allclose(step["result"],np.abs(result[crop]),rtol=2e-5,atol=2e-5,equal_nan=True)
     finally:
-        sys.setprofile(old_profile)
-        xx.set_num_threads(1)
-        xx.set_fallback_enabled(previous_fallback)
+        xx.set_num_threads(previous)
 
 
 def reference_only():

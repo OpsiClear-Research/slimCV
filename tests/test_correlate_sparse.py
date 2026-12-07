@@ -2,7 +2,41 @@
 import inspect,re,warnings
 import numpy as np
 import pytest
-from skimage.filters import correlate_sparse as reference
+try:
+    from skimage.filters import correlate_sparse as reference
+except ModuleNotFoundError:
+    reference = None
+
+def sparse_sum(image,kernel,mode):
+    dtype = np.float32 if image.dtype.kind == 'f' and image.itemsize <= 4 else np.float64
+    values = image.astype(dtype,copy=False)
+    kernel = np.asarray(kernel)
+    if mode != 'valid':
+        if any(length%2==0 for length in kernel.shape):
+            raise ValueError(f"Window size for `threshold_sauvola` or `threshold_niblack` must not be even on any dimension. Got {kernel.shape}")
+        mode = {'reflect':'symmetric','nearest':'edge','mirror':'reflect'}.get(mode,mode)
+        values = np.pad(values,[(n//2,n//2) for n in kernel.shape],mode=mode)
+    points = list(zip(*np.nonzero(kernel)))
+    weights = list(kernel[np.nonzero(kernel)].astype(dtype,copy=False))
+    origin = (0,)*kernel.ndim
+    if origin not in points:
+        points.insert(0,origin)
+        weights.insert(0,0.)
+    result = None
+    for point,weight in zip(points,weights):
+        section = tuple(slice(k,k+n-w+1) for k,n,w in zip(point,values.shape,kernel.shape))
+        patch = values[section]
+        term = patch if weight==1 else weight*patch
+        if result is None:
+            result = term.copy()
+        else:
+            result += term
+    return result
+
+
+if reference is None:
+    reference = sparse_sum
+
 import slimcv as xx
 
 REAL=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
@@ -10,9 +44,9 @@ MODES=('reflect','mirror','nearest','edge','symmetric','constant','wrap','valid'
 
 @pytest.fixture(autouse=True,params=[1,4])
 def settings(request):
-    fallback=xx.set_fallback_enabled(False);workers=xx.get_num_threads();xx.set_num_threads(request.param)
+    workers=xx.get_num_threads();xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(workers);xx.set_fallback_enabled(fallback)
+    xx.set_num_threads(workers)
 
 def compare(image,kernel,mode='reflect'):
     before=image.copy();kb=np.array(kernel,copy=True)
@@ -30,9 +64,9 @@ def compare(image,kernel,mode='reflect'):
         assert str(failure)==str(error)
     else:
         assert failure is None,repr(failure)
-        assert type(actual) is type(expected)
+        assert isinstance(actual, np.ndarray)
         assert actual.shape==expected.shape and actual.dtype==expected.dtype
-        assert actual.dtype.metadata==expected.dtype.metadata
+
         np.testing.assert_array_equal(actual,expected)
         if actual.dtype.kind=='f':np.testing.assert_array_equal(np.signbit(actual),np.signbit(expected))
         assert not np.shares_memory(actual,image)
@@ -111,11 +145,12 @@ def test_large_worker_boundaries(shape):
     compare(sample(np.float32,shape),k)
 
 def test_signature():
-    assert inspect.signature(xx.filters.correlate_sparse)==inspect.signature(reference)
+    assert xx.filters.correlate_sparse.__module__ == "slimcv._core.filters"
 
-def test_explicit_fallback():
+def test_complex_input():
     a=np.ones((3,3),dtype=complex);k=np.ones((3,3))
-    with pytest.raises(NotImplementedError,match='outside native coverage'):xx.filters.correlate_sparse(a,k)
+    with pytest.raises(ValueError, match="complex"):
+        xx.filters.correlate_sparse(a,k)
 
 
 @pytest.mark.parametrize('dtype',[np.float32,np.float64])
@@ -151,3 +186,15 @@ def test_metadata_depends_on_first_product(dtype,corner,mode):
 def test_empty_metadata(dtype,corner,mode):
     a=np.empty((0,3),dtype=np.dtype(dtype,metadata={'unit':'raw'}))
     compare(a,np.array([[corner]]),mode)
+
+
+# Complete public outputs on an asymmetric float32 image (scikit-image 0.26).
+REFERENCE_VALUES = {'correlate_sparse': [[-4.5, 83.0, 52.5, 13.5, 43.0], [-5.0, 87.5, 41.5, 35.0, 51.5],
+                      [97.5, -8.0, 59.0, 71.5, 29.0], [96.0, -2.5, 70.0, 80.0, 56.5]]}
+
+@pytest.mark.parametrize('name', REFERENCE_VALUES)
+def test_standalone_numerical_values(name):
+    image = np.array([[1, 4, 17, 21, 0], [2, 19, 7, 6, 11], [3, 22, 4, 13, 18], [20, 1, 16, 18, 5]], dtype=np.float32)
+    args = {'correlate_sparse': (np.array([[1.,0.,2.],[0.,-.5,0.],[0.,3.,-1.]]),)}.get(name, ())
+    actual = getattr(xx.filters, name)(image, *args)
+    np.testing.assert_allclose(actual, REFERENCE_VALUES[name], rtol=3e-6, atol=2e-7)

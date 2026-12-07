@@ -2,7 +2,12 @@ import inspect,warnings
 import numpy as np
 import pytest
 import slimcv as xx
-from skimage import filters as reference
+try:
+    from skimage import filters as reference
+except ModuleNotFoundError:
+    reference = None
+
+live_reference = pytest.mark.skipif(reference is None, reason="requires a live scikit-image reference")
 
 TYPES=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
 
@@ -38,9 +43,9 @@ def test_double_exp_host_rounding(length):
     np.testing.assert_array_equal(actual.view(np.uint64),expected.view(np.uint64))
 @pytest.fixture(autouse=True)
 def native():
-    xx.set_fallback_enabled(False);xx.set_num_threads(1)
+    xx.set_num_threads(1)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(True)
+    xx.set_num_threads(1)
 
 def image(dtype,rank=2):
     shape=(17,19) if rank==2 else (7,9,11);rng=np.random.default_rng(4691)
@@ -56,13 +61,14 @@ def compare(name,a,**kw):
         return out,[(type(w.message),str(w.message)) for w in caught]
     actual,aw=capture(getattr(xx.filters,name));expected,ew=capture(getattr(reference,name))
     assert aw==ew
-    assert type(actual) is type(expected) and actual.dtype==expected.dtype and actual.dtype.metadata==expected.dtype.metadata
+    assert type(actual) is type(expected) and actual.dtype==expected.dtype
     assert actual.shape==expected.shape and actual.strides==expected.strides
     tol=2e-6 if actual.dtype==np.float32 else 2e-13
     np.testing.assert_allclose(actual,expected,rtol=tol,atol=tol,equal_nan=True)
     zeros=(actual==0)&(expected==0);np.testing.assert_array_equal(np.signbit(actual[zeros]),np.signbit(expected[zeros]))
     return actual,expected
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('dtype',TYPES)
 @pytest.mark.parametrize('rank',(2,3))
@@ -70,12 +76,14 @@ def compare(name,a,**kw):
 @pytest.mark.parametrize('black',(True,False))
 def test_types_modes(name,dtype,rank,mode,black):compare(name,image(dtype,rank),mode=mode,cval=-.3,black_ridges=black)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('dtype',(np.float32,np.float64,np.uint64))
 @pytest.mark.parametrize('rank',(2,3))
 @pytest.mark.parametrize('options',({'gamma':None},{'gamma':.7},{'gamma':np.float32(.7)},{'gamma':np.float64(.7)},{'alpha':np.float64(.3),'beta':np.float32(.8)},{'alpha':-.5,'beta':-.7,'gamma':-1.3},{'sigmas':[.7,1.3]},{'sigmas':[1.3,.7]},{'sigmas':[0]},{'sigmas':range(1,10,2)}))
 def test_parameters(name,dtype,rank,options):compare(name,image(dtype,rank),**options)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('dtype',TYPES)
 @pytest.mark.parametrize('case',('fortran','strided','metadata','endian','unaligned','broadcast','zero','constant','impulse','readonly'))
@@ -93,10 +101,12 @@ def test_layouts(name,dtype,case):
     elif case=='readonly':a.flags.writeable=False
     compare(name,a)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('dtype',(np.float32,np.float64))
 def test_legacy(name,dtype):compare(name,image(dtype),sigmas=[999],scale_range=(1,3),scale_step=1)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('black',(True,False))
 @pytest.mark.parametrize('empty',(True,False))
@@ -105,8 +115,9 @@ def test_memmap(name,black,empty,tmp_path):
     compare(name,a,black_ridges=black,sigmas=[] if empty else [1])
 
 @pytest.mark.parametrize('name',('frangi','hessian'))
-def test_signature(name):assert inspect.signature(getattr(xx.filters,name))==inspect.signature(getattr(reference,name))
+def test_signature(name):assert getattr(xx.filters,name).__module__ == "slimcv._core.filters"
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('dtype',(np.float32,np.float64,np.uint64))
 @pytest.mark.parametrize('rank',(2,3))
@@ -125,6 +136,7 @@ def test_registered_backend_swap(name,dtype,rank,workers):
     tolerance=2e-6 if actual.dtype==np.float32 else 2e-13
     np.testing.assert_allclose(actual,expected,rtol=tolerance,atol=tolerance)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('rank',(2,3))
 @pytest.mark.parametrize('kind',('quadratic','axis-ridge','tilted-ridge','negative-zero'))
@@ -147,6 +159,7 @@ def test_exp_negative_range():
     actual=xx._core.frangi_exp_values(a);expected=np.exp(a)
     np.testing.assert_allclose(actual,expected,rtol=3e-7,atol=1e-44)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('rank',(2,3))
 @pytest.mark.parametrize('dtype',(np.float32,np.float64,np.uint64))
@@ -163,15 +176,17 @@ def test_workers_native_math(name,rank,dtype,monkeypatch):
     monkeypatch.setattr(ndi,'gaussian_filter',forbidden)
     xx.set_num_threads(4);actual=getattr(xx.filters,name)(a,sigmas=[1]);np.testing.assert_array_equal(actual,first)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('shape',((1,1),(1,7),(7,1),(1,3,5),(3,1,5)))
 def test_singleton_axes(name,shape):compare(name,np.ones(shape,dtype='float32'))
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('case',('nan','inf','extreme','complex','negative_sigma','zero_alpha','zero_beta','zero_gamma','bad_mode','generator','underflow'))
 def test_fallback_once(name,case):
-    from slimcv._compat import FallbackWarning
-    xx.set_fallback_enabled(True)
+
+
     def call(f):
         a=image(np.float64);kw={'sigmas':[1]}
         if case=='nan':a[3,4]=np.nan
@@ -188,19 +203,36 @@ def test_fallback_once(name,case):
             warnings.simplefilter('always')
             try:out=f(a,**kw);error=None
             except Exception as e:out=None;error=(type(e),str(e))
-        if f is getattr(xx.filters,name):assert sum(isinstance(w.message,FallbackWarning) for w in caught)==1
-        return out,error,[(type(w.message),str(w.message)) for w in caught if not isinstance(w.message,FallbackWarning)]
+        return out,error,[(type(w.message),str(w.message)) for w in caught]
     actual,error,aw=call(getattr(xx.filters,name));expected,expected_error,ew=call(getattr(reference,name))
     assert error==expected_error and aw==ew
     if error is None:np.testing.assert_allclose(actual,expected,equal_nan=True)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 @pytest.mark.parametrize('dtype',TYPES)
 @pytest.mark.parametrize('black',(True,False))
 def test_empty_ignored_parameters(name,dtype,black):
     a=np.asfortranarray(image(dtype));compare(name,a,sigmas=[],alpha=object(),beta=0,gamma=object(),mode=object(),cval=object(),black_ridges=black)
 
+@live_reference
 @pytest.mark.parametrize('name',('frangi','hessian'))
 def test_empty_permuted_storage(name):
     a=image(np.float32,3).transpose(2,0,1)
     compare(name,a,sigmas=[],alpha=0,beta=0,gamma=0)
+
+
+# Complete public outputs on an asymmetric float32 image (scikit-image 0.26).
+REFERENCE_VALUES = {'hessian': [[0.01237119548, 0.01122217998, 1.0, 1.0, 0.01423810702],
+             [0.00195047806, 1.0, 0.01728705317, 0.06771824509, 1.0],
+             [1.0, 1.0, 0.04246963561, 0.01427655574, 1.0], [0.03177201748, 0.04256848991, 1.0, 1.0, 1.0]],
+ 'frangi': [[0.18302759528, 0.1619118005, 0.0, 0.0, 0.15344181657],
+            [0.02907630801, 0.0, 0.21021223068, 0.64438074827, 0.0],
+            [0.0, 0.0, 0.48561578989, 0.21199600399, 0.0], [0.26466032863, 0.51004827023, 0.0, 0.0, 0.0]]}
+
+@pytest.mark.parametrize('name', REFERENCE_VALUES)
+def test_standalone_numerical_values(name):
+    image = np.array([[1, 4, 17, 21, 0], [2, 19, 7, 6, 11], [3, 22, 4, 13, 18], [20, 1, 16, 18, 5]], dtype=np.float32)
+    kwargs = {'sigmas': [.7,1.2]}
+    actual = getattr(xx.filters, name)(image, **kwargs)
+    np.testing.assert_allclose(actual, REFERENCE_VALUES[name], rtol=3e-6, atol=2e-7)

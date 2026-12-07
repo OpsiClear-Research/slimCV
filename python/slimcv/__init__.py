@@ -8,11 +8,15 @@ from ._compat import set_fallback_enabled, FallbackWarning
 from ._namespace import install as _install_namespaces
 _install_namespaces()
 
-_NATIVE_SUBMODULES = ('color', 'data', 'draw', 'exposure', 'metrics', 'morphology', 'registration', 'util')
+_NATIVE_SUBMODULES = ('color', 'data', 'draw', 'exposure', 'filters', 'metrics', 'morphology', 'registration', 'util')
 for _subname in _NATIVE_SUBMODULES:
     _submod = getattr(_core, _subname)
     globals()[_subname] = _submod
     _sys.modules[f'{__name__}.{_subname}'] = _submod
+
+_sys.modules[f'{__name__}.filters.rank'] = _core.filters.rank
+_sys.modules[f'{__name__}.filters.rank.generic'] = _core.filters.rank.generic
+_sys.modules[f'{__name__}.filters.rank.bilateral'] = _core.filters.rank.bilateral
 
 from . import filters, color, util
 # Export native convenience aliases from the same lists used by the modules.
