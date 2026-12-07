@@ -12,10 +12,10 @@ spec.loader.exec_module(helpers)
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def workers(request):
-    previous = helpers.native._core.get_num_threads()
-    helpers.native._core.set_num_threads(request.param)
+    previous = helpers.xx._core.get_num_threads()
+    helpers.xx._core.set_num_threads(request.param)
     yield
-    helpers.native._core.set_num_threads(previous)
+    helpers.xx._core.set_num_threads(previous)
 
 
 def stepped(values, step, swap):
@@ -44,7 +44,7 @@ def test_every_finite_encoding_in_exact_strided_allocation(step, swap, second_dt
 @pytest.mark.parametrize('swap', [False, True])
 @pytest.mark.parametrize('policy', ['warn', 'raise', 'ignore'])
 @pytest.mark.parametrize('pattern', ['nan-payloads', 'signed-zero', 'finite-extreme'])
-def test_exception_fallback_and_zero_signs(step, swap, policy, pattern):
+def test_exception_values_and_zero_signs(step, swap, policy, pattern):
     bits = {'nan-payloads': [0x7c01, 0x7e03, 0xfc01, 0x7c00, 0xfc00],
             'signed-zero': [0, 0x8000, 0, 0x8000],
             'finite-extreme': [0x7bff, 0xfbff, 1, 0x8001]}[pattern]

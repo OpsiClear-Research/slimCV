@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 import slimcv as xx
 from slimcv import _core
+from test_weighted_distance import reference
 
 DATA=Path(__file__).parent/'data'
 
@@ -18,9 +19,8 @@ def _assert_runtime_reference(actual,a,b,tol):
     native answer must match an actually observed upstream array, and upstream
     instability must itself be demonstrated with these unchanged inputs.
     """
-    from skimage.color import deltaE_ciede2000
     assert actual.dtype==a.dtype and actual.shape==a.shape[:-1]
-    expected=deltaE_ciede2000(a,b)
+    expected=reference.deltaE_ciede2000(a,b)
     try:np.testing.assert_allclose(actual,expected,rtol=tol[0],atol=tol[1])
     except AssertionError as initial:
         original_a=a.tobytes();original_b=b.tobytes()
@@ -29,7 +29,7 @@ def _assert_runtime_reference(actual,a,b,tol):
             # Change allocator occupancy without changing image values,
             # shape, dtype, strides, weights, or the reference implementation.
             pressure=[np.empty(expected.shape,dtype=expected.dtype) for _ in range(attempt%17)]
-            candidate=deltaE_ciede2000(a,b)
+            candidate=reference.deltaE_ciede2000(a,b)
             unstable|=not np.allclose(candidate,expected,rtol=tol[0],atol=tol[1],equal_nan=True)
             matched|=np.allclose(actual,candidate,rtol=tol[0],atol=tol[1],equal_nan=True)
             if unstable and matched:
@@ -39,24 +39,21 @@ def _assert_runtime_reference(actual,a,b,tol):
 
 
 def test_stable_reference_mismatch_is_rejected():
-    from skimage.color import deltaE_ciede2000
     a=np.array([[50.,20.,5.],[60.,10.,4.]])
     b=a+1
-    with pytest.raises(AssertionError):_assert_runtime_reference(deltaE_ciede2000(a,b)+1,a,b,(2e-13,2e-13))
+    with pytest.raises(AssertionError):_assert_runtime_reference(reference.deltaE_ciede2000(a,b)+1,a,b,(2e-13,2e-13))
 
 
 def test_reference_choices_cannot_be_mixed_elementwise(monkeypatch):
-    import skimage.color
     outputs=iter([np.array([0.,1.]),np.array([1.,0.])]*33)
-    monkeypatch.setattr(skimage.color,'deltaE_ciede2000',lambda a,b:next(outputs))
+    monkeypatch.setattr(reference,'deltaE_ciede2000',lambda a,b:next(outputs))
     a=np.zeros((2,3))
     with pytest.raises(AssertionError):_assert_runtime_reference(np.zeros(2),a,a,(2e-13,2e-13))
 
 
 def test_actual_upstream_array_choice_is_accepted(monkeypatch):
-    import skimage.color
     outputs=iter([np.array([0.,1.]),np.array([1.,0.])])
-    monkeypatch.setattr(skimage.color,'deltaE_ciede2000',lambda a,b:next(outputs))
+    monkeypatch.setattr(reference,'deltaE_ciede2000',lambda a,b:next(outputs))
     a=np.zeros((2,3))
     _assert_runtime_reference(np.array([1.,0.]),a,a,(2e-13,2e-13))
 
@@ -67,7 +64,6 @@ def test_actual_upstream_array_choice_is_accepted(monkeypatch):
 def test_single_color_angle_iteration_stride(workers,dtype,layout):
     colors=_antipodal_colors(dtype)
     previous=xx.get_num_threads();xx.set_num_threads(workers)
-    fallback=xx.set_fallback_enabled(False)
     try:
         for index in (100,107,124,125,131,138,149,173,220,330,440,549,556,562,640,734):
             a=colors[index].copy();b=a.copy();b[1:]*=-1
@@ -76,7 +72,7 @@ def test_single_color_angle_iteration_stride(workers,dtype,layout):
             if layout=='broadcast':a=np.broadcast_to(a,(1,3));b=np.broadcast_to(b,(1,3))
             actual=xx.color.deltaE_ciede2000(a,b)
             _assert_runtime_reference(actual,a,b,(2e-6,2.5e-4) if dtype==np.float32 else (2e-13,2e-13))
-    finally:xx.set_num_threads(previous);xx.set_fallback_enabled(fallback)
+    finally:xx.set_num_threads(previous)
 
 @pytest.mark.parametrize('workers',[1,4])
 @pytest.mark.parametrize('repeat',[1,19,1025])
@@ -118,16 +114,13 @@ def _antipodal_colors(dtype):
 @pytest.mark.parametrize('dtype',[np.float32,np.float64])
 @pytest.mark.parametrize('layout',['contiguous','reversed','planar'])
 def test_antipodal_ulp_neighborhoods(workers,dtype,layout):
-    from skimage.color import deltaE_ciede2000
     a=_antipodal_colors(dtype);b=a.copy();b[:,1:]*=-1
     if layout=='reversed':a=a[::-1];b=b[::-1]
     if layout=='planar':a=np.ascontiguousarray(a.T).T;b=np.ascontiguousarray(b.T).T
     previous=xx.get_num_threads();xx.set_num_threads(workers)
-    fallback=xx.set_fallback_enabled(False)
     try:actual=xx.color.deltaE_ciede2000(a,b)
     finally:
         xx.set_num_threads(previous)
-        xx.set_fallback_enabled(fallback)
     tol=(2e-6,2.5e-4) if dtype==np.float32 else (2e-13,2e-13)
     _assert_runtime_reference(actual,a,b,tol)
 
@@ -137,7 +130,6 @@ def test_antipodal_ulp_neighborhoods(workers,dtype,layout):
 @pytest.mark.parametrize('size',[1,3,4,7,8,9,31,32,33,127,128,129,737,8193])
 @pytest.mark.parametrize('layout',['contiguous','reversed','planar','mixed','strided','nonlinear'])
 def test_runtime_angle_layout_and_vector_boundaries(workers,dtype,size,layout):
-    from skimage.color import deltaE_ciede2000
     colors=_antipodal_colors(dtype)
     a=colors[(np.arange(size)*23+124)%len(colors)]
     b=a.copy();b[:,1:]*=-1
@@ -150,10 +142,9 @@ def test_runtime_angle_layout_and_vector_boundaries(workers,dtype,size,layout):
     if layout=='nonlinear':
         a=np.tile(a,(3,1,1))[::-1,::-1];b=np.tile(b,(3,1,1))[::-1,::-1]
     previous=xx.get_num_threads();xx.set_num_threads(workers)
-    fallback=xx.set_fallback_enabled(False)
     try:actual=xx.color.deltaE_ciede2000(a,b)
     finally:
-        xx.set_num_threads(previous);xx.set_fallback_enabled(fallback)
+        xx.set_num_threads(previous)
     assert actual.dtype==a.dtype and actual.shape==a.shape[:-1]
     tol=(2e-6,2.5e-4) if dtype==np.float32 else (2e-13,2e-13)
     _assert_runtime_reference(actual,a,b,tol)

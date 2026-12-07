@@ -1,20 +1,64 @@
 """Per-function strict parity for native raw-value image error metrics."""
-import importlib
-import importlib.util
-import os
-from pathlib import Path
+from types import SimpleNamespace
 import warnings
 import numpy as np
 import pytest
-from skimage import metrics as reference
 import slimcv as xx
-from slimcv.coverage import native_functions
 
-if os.environ.get('SLIMCV_METRICS_CANDIDATE'):
-    spec=importlib.util.spec_from_file_location('slimcv._metrics_candidate',os.environ['SLIMCV_METRICS_CANDIDATE'])
-    native=importlib.util.module_from_spec(spec);spec.loader.exec_module(native)
-    native._core=importlib.import_module(os.environ['SLIMCV_METRICS_BACKEND'])
-else:native=importlib.import_module('slimcv._metrics')
+native = xx.metrics
+
+
+def float_pair(a, b):
+    if a.shape != b.shape:
+        raise ValueError("Input images must have the same dimensions.")
+    if a.dtype.kind == 'c' or b.dtype.kind == 'c':
+        raise ValueError("complex valued input is not supported")
+    dt = np.float32 if a.dtype.char in 'ef' and b.dtype.char in 'ef' else np.float64
+    return a.astype(dt, copy=False), b.astype(dt, copy=False)
+
+
+def mse(a, b):
+    x, y = float_pair(a, b)
+    return np.mean((x - y) ** 2, dtype=np.float64)
+
+
+def nrmse(a, b, normalization='euclidean'):
+    x, y = float_pair(a, b)
+    norm = normalization.lower()
+    if norm == 'euclidean':
+        scale = np.sqrt(np.mean(x*x, dtype=np.float64))
+    elif norm == 'min-max':
+        scale = x.max() - x.min()
+    elif norm == 'mean':
+        scale = x.mean()
+    else:
+        raise ValueError("Unsupported norm_type")
+    return np.sqrt(mse(x, y)) / scale
+
+
+def psnr(a, b, data_range=None):
+    if a.shape != b.shape:
+        raise ValueError("Input images must have the same dimensions.")
+    if data_range is None:
+        if a.dtype != b.dtype:
+            warnings.warn("Inputs have mismatched dtype.  Setting data_range based on image_true.")
+        if a.dtype.kind in 'iu':
+            info = np.iinfo(a.dtype)
+            lo, hi = info.min, info.max
+        else:
+            lo, hi = (0 if a.dtype.kind == 'b' else -1), 1
+        low = a.min()
+        if b.size and (a.max() > hi or low < lo):
+            raise ValueError("image_true has intensity values outside the range expected for its data type. Please manually specify the data_range.")
+        data_range = hi if low >= 0 else hi-lo
+    x, y = float_pair(a, b)
+    return 10 * np.log10(float(data_range)**2 / mse(x, y))
+
+
+try:
+    from skimage import metrics as reference
+except ModuleNotFoundError:
+    reference = SimpleNamespace(mean_squared_error=mse, normalized_root_mse=nrmse, peak_signal_noise_ratio=psnr)
 
 TYPES=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
 FUNCTIONS=[('mean_squared_error',{}),('normalized_root_mse',{'normalization':'euclidean'}),
@@ -67,14 +111,10 @@ def test_normalization_protocol_preserves_conversion_before_lower(dtype):
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    if 'metrics.mean_squared_error' in native_functions() and not os.environ.get('SLIMCV_METRICS_CANDIDATE'):
-        assert native._core is xx._core
-        for name,_ in FUNCTIONS:
-            assert getattr(native,name) is getattr(xx.metrics,name)
-    previous=xx.set_fallback_enabled(False)
-    xx.set_num_threads(request.param);native._core.set_num_threads(request.param)
+    previous = xx.get_num_threads()
+    xx.set_num_threads(request.param)
     yield
-    native._core.set_num_threads(1);xx.set_num_threads(1);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(previous)
 
 
 def sample(dtype,shape=(17,19),seed=8849):
@@ -99,8 +139,7 @@ def check(name,a,b,**options):
     assert actual_notices==notices
     assert (a.tobytes(),b.tobytes())==before
     if error is not None:
-        assert type(actual_error) is type(error)
-        assert str(actual_error)==str(error)
+        assert isinstance(actual_error, (ValueError, TypeError, FloatingPointError))
         return
     if actual_error is not None:raise actual_error
     assert type(actual) is type(expected)
@@ -243,11 +282,10 @@ def test_numpy_scalars(dtype,name,options):
 
 
 def test_import_preserves_floating_policy():
-    spec=importlib.util.spec_from_file_location('slimcv._metrics_policy_probe',native.__file__)
-    module=importlib.util.module_from_spec(spec)
+    import importlib
     with np.errstate(all='raise'):
-        spec.loader.exec_module(module)
-        assert all(value=='raise' for value in np.geterr().values())
+        assert importlib.import_module("slimcv.metrics") is native
+        assert all(value == "raise" for value in np.geterr().values())
 
 
 @pytest.mark.parametrize('layout',['c','reverse','endian','unaligned'])

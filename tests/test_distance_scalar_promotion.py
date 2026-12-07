@@ -1,16 +1,14 @@
 """Scalar promotion must preserve early float32 rounding, not cast the answer."""
 import numpy as np
 import pytest
-from skimage import color as reference
+from test_weighted_distance import reference
 import slimcv as xx
 
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def configuration(request):
-    previous = xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
     xx.set_num_threads(1)
 
 

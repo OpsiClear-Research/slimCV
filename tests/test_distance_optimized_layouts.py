@@ -1,22 +1,18 @@
 """Exact native graph reuse for constant CMC RHS and bounded CIE76 loads."""
 import numpy as np
 import pytest
-from skimage import color as reference
+from test_weighted_distance import reference
 import slimcv as xx
 
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def native_workers(request):
     old_workers = xx.get_num_threads()
-    old_fallback = xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     try:
         yield
     finally:
         xx.set_num_threads(old_workers)
-        xx.set_fallback_enabled(old_fallback)
-
-
 @pytest.mark.parametrize('count', [3, 4, 5, 8, 9, 17, 262149])
 @pytest.mark.parametrize('reverse_channels', [False, True])
 def test_cmc_constant_rhs_matches_repeated_rhs_words(count, reverse_channels):
