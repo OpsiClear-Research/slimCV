@@ -7,6 +7,10 @@ on:
       - 'wasm/**'
       - 'src/**'
       - 'include/**'
+      - 'python/slimcv/_data_assets/**'
+      - 'third_party/pocketfft/**'
+      - 'third_party/*-LICENSE.txt'
+      - LICENSE
       - spec/api.json
       - .github/workflows/wasm.yml
   pull_request:
@@ -15,6 +19,10 @@ on:
       - 'wasm/**'
       - 'src/**'
       - 'include/**'
+      - 'python/slimcv/_data_assets/**'
+      - 'third_party/pocketfft/**'
+      - 'third_party/*-LICENSE.txt'
+      - LICENSE
       - spec/api.json
       - .github/workflows/wasm.yml
   workflow_dispatch:
@@ -31,12 +39,15 @@ jobs:
         working-directory: wasm
     steps:
       - uses: actions/checkout@v5
+      - name: Read the pinned emsdk version
+        id: emsdk
+        run: echo "version=$(cat emsdk-version.txt)" >> "$GITHUB_OUTPUT"
       - uses: mymindstorm/setup-emsdk@v14
         with:
-          version: '3.1.73'
+          version: ${{ steps.emsdk.outputs.version }}
       - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: wasm/package-lock.json
       - run: npm ci
@@ -45,7 +56,9 @@ jobs:
           SLIMCV_WASM_BUILD_DIR: /tmp/slimcv-wasm-build
         run: bash scripts/build.sh
       - run: node scripts/verify_api_completeness.mjs
-      - run: node test/run_tests.mjs
+      - run: npm test
+      - run: node --test test/ndarray.test.mjs test/contingency.test.mjs test/memory-growth.test.mjs
+      - run: node test/test_pthread_guard.mjs
       - name: Smoke test the packed npm package
         run: |
           package_dir=$(mktemp -d)

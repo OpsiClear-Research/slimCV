@@ -16,12 +16,8 @@ if [ -z "${EMSDK:-}" ]; then
   fi
 fi
 
-emcmake cmake -S "$WASM_DIR" -B "$BUILD_DIR" -G Ninja
-cmake --build "$BUILD_DIR" -j"$(nproc)"
-
-mkdir -p "$WASM_DIR/dist/assets" "$WASM_DIR/dist/licenses"
-cp -f "$BUILD_DIR/slimcv.mjs" "$WASM_DIR/dist/"
-
+emcc --version | head -n 1
+node --version
 WASM_OPT_BIN=""
 if [ -n "${EMSDK:-}" ] && [ -x "$EMSDK/upstream/bin/wasm-opt" ]; then
   WASM_OPT_BIN="$EMSDK/upstream/bin/wasm-opt"
@@ -30,6 +26,16 @@ elif [ -x "$HOME/emsdk/upstream/bin/wasm-opt" ]; then
 elif command -v wasm-opt >/dev/null 2>&1; then
   WASM_OPT_BIN="$(command -v wasm-opt)"
 fi
+
+if [ -n "$WASM_OPT_BIN" ]; then
+  "$WASM_OPT_BIN" --version
+fi
+
+emcmake cmake -S "$WASM_DIR" -B "$BUILD_DIR" -G Ninja
+cmake --build "$BUILD_DIR" -j"$(nproc)"
+
+mkdir -p "$WASM_DIR/dist/assets" "$WASM_DIR/dist/licenses"
+cp -f "$BUILD_DIR/slimcv.mjs" "$WASM_DIR/dist/"
 
 if [ -n "$WASM_OPT_BIN" ]; then
   WASM_OPT_TMP="$BUILD_DIR/slimcv.opt.wasm"

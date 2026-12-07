@@ -159,46 +159,69 @@ double nmi_entropy_from_counts(const std::vector<std::uint64_t>& counts,
     return (h0 + h1) / hj;
 }
 
-// Generic CSR fallback for contingency table when label_pair_counts declines (e.g. negative labels or > 2^20)
+enum class CsrCoordinates { original, compact };
+
+// Only the metric reductions can renumber labels. Public CSR coordinates are int32.
+std::size_t csr_axis_extent(const std::int64_t* labels, std::size_t count, CsrCoordinates coordinates,
+                            std::vector<std::int64_t>& unique_labels) {
+    if (count == 0) return 0;
+    if (coordinates == CsrCoordinates::original) {
+        const auto [lo, hi] = std::minmax_element(labels, labels + count);
+        if (*lo < 0) throw std::invalid_argument("contingency_table requires non-negative label coordinates");
+        if (*hi >= std::numeric_limits<std::int32_t>::max()) {
+            throw std::overflow_error("contingency_table shape exceeds the int32 range");
+        }
+        return static_cast<std::size_t>(*hi) + 1;
+    }
+    unique_labels.assign(labels, labels + count);
+    std::sort(unique_labels.begin(), unique_labels.end());
+    unique_labels.erase(std::unique(unique_labels.begin(), unique_labels.end()), unique_labels.end());
+    return unique_labels.size();
+}
+
 detail::LabelPairCsr build_csr_fallback(const std::int64_t* truth, const std::int64_t* test, std::size_t count,
-                                        const std::vector<std::int64_t>& ignored, bool normalize) {
+                                        const std::vector<std::int64_t>& ignored, bool normalize,
+                                        CsrCoordinates coordinates) {
+    detail::LabelPairCsr csr;
+    std::vector<std::int64_t> urows, ucols;
+    csr.rows = csr_axis_extent(truth, count, coordinates, urows);
+    csr.columns = csr_axis_extent(test, count, coordinates, ucols);
+    if (csr.rows >= csr.indptr.max_size()) {
+        throw std::length_error("contingency_table row pointers exceed addressable memory");
+    }
     std::vector<std::int64_t> sorted_ign = ignored;
     std::sort(sorted_ign.begin(), sorted_ign.end());
     auto is_ignored = [&](std::int64_t v) {
         return !sorted_ign.empty() && std::binary_search(sorted_ign.begin(), sorted_ign.end(), v);
     };
 
-    std::vector<std::int64_t> urows(truth, truth + count);
-    std::vector<std::int64_t> ucols(test, test + count);
-    std::sort(urows.begin(), urows.end());
-    urows.erase(std::unique(urows.begin(), urows.end()), urows.end());
-    std::sort(ucols.begin(), ucols.end());
-    ucols.erase(std::unique(ucols.begin(), ucols.end()), ucols.end());
-
     std::size_t kept = 0;
     for (std::size_t i = 0; i < count; ++i) {
         if (!is_ignored(truth[i])) ++kept;
     }
-    const double unit_weight = normalize ? (kept > 0 ? 1.0 / static_cast<double>(kept) : std::numeric_limits<double>::quiet_NaN()) : 1.0;
+    const double unit_weight = normalize && kept > 0 ? 1.0 / static_cast<double>(kept) : 1.0;
+    const double ignored_weight = normalize && kept == 0 ? std::numeric_limits<double>::quiet_NaN() : 0.0;
 
-    std::map<std::pair<std::size_t, std::size_t>, double> acc;
+    std::map<std::pair<std::int64_t, std::int64_t>, double> acc;
     for (std::size_t i = 0; i < count; ++i) {
-        const std::size_t r = static_cast<std::size_t>(std::lower_bound(urows.begin(), urows.end(), truth[i]) - urows.begin());
-        const std::size_t c = static_cast<std::size_t>(std::lower_bound(ucols.begin(), ucols.end(), test[i]) - ucols.begin());
-        const double w = is_ignored(truth[i]) ? 0.0 : unit_weight;
-        acc[{r, c}] += w;
+        acc[{truth[i], test[i]}] += is_ignored(truth[i]) ? ignored_weight : unit_weight;
+    }
+    if (coordinates == CsrCoordinates::original && acc.size() > std::numeric_limits<std::int32_t>::max()) {
+        throw std::overflow_error("contingency_table row offsets exceed the int32 range");
     }
 
-    detail::LabelPairCsr csr;
-    csr.rows = urows.size();
-    csr.columns = ucols.size();
     csr.total_samples = count;
     csr.kept_samples = kept;
     csr.indptr.assign(csr.rows + 1, 0);
-    for (const auto& kv : acc) {
-        csr.indptr[kv.first.first + 1] += 1;
-        csr.indices.push_back(static_cast<std::int64_t>(kv.first.second));
-        csr.data.push_back(kv.second);
+    for (const auto& [labels, weight] : acc) {
+        auto [row, column] = labels;
+        if (coordinates == CsrCoordinates::compact) {
+            row = std::lower_bound(urows.begin(), urows.end(), row) - urows.begin();
+            column = std::lower_bound(ucols.begin(), ucols.end(), column) - ucols.begin();
+        }
+        ++csr.indptr[static_cast<std::size_t>(row) + 1];
+        csr.indices.push_back(column);
+        csr.data.push_back(weight);
     }
     for (std::size_t r = 0; r < csr.rows; ++r) {
         csr.indptr[r + 1] += csr.indptr[r];
@@ -1200,7 +1223,7 @@ std::vector<WasmArray> contingency_table(std::uintptr_t p0, int dt0, const std::
         ok = detail::label_pair_counts(input, csr, 0);
     }
     if (!ok) {
-        csr = build_csr_fallback(truth.data(), test.data(), v0.n, ignored, normalize);
+        csr = build_csr_fallback(truth.data(), test.data(), v0.n, ignored, normalize, CsrCoordinates::original);
     }
 
     WasmArray shape_arr = WasmArray::from_vector(
@@ -1257,7 +1280,7 @@ std::vector<double> adapted_rand_error_from_images(
         }
     }
 
-    const auto csr = build_csr_fallback(truth.data(), test.data(), v0.n, ignored, false);
+    const auto csr = build_csr_fallback(truth.data(), test.data(), v0.n, ignored, false, CsrCoordinates::compact);
     return rand_from_csr(csr.indptr.data(), csr.indices.data(), csr.data.data(), csr.rows, csr.columns, alpha);
 }
 
@@ -1303,7 +1326,7 @@ std::vector<double> variation_of_information_from_images(
         }
     }
 
-    const auto csr = build_csr_fallback(truth.data(), test.data(), v0.n, ignored, true);
+    const auto csr = build_csr_fallback(truth.data(), test.data(), v0.n, ignored, true, CsrCoordinates::compact);
     VariationTableView tv{csr.data.data(), csr.indices.data(), csr.indptr.data(),
                           csr.rows, csr.columns, csr.data.size()};
     VariationInformation vi;

@@ -1,4 +1,4 @@
-import { AnyTypedArray, DTypeName, SlimCVWasmModule, WasmDType } from './types.js';
+import { type AnyTypedArray, type DTypeName, type SlimCVWasmModule, WasmDType } from './types.js';
 
 export function dtypeToCode(dt: DTypeName): WasmDType {
   switch (dt) {
@@ -159,15 +159,27 @@ export class NDArray {
     if (dtype === this.dtype) return this.copy();
     const n = this.size;
     const out = allocTypedArray(dtype, n);
-    if (dtype === 'uint64' || dtype === 'int64') {
+    const sourceStride = this.dtype === 'complex64' || this.dtype === 'complex128' ? 2 : 1;
+    if (dtype === 'complex64' || dtype === 'complex128') {
+      const dst = out as Float32Array | Float64Array;
+      if (sourceStride === 2) {
+        dst.set(this.data as Float32Array | Float64Array);
+      } else {
+        for (let i = 0; i < n; ++i) dst[2 * i] = Number(this.data[i]);
+      }
+    } else if (dtype === 'uint64' || dtype === 'int64') {
       const dst = out as BigInt64Array | BigUint64Array;
-      for (let i = 0; i < n; ++i) dst[i] = BigInt(Math.trunc(Number((this.data as any)[i])));
+      for (let i = 0; i < n; ++i) dst[i] = BigInt(Math.trunc(Number(this.data[i * sourceStride])));
     } else if (dtype === 'bool') {
       const dst = out as Uint8Array;
-      for (let i = 0; i < n; ++i) dst[i] = Number((this.data as any)[i]) !== 0 ? 1 : 0;
+      for (let i = 0; i < n; ++i) {
+        const j = i * sourceStride;
+        const nonzero = Number(this.data[j]) !== 0 || (sourceStride === 2 && Number(this.data[j + 1]) !== 0);
+        dst[i] = nonzero ? 1 : 0;
+      }
     } else {
       const dst = out as Exclude<AnyTypedArray, BigInt64Array | BigUint64Array>;
-      for (let i = 0; i < n; ++i) dst[i] = Number((this.data as any)[i]);
+      for (let i = 0; i < n; ++i) dst[i] = Number(this.data[i * sourceStride]);
     }
     return new NDArray(out, [...this.shape], dtype);
   }
@@ -179,12 +191,19 @@ export class NDArray {
       throw new Error('axes length must match ndim');
     }
     for (let i = 0; i < nd; ++i) {
-      let a = perm[i];
+      const raw = perm[i];
+      if (!Number.isInteger(raw)) {
+        throw new Error(`axis ${raw} is out of bounds for array of dimension ${nd}`);
+      }
+      let a = raw;
       if (a < 0) a += nd;
       if (a < 0 || a >= nd) {
-        throw new Error(`axis ${perm[i]} is out of bounds for array of dimension ${nd}`);
+        throw new Error(`axis ${raw} is out of bounds for array of dimension ${nd}`);
       }
       perm[i] = a;
+    }
+    if (new Set(perm).size !== nd) {
+      throw new Error('repeated axis in transpose');
     }
 
     const newShape = perm.map((a) => this.shape[a]);
@@ -749,7 +768,6 @@ interface ScratchArena {
   basePtr: number;
   size: number;
   metaPtr: number;
-  startOffset: number;
   offset: number;
 }
 
@@ -772,8 +790,8 @@ const intVecPools: VecPools<ValueVecHandle> = new WeakMap();
 
 function makeScratchArena(basePtr: number, size: number): ScratchArena {
   const metaPtr = basePtr === 0 ? 0 : alignHeapPointer(basePtr, 8);
-  const startOffset = basePtr === 0 ? 0 : metaPtr - basePtr + META_SLOT_BYTES;
-  return { basePtr, size, metaPtr, startOffset, offset: startOffset };
+  const offset = basePtr === 0 ? 0 : metaPtr - basePtr + META_SLOT_BYTES;
+  return { basePtr, size, metaPtr, offset };
 }
 
 function getOrAllocScratchArena(mod: SlimCVWasmModule): ScratchArena {
@@ -828,8 +846,13 @@ export function toVecDouble(mod: SlimCVWasmModule, arr: readonly number[], allow
     if (bulkVec !== undefined) return bulkVec;
   }
   const v = new mod.VectorDouble();
-  for (let i = 0; i < arr.length; ++i) v.push_back(arr[i]);
-  return v;
+  try {
+    for (let i = 0; i < arr.length; ++i) v.push_back(arr[i]);
+    return v;
+  } catch (error) {
+    v.delete();
+    throw error;
+  }
 }
 
 export function toVecInt(mod: SlimCVWasmModule, arr: readonly number[], allowScratch = true): any {
@@ -989,7 +1012,6 @@ export function releaseScratchArena(mod: SlimCVWasmModule): void {
       arena.basePtr = 0;
       arena.size = 0;
       arena.metaPtr = 0;
-      arena.startOffset = 0;
       arena.offset = 0;
       mod._free(ptr);
     }
@@ -1022,42 +1044,31 @@ export function withInputBuffer<T>(
   const arr = asNDArray(input);
   const byteLen = Math.max(1, arr.data.byteLength);
   const arena = getOrAllocScratchArena(mod);
-  let ptr = 0;
-  let fromArena = false;
-  let prevOffset = arena.startOffset;
-
-  if (arena.basePtr !== 0) {
-    const rawPtr = arena.basePtr + arena.offset;
-    const alignPad = (16 - (rawPtr & 15)) & 15;
-    const nextOffset = arena.offset + alignPad + byteLen;
-    if (nextOffset <= arena.size) {
-      prevOffset = arena.offset;
-      arena.offset = nextOffset;
-      ptr = rawPtr + alignPad;
-      fromArena = true;
-    }
-  }
-
-  if (!fromArena) {
-    ptr = mod._malloc(byteLen);
-    if (!ptr) {
-      throw new Error(`WASM _malloc(${byteLen}) failed`);
-    }
-  }
-
-  const shapeHandle = acquireShapeVec(mod, arr.shape);
+  const savedOffset = arena.offset;
+  const arenaPtr = alignHeapPointer(arena.basePtr + savedOffset, 16);
+  const endOffset = arenaPtr - arena.basePtr + byteLen;
+  let heapPtr = 0;
   try {
-    if (arr.data.byteLength > 0) {
-      mod.HEAPU8.set(bytesOf(arr.data), ptr);
-    }
-    return fn(ptr, dtypeToCode(arr.dtype), shapeHandle.vec, arr);
-  } finally {
-    releaseShapeVec(mod, shapeHandle);
-    if (fromArena) {
-      arena.offset = prevOffset;
+    let ptr = arenaPtr;
+    if (arena.basePtr !== 0 && endOffset <= arena.size) {
+      arena.offset = endOffset;
     } else {
-      mod._free(ptr);
+      heapPtr = mod._malloc(byteLen);
+      if (!heapPtr) throw new Error(`WASM _malloc(${byteLen}) failed`);
+      ptr = heapPtr;
     }
+    const shapeHandle = acquireShapeVec(mod, arr.shape);
+    try {
+      if (arr.data.byteLength > 0) {
+        mod.HEAPU8.set(bytesOf(arr.data), ptr);
+      }
+      return fn(ptr, dtypeToCode(arr.dtype), shapeHandle.vec, arr);
+    } finally {
+      releaseShapeVec(mod, shapeHandle);
+    }
+  } finally {
+    arena.offset = savedOffset;
+    if (heapPtr) mod._free(heapPtr);
   }
 }
 
