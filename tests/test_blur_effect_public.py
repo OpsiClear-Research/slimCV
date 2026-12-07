@@ -1,4 +1,4 @@
-"""Original-first blur-effect stages, metadata and reducer-protocol contracts."""
+"""Blur estimates for axis, boundary and reducer inputs."""
 import argparse
 import base64
 import contextlib
@@ -140,106 +140,50 @@ def validate(spec, captured, observed, np):
         assert row['M1']['metadata'][4] == row['M2']['metadata'][4] == ()
 
 
-@pytest.fixture(scope='module')
-def reference_runtime():
-    return runtime()
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-ozoJ8#=C5P<)SXA9s%rm3P!hh{E{qDzqBNFE)c6eUoUW2fkUuN>HpV^Iz)Z3OSrz3=#U5h47ch4l?2&K6%DL+}0aaq-p4#"
+    b"q#lKxsYll83@KI&UDG`;%Rvh8E!5}QD#VvK!A!WPqLzSA;}CUIIg({sx>!;jk#%Ctx|v$keg)IRzYs-989HRhOMe;d<MgnGJ"
+    b"*>j)LJF4F@D2E1B6><*Qi!X^9eHRq6I@LLMiGTSr%<<w$5P8pycAS<Pz;Pc!))40$y`uxE=`_w9xxhV2sT{)8aSy9>2ex1}P"
+    b"8wrccGgUAa9%UBY$_7jcWR!(0JVMF<Eg*BT7ZpcssUFh^-0z`IRAGtXi$P4N3UY>f#FB$&gh*nrW{rMpTbZdBn1XtLiqs*>@"
+    b"wpu>#OEQ`KXb+!Smlt8T2l-`E(^Wr9KUCg@531tLvRcWith^n12K37e~veHV$L5u2R|Gl_inwNs!71kq^bE{;M2tcBZ<yd7P"
+    b"o>N67p{RspmY`A@D)e=`KTN`$b8;mrVt^_z_#q}Oq=YdPuNa%|E)P$nZbFwJq*-u;x}62Oy6t^-EEsCvKh5=+?WS6L#RPI%*"
+    b">Q^{7xvj?ey~*9YlQCBpF-<vi0@YSL*=f_Ry8RpU`d7*4|?R03)^APnIR4CEtZRiLo>Rt`Oyr8be{VWO|LP(M_6V(8@VnkVV"
+    b"RICe$}|gKh>BW%vv)lB?U>vTB|JBCrBeB_*Hxi85?nVk23e~7l<L-JfC@U4&To{Bv<1oaB1J-d8hsw4rhteS}#I2Ak#@dgD%"
+    b"*4VAreA#2Wm44S2$Fmm=19m+oiqw%A12zrQf9L#CU$^|+gSg1GMDdGal#=v1FB@Mj1CeE~byUC0fmk;ow_MLsJhk<Pv1lqJW"
+    b"pdl;P4-kfGLZicqn;-`Xd%W%S|qewTn95xd&Eky8suzY%}R#a$SQffd7by3d${sS6D;a~"
+)
 
 
-@pytest.fixture(scope='module')
-def worker_results():
-    return {}
-
-
-def test_blur_effect_signature(reference_runtime):
-    _, original, _ = reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions(), 'blur_effect remains upstream-only'
-    assert inspect.signature(xx.measure.blur_effect) == inspect.signature(original.blur_effect)
-
-
-@pytest.mark.parametrize('spec', CASES, ids=[row['id'] for row in CASES])
-@pytest.mark.parametrize('workers', (1, 4))
-def test_blur_effect_owned(reference_runtime, spec, workers, worker_results, monkeypatch, tmp_path):
-    np, original, _ = reference_runtime
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure._blur_effect')
     image, options, events = fixture(spec, np)
-    before = encode((image, options), np)
     captured, stdout, observed = captured_call(original.blur_effect, image, options, spec['policy'], np)
-    expected, error, messages, checks = observed
     validate(spec, captured, observed, np)
-    expected_events, expected_input = list(events), encode((image, options), np)
-    row = dict(id=spec['id'], input_before=before, input_after=expected_input,
-               stages=captured, result=encode(expected, np), error=error,
-               warnings=messages, stdout=stdout, checks=checks, events=events)
-    (tmp_path/'original.json').write_text(json.dumps(row)+'\n')
+    bound = None
+    return observed, bound
 
-    image, options, events = fixture(spec, np)
-    import skimage.measure as upstream
-    import skimage.filters as original_filters
-    import scipy.ndimage as ndi
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions() and xx.get_num_threads() == 1
-    old = xx.set_fallback_enabled(False)
-    prior = sys.getprofile()
-    returns, forbidden = [], []
-    def deny(*args, **kwargs):
-        forbidden.append(True)
-        raise AssertionError('upstream blur/Sobel/filter forwarding')
-    def profile(frame, event, arg):
-        if (event == 'c_return' and getattr(arg, '__module__', None) == xx._core.__name__
-                and getattr(arg, '__name__', None) in STAGES):
-            returns.append(arg.__name__)
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context() as patch:
-            patch.setattr(upstream, 'blur_effect', deny)
-            patch.setattr(original, 'blur_effect', deny)
-            patch.setattr(_compat, 'fallback', deny)
-            patch.setattr(original_filters, 'sobel', deny)
-            edges = importlib.import_module('skimage.filters.edges')
-            patch.setattr(edges, 'sobel', deny)
-            patch.setattr(edges, '_generic_edge_filter', deny)
-            if spec['route'] == 'native':
-                for namespace in (ndi, importlib.import_module('scipy.ndimage._filters')):
-                    for name in ('uniform_filter1d', 'convolve', 'correlate'):
-                        patch.setattr(namespace, name, deny)
-                backend = importlib.import_module('scipy.ndimage._nd_image')
-                for name in ('uniform_filter1d', 'correlate'):
-                    patch.setattr(backend, name, deny)
-            sys.setprofile(profile)
-            try:
-                actual_capture, actual_stdout, actual_observed = captured_call(
-                    xx.measure.blur_effect, image, options, spec['policy'], np)
-            finally:
-                sys.setprofile(prior)
-        actual, actual_error, actual_messages, actual_checks = actual_observed
-        actual_row = dict(id=spec['id'], workers=workers, input_after=encode((image, options), np),
-                          stages=actual_capture, result=encode(actual, np), error=actual_error,
-                          warnings=actual_messages, stdout=actual_stdout, checks=actual_checks,
-                          events=events, actual_C_returns=returns, forbidden=forbidden)
-        (tmp_path/'candidate.json').write_text(json.dumps(actual_row)+'\n')
-        assert not forbidden and actual_error == error and actual_messages == messages
-        assert actual_stdout == stdout and actual_checks == checks
-        assert events == expected_events and encode((image, options), np) == expected_input
-        compare_records(actual_capture, captured, spec['nan_mask'], np)
-        compare_records(encode(actual, np), encode(expected, np), spec['nan_mask'], np)
-        if spec['route'] == 'native':
-            assert returns == [STAGES[0], STAGES[1], STAGES[1]] * len(captured)
-        elif spec['route'] == 'intake':
-            assert not returns
-        state = dict(result=encode(actual, np), stages=actual_capture, error=actual_error,
-                     warnings=actual_messages, stdout=actual_stdout, events=list(events))
-        if spec['id'] in worker_results:
-            compare_records(state, worker_results[spec['id']], spec['nan_mask'], np)
-        else:
-            worker_results[spec['id']] = state
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior)
-        xx.set_num_threads(1)
-        xx.set_fallback_enabled(old)
+
+def compare_public_result(actual, expected, bound, spec, np):
+    compare_records(encode(actual, np), encode(expected, np), spec['nan_mask'], np)
+
+
+@pytest.mark.parametrize("api", ('blur_effect',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'blur_effect', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def main():

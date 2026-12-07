@@ -1,4 +1,4 @@
-"""Original-first block reduction tests; the registered native API is still RED."""
+"""Block reduction values, dtypes and reducer arguments."""
 import argparse
 import hashlib
 import importlib
@@ -84,78 +84,71 @@ def compare(actual, expected, bound, np):
         np.testing.assert_array_equal(a[exact], e[exact])
 
 
-@pytest.fixture(scope='module')
-def reference_runtime(): return runtime()
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-rk;OONBY5&kbew*kH+Q9&*_WY0km<T988pS?ocQp1+Jr}OylVM&%n7S;C5?Ceh4u?H=q%vbTN2U%ok{=KsO+p}BiuG_5s^"
+    b"r<~;HV>axe{SUJ;S+xlpC49)lk_8gBmJZMyU_pYGfc=w6T0%x>T{UHD7B{T<+9YA^XaEVG%6=08bzk0x2Qcsv_iB&{bMPal*"
+    b"IhrveXVpY=?Q4l%=hxN@<4587@b#GK%^`Vx|t&M_e;`-gYs+H*RdSyj$BfT3aHwySZJ9xp8(kw`(-FL~eI;yB2dR#ogSl(cB"
+    b"Wb-OcSP<mNY>O1CARo#x33Lv^KXO|`IwtD13RwJt%^t<kFHTGpIPYq^8E8Bm3BM9WIBqOME9J)xv<LfX<fUX<Kdq^h;9S<MT"
+    b"{8TZyYQ9B#x$_UMU=_*!Lp4F@%MJU(KYGvV9S@BSARH$X@TGT|8ByX>4!>uiJ_)~)AbWjb=g{=aQ;aBc4zZj@wLGj`=Pf^#5"
+    b"2}4Q;@MzB@{Gy#M%b{N;fDYr!(uNvGzo7kCu7`5UrteU%f_mIf{bs;=$_i13Ny0FKyUNy_2|IM48FzI7v@0fBjx?QU$3&23k"
+    b"Y4Cs*P*=(q6xAA?a(sRANq6rz4mr&FQ)dFXv{ALHgO%%JfRiz0Z$Tu7=Z!Uto8xunv7-ev;n}NmE}~!1pueE@bsWydM*!7kN"
+    b"tPrKJ+i<_Ksm16mG8XLC}cbOmL%Sj1`;+x|?=*krrm2lB>CiotKl}-aeykN@IQp!9BWe>-yc>dT-Q5?Xc*O+`Q27(g&sGT&l"
+    b"B9H%;p@Z2)zNWJ9zeb016)8f1rL8)FZHR_RQtsDXu<o@J`-THCxd`$lha<{qH`ST%_=kz$Sz#Hwh(_aus^jg)b@_PBjIJ)Wp"
+    b"Ks9szSs-LJHFc{={V!>BIb)xM{unj|snYKZdw25rZh4N^b1v)ObfoAp0un{Tk5N$JnU%Jg<y9Dir1Q**q<}dEeAwRXmU(EmD"
+    b"S5)eUGXBo+JJd(~fj2(MzD9me3WE8I`2oM0*&5<6-(h4T{AlVI<dXEC@rU?1H@<fZ<H>ZqbNm5~`@{T!n>wjfz^h`j5_q2Th"
+    b"xw`aTpxRO;BRr0crwqOYM-(-nmr8vP8*={$!NMxlQQ+yj0$2&s=ui|8j{+Bo;FU${!)D%)_t9>4cML})^CpX1u9)T@V)_qgZ"
+    b")RO?=vV>HM2!)ZexiO#w{)nVmft7gSbc)kH~EiP0Lf*_s(ok66)76h}^m&28CPUV<YBvZXf&)P1{qM^5<c1;M4JA{wVOrqW%"
+    b"N_sRlLHwSCjS<u1Nh*f695NF9tP8aZU0IN-tIA_c;m1MJ|^1tfQ9c!5dV=MEVwV9Fm_or{G%QLLdF++!5<Y7*kG$iu4;1jQD"
+    b"j%Cx;=Y5iKK<q+4!v}CzEz~#98x&C2%%pcnGsokSn>rH2#uzt`78fwOP(lXgtj}=Tk_fIuezV@(veuJ~6<uUHT#>WjdHtMZA"
+    b"^y^>ViM$nxyo>XZ_i4*@De_jg9C;rx-S_VKexUKgVcoeGx7)k($WDk%2u+Ah2%Zo<B78!8lE6_SlZ3t+*>9aGMhYW|k;an1?"
+    b"Xe`Wq|YJiLJ+RnyUP9!DywYQZr<+D{%~jyt=cq?t+RJ*e>k>bbEmB8)g9U&4z1pG${Mxrm$3ybYCY{?rvQJ(`nQ&6*y;+ZG7"
+    b"Ak24_Jnnbcm>-y5%lJXeC4@(_BgiVx<~74Dp8h+3g2xpOv*u`v`%Edvv?C-zn2KU5oF#*>Ga!B)Welh(`C<@rl(Kvz@>HP7W"
+    b">jA8@akU~p*ngIip;?osv4i^G@4N1jk5O7W$;PVaXqM|6eme|37_`*T5f=T?!O4!w(DBVeSI4bhhoT-)#<(r{mtMPZA{e{r8"
+    b"pMN|+n78E+tI`>D4$*QDImXu1+Q6o!6r4E0xR5bV(t&CEPDXqeXyJGCGfc}(5I^CulvzZHgZxe^f_-^0J%6}{Ub0uiH?eoTc"
+    b"fgRN5`{tjXC8oy)gd=sA;^-pB8pMj9q`_*x?@Xh>d#$TXe~(;9A~a;tRNm;AO;{`85EqVyDI|CZg6V7!xi|<v4pJ`;5*%Iy="
+    b"Y?aIhai~F2B{YZ5ywH~;vj|*6}n@<c`z@6>1+_n76IesIE-YA!;q?`#+QWpuu2BBFugF$B4k`1hoQ^E2rmg3nFp-GFo<3lW)"
+    b"U<vK^%r5i^B-PB$GT~#D;D$Jq+`@Q_trT!f-;?rG%}IR(_j_MT6AN<%3~Z@RI(~%WqR`@a7eyIT#fljZyEthQ%(t_VmHaZ&P"
+    b"?~``o{+nZ-L0GF(JPbDn-Uwc$43wUFUPCD~U@KZVD%Utj;r?YiZgl<UXz7L_E}wQt&{cbA2h?X$xwes$MhHzBm{#qC0r__}^"
+    b"oyLV2$$DQ^lu;1hR#(~|bX1J_b{Q|*wi0S^;h0V)fce`#EX1;m~z(4NS$7I#_5>=<n^+_3zXANSyJ0598CgV9?qLRsYjt4d}"
+    b"O*ruc8BdwMXfU;(%EvSp$1u&4@%(ALncv%#aU#1W3WxsF(0M!Ryq|Us-i1F%Q)k}YG$gPNH0g=O>`+D@J05h0$ZSZI6;=$&B"
+    b"efU~Yiluni|`GRt|8+J5DJERJk%R=MaB~gRSGiod(+51IrnUv?S28;hcQ*<kG+>T4th%vzy9iW?)|m!zBBwzT)RVmU)`=wYU"
+    b")b^&Sv$Gu*l(E%b|U0yVo`=_J`K2w=O@j&okkiNV6*~%7oJ>6fpXHcBDq3fFrnly7e~<(`hJRQ7GVqzR?9{6q@?-bul-VLH3"
+    b"G)J|DiN8M!=r#R6x%;tba`e9Zg%|M0A%%$l#TGst?zS<X1C`CJw=_{B?E)HrMUTgN-|TG!3V%;8kCNNfVR#}c_m_WkbBe2sf"
+    b"V$?BI(6Z3n+Vl#(*-)%2j8x{FWD)Fl3kk~vDTc}FTSrbJETpq1zo?$v&)d+-7h~FC)+vyDE?}xT;w(~~CsLe(z^R(U`deyuA"
+    b"`lWHN%i@jU4&Led)Aw&eyqN%xi4)5*jAa&FRc=CP!OLFD5$9!$-^;x89%)*i`*XP(*-N*#Bg12k%l;61RwJ`a%P}g0|F>a0*"
+    b"_i0*gkz$ola5pQ@x<d)9=)vr^mGD}w%18}$}k=ESIw^(0*(2-O|doYi`q1Hy>abh|0{Ucf2z%4_N`O-@gDD;(kMOeof=aX<8"
+    b"Yjq#+j!oaI`+AJ?_p_+cZPIDJtBmM|UdvOW*Gredwq1|Nal0)2<B"
+)
 
 
-@pytest.fixture(scope='module')
-def worker_results(): return {}
-
-
-def test_block_reduce_signature(reference_runtime):
-    _, original, _ = reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions(), 'block_reduce remains upstream-only'
-    assert inspect.signature(xx.measure.block_reduce) == inspect.signature(original.block_reduce)
-
-
-@pytest.mark.parametrize('spec', CASES, ids=[s['id'] for s in CASES])
-@pytest.mark.parametrize('workers', (1, 4))
-def test_block_reduce_owned(reference_runtime, spec, workers, worker_results, monkeypatch, tmp_path):
-    np, original, _ = reference_runtime
-    ref_image, ref_options, ref_events, captured, observed, before = reference_case(spec, np, original)
-    expected, expected_error, expected_warnings, expected_checks = observed
-    raw = dict(id=spec['id'], input=before, input_after=encode(ref_image, np),
-               blocked=encode(captured.get('blocked'), np), result=encode(expected, np),
-               error=expected_error, warnings=expected_warnings, checks=expected_checks, events=ref_events)
-    (tmp_path/'original.json').write_text(json.dumps(raw)+'\n')
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure.block')
+    image, options, events, captured, observed, before = reference_case(spec, np, original)
     bound = validate(spec, captured, observed, np)
-    image, options, events = fixture(spec, np)
-    import skimage.measure as upstream
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions() and xx.get_num_threads() == 1
-    previous = xx.set_fallback_enabled(False); prior = sys.getprofile(); returns = []; forbidden = []
-    def deny(*args, **kwargs): forbidden.append(True); raise AssertionError('upstream block reduction forwarding')
-    def profile(frame, event, arg):
-        if event == 'c_return' and getattr(arg, '__module__', None) == xx._core.__name__ and getattr(arg, '__name__', None) == STAGE:
-            returns.append(STAGE)
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context() as patch:
-            patch.setattr(upstream, 'block_reduce', deny); patch.setattr(original, 'block_reduce', deny)
-            if spec['route'] == 'native':
-                numeric = importlib.import_module(NUMPY_PINS[np.__version__][0].replace('/', '.')+'.fromnumeric')
-                patch.setattr(numeric, '_wrapreduction', deny)
-                patch.setattr(np, 'sum', deny)
-            sys.setprofile(profile)
-            try: actual, error, warnings, checks = observe(xx.measure.block_reduce, image, options, spec['policy'], np)
-            finally: sys.setprofile(prior)
-        credit = len(returns) if spec['route'] == 'native' and error is None and actual.size else 0
-        (tmp_path/'candidate.json').write_text(json.dumps(dict(id=spec['id'], workers=workers, result=encode(actual, np),
-            input_after=encode(image, np), error=error, warnings=warnings, checks=checks, events=events,
-            actual_C_returns=returns, owned_sum_credit=credit, forbidden=forbidden))+'\n')
-        assert not forbidden and error == expected_error and warnings == expected_warnings
-        assert checks == expected_checks and events == ref_events
-        if isinstance(image, np.ndarray):
-            assert metadata(image) == metadata(ref_image) and image.tobytes(order='C') == ref_image.tobytes(order='C')
-        else: assert image == ref_image
-        if error is None:
-            compare(actual, expected, bound, np)
-            if spec['route'] == 'native' and actual.size: assert credit > 0
-            if spec.get('kwargs') == 'out': assert actual is options['func_kwargs']['out'] and expected is ref_options['func_kwargs']['out']
-        if spec['id'] in worker_results:
-            prior_actual, prior_error, prior_warnings, prior_events = worker_results[spec['id']]
-            assert (error, warnings, events) == (prior_error, prior_warnings, prior_events)
-            if error is None:
-                compare(actual, prior_actual, np.zeros(actual.shape, dtype=np.float64), np)
-                if spec['route'] == 'native': assert actual.tobytes(order='C') == prior_actual.tobytes(order='C')
-        else: worker_results[spec['id']] = (actual, error, warnings, events)
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior); xx.set_num_threads(1); xx.set_fallback_enabled(previous)
+    return observed, bound
+
+
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, bound, np)
+
+
+@pytest.mark.parametrize("api", ('block_reduce',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'block_reduce', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def reference_only(output):

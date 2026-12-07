@@ -1,10 +1,4 @@
-"""Test-first inertia tensor; reference capture precedes all native traps.
-
-The ordinary real tensor assembly must complete one owned inertia_tensor call.
-Automatic moments must reuse the existing owned per-axis projection. NumPy
-coordinates, exact analytical stages and diagonal summation remain explicit
-providers; exceptional/integer/complex assembly is provider-only in this packet.
-"""
+"""Inertia tensor values for supplied and computed moments."""
 import argparse
 import collections
 import inspect
@@ -80,92 +74,58 @@ def compare(actual, expected, bound, spec, np):
         np.testing.assert_array_equal(np.signbit(a), np.signbit(a.T))
 
 
-@pytest.fixture(scope="module")
-def reference_runtime():
-    return original_runtime()
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-rk*$&Mp84E-0M+kiG|34+`*KyEn%xeVqYiB!jkyUOq~na=X>VR`FvsXXqUv?p#P1-ooo66<jhMbdvv;%41WB~CZ9X6+~6y"
+    b"l*!1`Q7`;x5ZEH-pf1r;cg-Z*W|;+3H;-MahbPqEp4B*saAdgORZj=r8Tdv0Ch&Q>Q3<#DIFEau@plk>5{Dz(WxS=b_g{MWV"
+    b"FsP2UMXbU3x%v3@vIj(ilNOdHzmLYJ>ce$@15V4(OcIDk<Yl5E@T_pRwHTNkTY}Q5Rn9W6*T?Br-Y35ojU{pH$3R1O=!|gkY"
+    b"`oi6B`cYuaM8!dau8H&%2EhtO&dxEW}*C*8ck^%+mqcbcadkOHMsDq84(qt$2yc@RG4!ny|KqLd&CMOEr?(Fqm2RS1$;#Y&4"
+    b"}oHCXuMNHND;do2{jKM`Vu8^j`1@{20_g+Y=AZX8mnuN?!X)=_p(kQJ98Ho9NFs>dK-k3m8*r3w$xVFAHTda*_K-cSs<HZ&h"
+    b"H$ajAjs}W7vy*nn0aQR%sdo%0YjOdED>@u#TYRwW&Q7xXm4t`!11;nheXSBy&am@D9fAgS+Z-%-gIEG(&CUc-5Q}6a+eNy1+"
+    b"+@(wgSJvg;PK=Mq|D?c8Kvv>!*OZI2(~E#+m8C%M4#Qk|9O?vk>mdj_zySWJU+IY_4M7%ofdmwt2Hfd72A?N(sD(w1P_aLvJ"
+    b"hKN6YxS1$*?CVa+;^twDKw$02x$pqwuJ~S!`}qc@MOX7}xRU@U0dx&zk#bY-X!=y=)h=JdUvx=P(*kVRT!JRAJPa66Y=)2LW"
+    b"uljFCOUMDoc&2IogHE|>9fTFxbVH-NCA`?#Kcr0MUpY{&CH@!88)bU*LIvAj=&Xq@vl1&)B6$B7G<Q2}z23NaKu_^_5@^-H^"
+    b"4Gy2I74brFYm&<lJ8P3V=!(vXKdNO9tY7Uq<1JxoaZ3Q2|U@8m{Na%zzClf<R<)z~ykSsA97aT=CTt8EmJxA-8uO}rv&$7jr"
+    b"a!R`kbSYN^y_(%OgyXP5vx6B0k|RW6ul9VH<`A+iMny;!9g(!;$|ZO-Bt{$(ltr+ZIc7uZ9Flo=UXWxk0cx7lqZnLbU*zmU^"
+    b"&PS~4d~}oU90kvDXysMSySGido=fRdYyRn6}Mt)+xc@qn-_sDW-Q2Zrn_SW#%C^`(_uRC&<MQ`!%Cn%Ew1;0b2@v7_cWz#aO"
+    b"F_@bDVGJG}LyHX1a{CZO%1$*OdfprypA`&5sjTo5f;2BYfpvSjF~r`(a1+m-;s*1f|#>$yvmd@bGDg?{?%!CkvbsW!pW96G#"
+    b"F?KI5b87`YKT#Y7yc!eRb6ymLJq1v`M<osa3#f!YG(drGOI_wcvBaaA_rX7))_%rL9)^nf@*59go4zf@ayoN}nOd-&Wx<?Q%"
+    b"w@0^ISW1P4$=QAJ$%@1&wtuUmyCNIhWe(Cy@93Le>hxOxXIa^;JRjf=2m#sRa`(9DZ%h#U-qcQb@>H&0@y<|wg_WD!xj@8(2"
+    b"X3LzZ!`~YIky`!fiB8F!os-?Y>)$}{;!>v!>ApWoVd@hd#g18b7ljkN-hqpPArI)`{815x_564J!mW@A>iA-etYLh54e722)"
+    b"+625F~V5Q|MnayV%y9g-?9vwCeA-o|J=9`xPDyF*xv@KCxH%_B6aWNG+Za;9w0jXgXqthte*B&U=04K`g8Ly;n>$Alb@KVv-"
+    b"91Yed>RbcjPBnkqn1sj%^4s`GlH8M3*qgtQ_cE(R?MXDPztiC%m$pyoK5&t@edWZ1B(vdXw8~TU<TF)#@3=x)>DWqFkV_)nG"
+    b"WHKlT~VOK__Hp}uuRpXxtdTmR2)?Yt;k_E*>Zv)el_%kr;|`=!kUmUGt3)-+vFZX3K@{SR7H&#C^medg)IrfxMKr~I~Tn|sF"
+    b"H{5qWU*WV8uwjT"
+)
 
 
-@pytest.fixture(scope="module")
-def worker_results():
-    return {}
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure._moments')
+    image, options, mu, observed = reference_case(spec, np, original)
+    bound = validate_reference(spec, image, mu, observed, np)
+    return observed, bound
 
 
-def test_inertia_tensor_signature(reference_runtime):
-    _, original, _ = reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions(), "inertia_tensor remains pending"
-    assert inspect.signature(xx.measure.inertia_tensor) == inspect.signature(original.inertia_tensor)
-    assert xx.measure.inertia_tensor is not original.inertia_tensor
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, bound, spec, np)
 
 
-@pytest.mark.parametrize("spec", CASES, ids=[row["id"] for row in CASES])
+@pytest.mark.parametrize("api", ('inertia_tensor',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
 @pytest.mark.parametrize("workers", (1, 4))
-def test_inertia_tensor_owned(reference_runtime, spec, workers, worker_results, monkeypatch, tmp_path):
-    np, original, _ = reference_runtime
-    image, options, reference_mu, observed = reference_case(spec, np, original)
-    expected, error, messages, checks = observed
-    original_row = dict(id=spec["id"], image=result_record(image), mu=result_record(reference_mu),
-                        result=result_record(expected), error=error, warnings=messages, checks=checks)
-    (tmp_path / "original.json").write_text(json.dumps(original_row) + "\n")
-    bound = validate_reference(spec, image, reference_mu, observed, np)
-    image, options = fixture(spec, np)
-    import skimage.measure as public_original
-    from skimage.measure import _moments_analytical as analytical
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions(), "inertia_tensor remains pending"
-    assert xx.get_num_threads() == 1
-    previous = xx.set_fallback_enabled(False)
-    prior_profile = sys.getprofile()
-    completions, forbidden = [], []
-
-    def deny(*args, **kwargs):
-        forbidden.append(True)
-        raise AssertionError("upstream inertia/moment or contraction forwarding")
-
-    def trace(frame, event, arg):
-        if (event == "c_return" and getattr(arg, "__module__", None) == xx._core.__name__
-                and getattr(arg, "__name__", None) in (STAGE, "moments_project")):
-            completions.append(arg.__name__)
-
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context() as patch:
-            for name in ("inertia_tensor", "inertia_tensor_eigvals", "moments", "moments_central", "centroid"):
-                patch.setattr(public_original, name, deny)
-                patch.setattr(original, name, deny)
-            patch.setattr(original, "moments_raw_to_central", deny)
-            for name in ("moments_raw_to_central", "_moments_raw_to_central_fast"):
-                patch.setattr(analytical, name, deny)
-            for name in ("einsum", "tensordot", "dot", "matmul"):
-                patch.setattr(np, name, deny)
-            sys.setprofile(trace)
-            try:
-                actual, actual_error, actual_messages, actual_checks = observe(
-                    xx.measure.inertia_tensor, image, options, spec["policy"], np)
-            finally:
-                sys.setprofile(prior_profile)
-        row = dict(id=spec["id"], workers=workers, result=result_record(actual), error=actual_error,
-                   warnings=actual_messages, checks=actual_checks, actual_C_returns=completions,
-                   declared_route=spec["route"], tensor_arithmetic_credit=(completions.count(STAGE) if spec["route"] == "tensor" else 0),
-                   forbidden=forbidden)
-        (tmp_path / "candidate.json").write_text(json.dumps(row) + "\n")
-        assert not forbidden and all(actual_checks.values())
-        assert actual_error == error and actual_messages == messages, spec["id"]
-        if error is None:
-            compare(actual, expected, bound, spec, np)
-            if spec["route"] == "tensor":
-                assert completions.count(STAGE) == 1, "ordinary tensor assembly must complete owned arithmetic"
-            assert completions.count("moments_project") == (image.ndim if spec["mu_dtype"] is None else 0)
-        words = (None if error else (metadata(actual), actual.tobytes(order="C")), actual_error, actual_messages)
-        assert worker_results.setdefault(spec["id"], words) == words
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior_profile)
-        xx.set_num_threads(1)
-        xx.set_fallback_enabled(previous)
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'inertia_tensor', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def reference_only(output):

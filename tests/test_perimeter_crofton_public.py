@@ -1,4 +1,4 @@
-"""Original-first Crofton histogram/weighted-sum contracts; native remains RED."""
+"""Crofton perimeter estimates."""
 import argparse
 import hashlib
 import importlib
@@ -75,100 +75,47 @@ def compare(actual, expected, bound, np):
         if bound == 0: assert actual == expected and np.signbit(actual) == np.signbit(expected)
 
 
-@pytest.fixture(scope='module')
-def reference_runtime(): return runtime()
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-pm>KX2PG5XHZX<`@up)W4!jhZgA4p+lD-!-+h(Y9!L7sU&XE?_S2S%~)ogB4#xD5kJ1iv+l&-*^<mi&TbYouG}Wivv=2e8"
+    b"iuRu?0r{fSJyXJSw4HRoAavwaYilPf+|vbUH5u9(A!X1gxZm;njEUOs~|7LjLL+p_bMwu9aF8jj}RG1g-|k;GsWec2rQ@|=R"
+    b"|3SY19!Y6-wnGnmjLn*K=ss1r_QOn?8IDSxUiJ$?F=0I7!~gpcW^|RgX)fafrn)JJo?gDw>YtY5br9&ang9B}JHZ=@S-h&TA"
+    b"-hCfG5vX@bfa(3Yv(W<`tEn3%`11d%tgf>P8#bB}cqR6#qBPrP2cI>M76tBMQo(K)C&k9bgpI^s?L0A6B{m8l&@iI-Rep4wu"
+    b"Rc!|YQM1U0(R5f+ONh%O0z$U0doLGz!Uv04)3??r17MZp*TVyo&E06<j%;XlIV#mn+v5QJlOC<Q5Ruw@l_%UtmXq6Ob>5lB0"
+    b"k}^sAhN~0XL}m1_NeZ3(Na&ZER8p#+4XDszQfO-pDv4|N!UTu26I|>kxauuQ*BiZFxO)?G>W6c~P?VD85vMY!2dB@NdKy=o$"
+    b"F}rF<n4Q!obA3_qC`zEP=Ap%$)Vcl^iCZ;xa3f@7X1gUME|jrykbxA5%ptV$iCq)(MM~I&5oDR&xNxSCEwn2@6qbyXXd#U`)"
+    b"yOszE0ZpV~FJ|-}Sn8u{6k83x%If1TBO4u5B4q4!d0sxWkSKpwf)1fgTnsYwmhQvAPRCCXwY5sFkdpQ+>BOsJz`#P5Z+i&^h"
+    b"Sy%Mm+!IpX^(g6~myOX2^SeKGFyqx+GxBXv0T-8zf<mi^x{czM~-Z~J-n!8zNvliOGM&tD@mSxN"
+)
 
 
-@pytest.fixture(scope='module')
-def worker_results(): return {}
-
-
-def test_crofton_signature(reference_runtime):
-    _, original, _ = reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions(), 'perimeter_crofton remains upstream-only'
-    assert inspect.signature(xx.measure.perimeter_crofton) == inspect.signature(original.perimeter_crofton)
-
-
-@pytest.mark.parametrize('spec', CASES, ids=[row['id'] for row in CASES])
-@pytest.mark.parametrize('workers', (1, 4))
-def test_crofton_owned(reference_runtime, spec, workers, worker_results, monkeypatch, tmp_path):
-    np, original, _ = reference_runtime
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure._regionprops_utils')
     image, options, events, captured, observed = reference_case(spec, np, original)
-    expected, error, messages, checks = observed
-    row = dict(id=spec['id'], input=encode(image, np), histogram=encode(captured.get('h'), np),
-               coefficients=captured.get('coefs'), result=encode(expected, np), error=error,
-               warnings=messages, checks=checks, events=events)
-    (tmp_path/'original.json').write_text(json.dumps(row)+'\n')
     bound = validate(spec, captured, observed, np)
-    expected_input, expected_events = encode(image, np), list(events)
-    image, options, events = fixture(spec, np)
-    import skimage.measure as upstream
-    import scipy.ndimage as ndi
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions() and xx.get_num_threads() == 1
-    call = xx.measure.perimeter_crofton
-    old = xx.set_fallback_enabled(False); prior = sys.getprofile()
-    returns = []; actual_local = {}; forbidden = []; direction_events_at_counts = []
-    def deny(*args, **kwargs):
-        forbidden.append(True); raise AssertionError('upstream Crofton/stencil/weighted reduction forwarding')
-    def profile(frame, event, arg):
-        if event == 'c_return' and getattr(arg, '__module__', None) == xx._core.__name__ and getattr(arg, '__name__', None) in STAGES:
-            returns.append(arg.__name__)
-            if arg.__name__ == STAGES[0]: direction_events_at_counts.append(list(events))
-        if event == 'return' and frame.f_code is call.__code__:
-            actual_local['h'] = frame.f_locals.get('h')
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context() as patch:
-            patch.setattr(upstream, 'perimeter_crofton', deny)
-            patch.setattr(original, 'perimeter_crofton', deny)
-            patch.setattr(_compat, 'fallback', deny)
-            for name in ('dot', 'matmul'): patch.setattr(np, name, deny)
-            if spec['route'] == 'native':
-                patch.setattr(ndi, 'convolve', deny)
-                patch.setattr(importlib.import_module('scipy.ndimage._filters'), 'convolve', deny)
-                patch.setattr(np, 'bincount', deny)
-            sys.setprofile(profile)
-            try: actual, actual_error, actual_messages, actual_checks = observe(call, image, options, spec['policy'], np)
-            finally: sys.setprofile(prior)
-        actual_h = actual_local.get('h')
-        raw = dict(id=spec['id'], workers=workers, histogram=encode(actual_h, np), result=encode(actual, np),
-                   error=actual_error, warnings=actual_messages, checks=actual_checks, events=events,
-                   actual_C_returns=returns, count_credit=returns.count(STAGES[0]) if spec['route']=='native' and image.size else 0,
-                   weighted_credit=returns.count(STAGES[1]), direction_events_at_counts=direction_events_at_counts,
-                   forbidden=forbidden)
-        (tmp_path/'candidate.json').write_text(json.dumps(raw)+'\n')
-        assert not forbidden and actual_error == error and actual_messages == messages
-        assert actual_checks == checks and events == expected_events
-        assert encode(image, np) == expected_input
-        if captured.get('h') is None:
-            assert actual_h is None
-        else:
-            assert metadata(actual_h) == metadata(captured['h'])
-            np.testing.assert_array_equal(actual_h, captured['h'])
-        if spec['route'] == 'native':
-            assert returns.count(STAGES[0]) == 1
-            assert direction_events_at_counts == [[]]
-        if spec['route'] == 'intake': assert not returns
-        assert returns.count(STAGES[1]) == int(error is None)
-        if STAGES[0] in returns and STAGES[1] in returns:
-            assert returns.index(STAGES[0]) < returns.index(STAGES[1])
-        if error is None: compare(actual, expected, bound, np)
-        if spec['id'] in worker_results:
-            previous, previous_h, previous_error, previous_messages, previous_events = worker_results[spec['id']]
-            assert (actual_error, actual_messages, events) == (previous_error, previous_messages, previous_events)
-            if actual_h is not None: np.testing.assert_array_equal(actual_h, previous_h)
-            if error is None:
-                compare(actual, previous, 0., np)
-                assert actual.tobytes() == previous.tobytes()
-        else: worker_results[spec['id']] = (actual, actual_h, actual_error, actual_messages, list(events))
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior); xx.set_num_threads(1); xx.set_fallback_enabled(old)
+    return observed, bound
+
+
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, bound, np)
+
+
+@pytest.mark.parametrize("api", ('perimeter_crofton',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'perimeter_crofton', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def main():

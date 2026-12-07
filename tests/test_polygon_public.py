@@ -1,4 +1,4 @@
-"""Original-first exact polygon contracts; no implementation credit yet."""
+"""Polygon membership, approximation and subdivision."""
 import argparse
 import hashlib
 import importlib
@@ -59,71 +59,49 @@ def compare(actual,expected,np):
     assert actual.tobytes()==expected.tobytes()
 
 
-@pytest.fixture(scope='module')
-def reference_runtime():return runtime()
-@pytest.fixture(scope='module')
-def worker_results():return {}
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-rlpOOKl{6ovl_>mWH$&9vROQnyvrO*D#}<R-Dkxu(YCp|=0M1egXAUNfMki({0<2llzgHYU6C(~FE^7ta;XBco4#{3DT;y"
+    b"pJ<Zw4ThoUyG?XnZ19Scw#Dq2t=6u(#w0Aocp9tt|XR*mvUdP5tKAUn}#+qt%ljqX8C+j@vzA(%)zO836V+Uzcz^#ZHUQAN5"
+    b"0{9siO6fatAX=ilSI)!`B**`7Q<N0tK1Qv{8X2`}wUFBi$>kcs+&;8(u3`>B{WMwrcfQW_OAx-Fl-NUgFBtA(P&EcsJ-B%yq"
+    b"U>uSbwshrtLcOS6kK9S13Cc`}LfKaU||Dc$vkqn-&AVr}npAw|4WlE*NWu+(b91HWUmi`=Q<gow0z^T4CCGTkYi>^L4|A>JD"
+    b"6E*88myrSbLYmN2lCT};?bfTvp!kWThFc=I5gTY`h7z_r3!C){L3<iV2U@#aA27|$1Fc=I5gTY`h7z_r3!C){L3<iV2U@#aA"
+    b"27~Xxm#Be_RjYZg5SoX{W1b!Ga-G{-snXirXt^L=jxtC}ZeC`T$BKkSg|L&V<6hy0s~IwP^>Ul^(`6?tbi*uPMwICC?Co~0L"
+    b"xb+SI5qi0cQteqWmI(|O7S>hRx2#k7bQ34XVr19aMPHIROf2M*4tGzV5xbn{(-AJ0>+xdZ2(N>sL$x7(edpURdkMK+DNDN<i"
+    b"}eXo%hN6E_FhG(_d=8-{-ErI;X_=ku?kQDeHa{9aA@Wt&Mb-YTr&#d$GL0L0bM_4qEQW%KYqmUlVp}*FK3NPpLk;>Rx|*&5>"
+    b"GToYA2BH2nSpJAsD8"
+)
 
 
-@pytest.mark.parametrize('api',APIS)
-def test_polygon_signature(reference_runtime,api):
-    _,original,_=reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert 'measure.'+api in native_functions(),'polygon API remains upstream-only'
-    assert inspect.signature(getattr(xx.measure,api))==inspect.signature(getattr(original,api))
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure')
+    image, options, events = fixture(spec, np)
+    observed = observe(getattr(original, spec['api']), image, options, spec['policy'], np)
+    validate(spec, observed, np)
+    bound = None
+    return observed, bound
 
 
-@pytest.mark.parametrize('spec',CASES,ids=[s['id']for s in CASES])
-@pytest.mark.parametrize('workers',(1,4))
-def test_polygon_owned(reference_runtime,spec,workers,worker_results,monkeypatch,tmp_path):
-    np,original,_=reference_runtime
-    image,options,events=fixture(spec,np);input_before=encode((image,options),np)
-    observed=observe(getattr(original,spec['api']),image,options,spec['policy'],np)
-    expected,error,messages,checks=observed;validate(spec,observed,np)
-    raw=dict(id=spec['id'],input_before=input_before,input_after=encode((image,options),np),
-             result=encode(expected,np),error=error,warnings=messages,checks=checks,events=events)
-    (tmp_path/'original.json').write_text(json.dumps(raw)+'\n')
-    expected_events=list(events);expected_input=encode((image,options),np)
-    image,options,events=fixture(spec,np)
-    import skimage.measure as upstream
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert 'measure.'+spec['api']in native_functions()and xx.get_num_threads()==1
-    old=xx.set_fallback_enabled(False);prior=sys.getprofile();returns=[];forbidden=[]
-    def deny(*args,**kwargs):
-        forbidden.append(True);raise AssertionError('whole upstream polygon forwarding')
-    def profile(frame,event,arg):
-        if event=='c_return'and getattr(arg,'__module__',None)==xx._core.__name__ and getattr(arg,'__name__',None)==STAGES[spec['api']]:
-            returns.append(arg.__name__)
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context()as patch:
-            for api in APIS:
-                patch.setattr(upstream,api,deny);patch.setattr(original,api,deny)
-                patch.setattr(original,'_'+api,deny)
-                patch.setattr(importlib.import_module('skimage.measure._pnpoly'),'_'+api,deny)
-            patch.setattr(_compat,'fallback',deny)
-            sys.setprofile(profile)
-            try:actual,actual_error,actual_messages,actual_checks=observe(getattr(xx.measure,spec['api']),image,options,spec['policy'],np)
-            finally:sys.setprofile(prior)
-        row=dict(id=spec['id'],workers=workers,input_after=encode((image,options),np),result=encode(actual,np),
-                 error=actual_error,warnings=actual_messages,checks=actual_checks,events=events,
-                 actual_C_returns=returns,forbidden=forbidden)
-        (tmp_path/'candidate.json').write_text(json.dumps(row)+'\n')
-        assert not forbidden and actual_error==error and actual_messages==messages and actual_checks==checks
-        assert events==expected_events and encode((image,options),np)==expected_input
-        if error is None:
-            compare(actual,expected,np);assert len(returns)==1
-        elif spec['pattern']=='probe-raise':assert len(returns)==1
-        else:assert not returns
-        state=(encode(actual,np),actual_error,actual_messages,list(events))
-        if spec['id']in worker_results:assert state==worker_results[spec['id']]
-        else:worker_results[spec['id']]=state
-        assert xx.get_num_threads()==workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior);xx.set_num_threads(1);xx.set_fallback_enabled(old)
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, np)
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'polygon', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def main():
@@ -149,3 +127,72 @@ def main():
 
 
 if __name__=='__main__':main()
+
+@pytest.mark.parametrize('degree', range(1, 8))
+@pytest.mark.parametrize('closed', [True, False])
+@pytest.mark.parametrize('preserve_ends', [True, False])
+def test_subdivision(degree, closed, preserve_ends):
+    import importlib.util
+    import numpy as np
+    from slimcv.measure import subdivide_polygon
+    data = np.array([[0,0], [2,0], [4,2], [4,4], [3,6], [1,5], [0,3]], dtype='>i4')
+    if closed:
+        data = np.vstack((data, data[0]))
+    out = subdivide_polygon(data, degree, preserve_ends)
+    if closed:
+        np.testing.assert_array_equal(out[0], out[-1])
+        assert out.shape == (2*(len(data)-1)+1, 2)
+    elif preserve_ends:
+        np.testing.assert_array_equal(out[[0,-1]], data[[0,-1]])
+    assert np.all(out >= data.min(axis=0)) and np.all(out <= data.max(axis=0))
+    if importlib.util.find_spec('skimage'):
+        from skimage.measure import subdivide_polygon as original
+        np.testing.assert_array_equal(out, original(data, degree, preserve_ends))
+
+
+@pytest.mark.parametrize('degree', [2., 7., 2.5, 8, [], None])
+def test_subdivision_degree_keys(degree):
+    import importlib.util
+    import numpy as np
+    from slimcv import measure
+
+    data = np.arange(16).reshape(8, 2)
+    functions = [measure.subdivide_polygon]
+    if importlib.util.find_spec('skimage'):
+        from skimage import measure as upstream
+        functions.append(upstream.subdivide_polygon)
+    for subdivide in functions:
+        if degree in (2., 7.):
+            np.testing.assert_array_equal(subdivide(data, degree), measure.subdivide_polygon(data, int(degree)))
+        else:
+            with pytest.raises(TypeError if isinstance(degree, list) else ValueError):
+                subdivide(data, degree)
+
+
+@pytest.mark.parametrize('count', [0, 1])
+def test_subdivision_empty_curve(count):
+    import importlib.util
+    import numpy as np
+    from slimcv import measure
+
+    data = np.zeros((count, 2), dtype=float)
+    with pytest.raises(IndexError):
+        measure.subdivide_polygon(data)
+    if importlib.util.find_spec('skimage'):
+        from skimage import measure as upstream
+        with pytest.raises(IndexError):
+            upstream.subdivide_polygon(data)
+
+
+@pytest.mark.parametrize('dtype', ['float32', 'float64', 'int32'])
+def test_approximate_polygon(dtype):
+    import importlib.util
+    import numpy as np
+    from slimcv.measure import approximate_polygon
+    data = np.array([[0,0],[0,1],[0,3],[1,3],[3,3],[3,1],[3,0]],dtype=dtype)
+    assert approximate_polygon(data, 0) is data
+    expected = data[[0,2,4,6]]
+    np.testing.assert_array_equal(approximate_polygon(data,.2), expected)
+    if importlib.util.find_spec('skimage'):
+        from skimage.measure import approximate_polygon as original
+        np.testing.assert_array_equal(approximate_polygon(data,.2), original(data,.2))

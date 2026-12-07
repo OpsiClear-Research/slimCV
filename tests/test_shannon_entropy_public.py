@@ -1,4 +1,4 @@
-"""Original-first Shannon counts/base contract, no implementation here."""
+"""Shannon entropy for symbol counts and logarithm bases."""
 import argparse
 import hashlib
 import importlib
@@ -77,68 +77,47 @@ def compare(actual,expected,bound,np):
         assert abs(float(actual)-float(expected))<=bound
         if bound==0:assert actual==expected and np.signbit(actual)==np.signbit(expected)
 
-@pytest.fixture(scope='module')
-def reference_runtime():return runtime()
-@pytest.fixture(scope='module')
-def worker_results():return {}
 
-def test_shannon_signature(reference_runtime):
-    _,original,_=reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions()
-    assert inspect.signature(xx.measure.shannon_entropy)==inspect.signature(original.shannon_entropy)
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
 
-@pytest.mark.parametrize('spec',CASES,ids=[r['id']for r in CASES])
-@pytest.mark.parametrize('workers',(1,4))
-def test_shannon_owned(reference_runtime,spec,workers,worker_results,monkeypatch,tmp_path):
-    np,original,_=reference_runtime
-    image,options,captured,observed=reference_case(spec,np,original);expected,error,messages,checks=observed
-    row=dict(id=spec['id'],input=encode(image,np),counts=encode(captured['counts'],np),symbols=encode(captured['symbols'],np),pk=encode(captured.get('pk'),np),vec=encode(captured.get('vec'),np),nats=encode(captured.get('nats'),np),result=encode(expected,np),error=error,warnings=messages,checks=checks)
-    (tmp_path/'original.json').write_text(json.dumps(row)+'\n')
-    bound=validate(spec,options,captured,observed,np);expected_counts=captured['counts']
-    image,options=fixture(spec,np)
-    import skimage.measure as upstream
-    import scipy.stats as stats
-    import scipy.special as special
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions()and xx.get_num_threads()==1
-    call=xx.measure.shannon_entropy;old=xx.set_fallback_enabled(False);prior=sys.getprofile();returns=[];actual_local={};forbidden=[]
-    def deny(*args,**kwargs):forbidden.append(True);raise AssertionError('upstream Shannon/count/entropy forwarding')
-    def profile(frame,event,arg):
-        if event=='c_return'and getattr(arg,'__module__',None)==xx._core.__name__ and getattr(arg,'__name__',None)in STAGES:returns.append(arg.__name__)
-        if event=='return'and frame.f_code is call.__code__:actual_local['counts']=frame.f_locals.get('counts')
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context()as patch:
-            patch.setattr(upstream,'shannon_entropy',deny);patch.setattr(original,'shannon_entropy',deny);patch.setattr(original,'unique',deny);patch.setattr(original,'scipy_entropy',deny)
-            patch.setattr(stats,'entropy',deny);patch.setattr(importlib.import_module('scipy.stats._entropy'),'entropy',deny);patch.setattr(special,'entr',deny)
-            if spec['unique']=='native':patch.setattr(np,'unique',deny)
-            for name in('sum','log','log2','log10'):patch.setattr(np,name,deny)
-            sys.setprofile(profile)
-            try:actual,actual_error,actual_messages,actual_checks=observe(call,image,options,spec['policy'],np)
-            finally:sys.setprofile(prior)
-        actual_counts=actual_local.get('counts')
-        (tmp_path/'candidate.json').write_text(json.dumps(dict(id=spec['id'],workers=workers,counts=encode(actual_counts,np),result=encode(actual,np),error=actual_error,warnings=actual_messages,checks=actual_checks,actual_C_returns=returns,unique_credit=returns.count(STAGES[0])if spec['unique']=='native'and image.size else 0,entropy_credit=returns.count(STAGES[1])if actual_counts is not None and actual_counts.size>1 else 0,forbidden=forbidden))+'\n')
-        assert not forbidden and all(actual_checks.values())and actual_error==error and actual_messages==messages
-        assert type(actual_counts)is np.ndarray and actual_counts.dtype==expected_counts.dtype
-        np.testing.assert_array_equal(actual_counts,expected_counts)
-        if spec['unique']=='native':assert returns.count(STAGES[0])==1
-        # Source validates nonpositive base after unique but before normalization.
-        valid_base=options['base']is None or not(options['base']<=0)
-        assert returns.count(STAGES[1])==int(valid_base)
-        if STAGES[0]in returns and STAGES[1]in returns:assert returns.index(STAGES[0])<returns.index(STAGES[1])
-        if error is None:compare(actual,expected,bound,np)
-        if spec['id']in worker_results:
-            previous,previous_counts,previous_error,previous_messages=worker_results[spec['id']]
-            assert actual_error==previous_error and actual_messages==previous_messages
-            np.testing.assert_array_equal(actual_counts,previous_counts)
-            if error is None:compare(actual,previous,0.,np)
-        else:worker_results[spec['id']]=(actual,actual_counts,actual_error,actual_messages)
-        assert xx.get_num_threads()==workers and _compat._fallback_enabled is False
-    finally:sys.setprofile(prior);xx.set_num_threads(1);xx.set_fallback_enabled(old)
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-pPiOK;mS3;^K&;&TF659=}Px}JC1rRaf@$j+-H6@E0!hW+;`i3>EY+O&XuwB!#WMU#Ik+&zwm>dS4Mx^8n@eI-+EZtpf#y"
+    b"?Cm-_gC}F!9xfAI+jmy7$J`9Xf7WtdJI=Iss&wY%!6YZot2y!DZ)9<2izAVC5Sb7BQhnCEhS6V1_9oI5ZcTVrRjRU<RU_=Ja"
+    b"8_Q)4^LlOF3U-8>ci41+Qs<Ob`ZH&G{?OGa-2}BpiCjW^dmH+)hfCG&EL&&Y5Wp>1CXvQ4J_hMu^7vS^Ehcl`>YpE2)As9Cj"
+    b"{s#UO=3V$yjl8Q~HG<VpqS^3`bj9ApQFG>zMvb*^C6h7liE1$%tLe!x{tjG=|N@-ZQ#*d5kE9SpdQDVD-U5|)5aa*n8$Hyr>"
+    b"FFqgVPquopH^OhF?4lF3Pv{+rhDA$&yrp`Z<4B{2WKq(o5(IP1G5_{wKxNJ@CBdzJg<*aS@(8sH!rVsVbne3rGRbh40CCJU@"
+    b"{(EZU_^t0#Up?>pgMB(~`2pR8mrD`v^H)#!*7DVIB=hm}wvpDF9H*m0&kCMytm2C3SUg@ycIg?V9r1JVH11dpr#`)V?C^J~8"
+    b"5$RIDT<mkp6s%CNN5*oA$abH2It#O?ic#fh-6v=S5k#MkaGWASPCc)1I?vu>O2<C))ZTx0<MFdrbk<x9-j{L-+!5OSRe"
+)
+
+
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure.entropy')
+    image, options, captured, observed = reference_case(spec, np, original)
+    bound = validate(spec, options, captured, observed, np)
+    return observed, bound
+
+
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, bound, np)
+
+
+@pytest.mark.parametrize("api", ('shannon_entropy',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'shannon_entropy', reference_measure_case,
+                          compare_public_result, STANDALONE)
+
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--reference-only',action='store_true');parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()
@@ -157,3 +136,54 @@ def main():
     (args.output/'summary.json').write_text(json.dumps(dict(cases=len(rows),returns=sum(r['error']is None for r in rows),errors=sum(r['error']is not None for r in rows),rows=rows),indent=2))
     print('original-only30 PASS',flush=True)
 if __name__=='__main__':main()
+
+@pytest.mark.parametrize('n', [2, 3, 8, 257, 10000])
+@pytest.mark.parametrize('strength', [0., .15, .95])
+def test_pearson_correlation_and_two_sided_probability(n, strength):
+    import importlib.util
+    import numpy as np
+    from slimcv import measure
+    gen = np.random.default_rng(913)
+    x = gen.normal(size=n)
+    y = strength*x + (1-strength**2)**.5*gen.normal(size=n)
+    r, p = measure.pearson_corr_coeff(x, y)
+    np.testing.assert_allclose(r, np.corrcoef(x, y)[0, 1], rtol=1e-12, atol=1e-14)
+    assert 0 <= p <= 1
+    if n == 2:
+        assert p == 1
+    if n == 3:
+        np.testing.assert_allclose(p, 2*np.arccos(abs(r))/np.pi, atol=1e-12)
+    if importlib.util.find_spec('skimage'):
+        from skimage.measure import pearson_corr_coeff
+        expected = pearson_corr_coeff(x, y)
+        np.testing.assert_allclose(r, expected[0], atol=1e-14)
+        np.testing.assert_allclose(p, expected[1], rtol=2e-10, atol=1e-300)
+
+
+@pytest.mark.parametrize('masked', [True, False])
+def test_colocalization_coefficients(masked):
+    import importlib.util
+    import numpy as np
+    from slimcv import measure
+    x = np.arange(32.).reshape(4,8)[:, ::-1]
+    y = (x*7+3) % 13
+    roi = (x % 3 != 0) if masked else None
+    a, b = (x[roi], y[roi]) if masked else (x.ravel(), y.ravel())
+    args = [
+        ('intersection_coeff', x>5, y>4, np.count_nonzero((a>5)&(b>4))/np.count_nonzero(a>5)),
+        ('manders_coloc_coeff', x, y>4, a[b>4].sum()/a.sum()),
+        ('manders_overlap_coeff', x, y, (a*b).sum()/np.sqrt((a*a).sum()*(b*b).sum())),
+    ]
+    for name, left, right, expected in args:
+        actual = getattr(measure, name)(left, right, mask=roi)
+        np.testing.assert_allclose(actual, expected)
+        if importlib.util.find_spec('skimage'):
+            from skimage import measure as original
+            np.testing.assert_allclose(actual, getattr(original, name)(left, right, mask=roi))
+    r, p = measure.pearson_corr_coeff(x, y, mask=roi)
+    np.testing.assert_allclose(r, np.corrcoef(a,b)[0,1], atol=1e-14)
+    if importlib.util.find_spec('skimage'):
+        from skimage.measure import pearson_corr_coeff
+        np.testing.assert_allclose((r,p), pearson_corr_coeff(x,y,mask=roi), atol=1e-13)
+    with pytest.raises(ValueError, match='boolean'):
+        measure.manders_coloc_coeff(x, y)

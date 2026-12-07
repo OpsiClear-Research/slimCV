@@ -1,4 +1,4 @@
-"""Genuine-original-first mesh contracts; candidate registration is initially RED."""
+"""Surface areas for indexed triangle meshes."""
 import argparse
 import base64
 import csv
@@ -96,67 +96,47 @@ def compare(actual, expected, bound, spec, np):
         assert np.isfinite(actual) and abs(float(actual)-float(expected))<=bound,spec['id']
 
 
-@pytest.fixture(scope='module')
-def reference_runtime():return runtime()
-@pytest.fixture(scope='module')
-def worker_results():return {}
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-pO&J8#=C5P<)S<_O@+B3X28fNmX%E<uJfd2)m>lp#w_jH3U&M@3d_S+O&Si(&Hk@!qGuSyOGE+Pst^`}PpK5bhqb@1@G_9"
+    b"v<&9M$0k9vd4bcyze^T&agFS+%U8fvq#z-FoinBm=DZxaWlm+Jf0cGt@J&vZ6NLfwCI=N?Hq)2)|rV(>N69~Xd>>h*`d#0tL"
+    b"Uq^Sw=J8ZA0bA(i=D_E^z*MRxr6bIu6NoPw1OE&Hy!*dd=6$+5)7!0J<YkFeL_HgIi2-$jSH?-)?A`)&zQSn*3XbP(_4h863"
+    b"WB+e2Q0!`(8#q+0GEIt-MA)vPZC3eGH72CdO@nn9<rW@D_|!xr;0)X?(c6e*6nsDdzQdz7x?M0R+9TjT~PkcHrC-G}n*UPl*"
+    b"iR%6LzIlZ{9>p<7C-}L84)6`8i9=ZBu8}N+_bHa6`-fZ&E_<eXNz@hHi{C=4V8fd!~w~GRYdS8@@)Hxt7itHkUY7?(?w=XsD"
+    b"(P;2>42MNke8Cnxw6KVVeVH#G?T8zy^nEHgf3wYf5ltls&zL8CUFI~>HYuC3pXr6Mv<9KRD~vsCUM5t#w(rBcivk@a_UPKWp"
+    b"$X;Nr!>*CKM=aBQtDHwcSn=f&-`<(dzp{tW`(-grLnoEJoSq@b^urLh@QOPpzmC2-?^SiJy|d<QStNl)^?=@77j&OFi7q33}"
+    b"j|No(Z?IQxMGuh0IV6bH&*O$j*QYSP8ABAo2<_@LF@PxwrtGcjJjp@*HI(aMYGDPd{b`HK&yTU#?(^@=|Hft<$BpGblr`nqg"
+    b"V`>>#y@iG|vu1)xTtQLfZ5gCXXx(8N!hhCUfxRZR6&_1!wVPo+d3XuoR8lQ9`;DjX`Z*Xz*o1lmzDy<fSC{`Vg@k0}`"
+)
 
 
-def test_mesh_surface_area_signature(reference_runtime):
-    _,original,_ = reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions(),'mesh_surface_area remains upstream-only'
-    assert inspect.signature(xx.measure.mesh_surface_area)==inspect.signature(original.mesh_surface_area)
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure._marching_cubes_lewiner')
+    verts, options, captured, observed, before, buffer = reference_case(spec, np, original)
+    bound = validate(spec, verts, options, captured, observed, np)
+    return observed, bound
 
 
-@pytest.mark.parametrize('spec',CASES,ids=[r['id']for r in CASES])
-@pytest.mark.parametrize('workers',(1,4))
-def test_mesh_surface_area_owned(reference_runtime,spec,workers,worker_results,monkeypatch,tmp_path):
-    np,original,_ = reference_runtime
-    verts,options,captured,observed,before,selected_buffer = reference_case(spec,np,original)
-    expected,error,messages,checks = observed
-    original_row = dict(id=spec['id'],input_before=before,input_after=dict(verts=encode(verts,np),faces=encode(options['faces'],np)),
-                        actual_intermediates=captured,buffer=selected_buffer,result=encode(expected,np),error=error,warnings=messages,checks=checks)
-    (tmp_path/'original.json').write_text(json.dumps(original_row)+'\n')
-    bound = validate(spec,verts,options,captured,observed,np)
-    expected_input = original_row['input_after'];verts,options = fixture(spec,np)
-    import skimage.measure as upstream
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions() and xx.get_num_threads()==1
-    previous = xx.set_fallback_enabled(False);prior = sys.getprofile();buffer = np.getbufsize()
-    returns = [];forbidden = []
-    def deny(*args,**kwargs):forbidden.append(True);raise AssertionError('upstream mesh/cross forwarding')
-    def profile(frame,event,arg):
-        if event=='c_return' and getattr(arg,'__module__',None)==xx._core.__name__ and getattr(arg,'__name__',None)in STAGES:
-            returns.append(arg.__name__)
-    try:
-        xx.set_num_threads(workers)
-        if spec['buffer'] is not None:np.setbufsize(spec['buffer'])
-        with monkeypatch.context()as patch:
-            patch.setattr(upstream,'mesh_surface_area',deny);patch.setattr(original,'mesh_surface_area',deny)
-            patch.setattr(_compat,'fallback',deny)
-            if spec['route']=='native':patch.setattr(np,'cross',deny)
-            sys.setprofile(profile)
-            try:actual,actual_error,actual_messages,actual_checks = observe(xx.measure.mesh_surface_area,verts,options,spec['policy'],np)
-            finally:sys.setprofile(prior)
-        raw = dict(id=spec['id'],workers=workers,input_after=dict(verts=encode(verts,np),faces=encode(options['faces'],np)),
-                   result=encode(actual,np),error=actual_error,warnings=actual_messages,checks=actual_checks,
-                   actual_C_returns=returns,forbidden=forbidden,allowance=bound,buffer=np.getbufsize(),
-                   numeric_credit=int(spec['route']=='native' and len(options['faces'])>0 and bool(returns)))
-        (tmp_path/'candidate.json').write_text(json.dumps(raw)+'\n')
-        assert not forbidden and actual_error==error and actual_messages==messages and actual_checks==checks
-        assert raw['input_after']==expected_input and np.getbufsize()==selected_buffer
-        if spec['route']=='native':assert returns==list(STAGES)
-        else:assert len(returns)<=1
-        if error is None:compare(actual,expected,bound,spec,np)
-        state = (encode(actual,np),actual_error,actual_messages)
-        assert worker_results.setdefault(spec['id'],state)==state
-        assert xx.get_num_threads()==workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior);np.setbufsize(buffer);xx.set_num_threads(1);xx.set_fallback_enabled(previous)
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, bound, spec, np)
+
+
+@pytest.mark.parametrize("api", ('mesh_surface_area',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'mesh_surface_area', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def main():

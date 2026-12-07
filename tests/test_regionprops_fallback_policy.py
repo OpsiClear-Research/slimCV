@@ -1,162 +1,158 @@
-import subprocess
-import sys
-import warnings
-from importlib.util import find_spec
-
+"""Native region geometry, lazy properties, intensity channels and table columns."""
+import importlib.util
 import numpy as np
 import pytest
+from numpy.testing import assert_allclose, assert_array_equal
+from slimcv import _core, measure
+
+if importlib.util.find_spec('skimage'):
+    from skimage import measure as reference
+else:
+    reference = None
 
 
-@pytest.fixture
-def set_policy():
-    import slimcv
-
-    previous = slimcv.set_fallback_enabled(True)
-    try:
-        yield slimcv.set_fallback_enabled
-    finally:
-        slimcv.set_fallback_enabled(previous)
+def area_pixels(mask):
+    return np.count_nonzero(mask)
 
 
-@pytest.mark.parametrize('enabled', [False, True])
-@pytest.mark.parametrize('route', ['intensity', 'extra_properties', 'array_subclass', 'native_declined'])
-def test_whole_function_fallback(route, enabled, set_policy):
-    import slimcv
-
-    labels = np.array([[0, 2], [2, 2]], dtype=np.int16)
-    options = dict(cache=False, spacing=(2, 3), offset=(7, -1))
-    if route == 'intensity':
-        options['intensity_image'] = np.arange(4).reshape(labels.shape)
-    elif route == 'extra_properties':
-        def population(mask):
-            return np.count_nonzero(mask)
-        options['extra_properties'] = (population,)
-    elif route == 'array_subclass':
-        class Labels(np.ndarray):
-            pass
-        labels = labels.view(Labels)
-    else:
-        labels = labels.astype(labels.dtype.newbyteorder('S'))
-
-    set_policy(enabled)
-    if not enabled:
-        with warnings.catch_warnings():
-            warnings.simplefilter('error', slimcv.FallbackWarning)
-            with pytest.raises(NotImplementedError, match=r'measure\.regionprops.*fallback is disabled'):
-                slimcv.measure.regionprops(labels, **options)
-        return
-
-    if find_spec('skimage') is None:
-        with pytest.warns(slimcv.FallbackWarning), pytest.raises(ImportError, match='scikit-image'):
-            slimcv.measure.regionprops(labels, **options)
-        return
-    from skimage import measure
-    expected, = measure.regionprops(labels, **options)
-    with pytest.warns(slimcv.FallbackWarning, match=r'measure\.regionprops') as notices:
-        actual, = slimcv.measure.regionprops(labels, **options)
-    assert len(notices) == 1
-    assert type(actual) is type(expected)
-    assert actual._cache_active is False
-    np.testing.assert_array_equal(actual.coords_scaled, expected.coords_scaled)
-    if route == 'intensity':
-        assert actual.intensity_mean == expected.intensity_mean
-    if route == 'extra_properties':
-        assert actual.population == expected.population
+def masked_sum(mask, intensity):
+    return intensity[mask].sum()
 
 
-def test_prepared_region_keeps_provider_descriptors(set_policy):
-    import slimcv
-
-    measure = pytest.importorskip('skimage.measure')
-    labels = np.array([[0, 1, 1], [0, 1, 0]], dtype=np.int16)
-    expected, = measure.regionprops(labels)
-    set_policy(False)
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', slimcv.FallbackWarning)
-        actual, = slimcv.measure.regionprops(labels)
-        assert type(actual) is not type(expected) and isinstance(actual, type(expected))
-        for name in ('moments', 'inertia_tensor', 'eccentricity', 'centroid_local', 'image'):
-            np.testing.assert_equal(actual[name], expected[name])
+def test_native_region_type_and_exports():
+    assert measure is _core.measure and measure.__file__ is None
+    assert len(measure.__all__) == len(set(measure.__all__)) == 35
+    assert all(getattr(measure, name).__module__ == measure.__name__ for name in measure.__all__)
+    region, = measure.regionprops(np.ones((2, 3), int))
+    assert type(region) is measure.RegionProperties
+    assert region['Area'] == region.area == 6
+    assert set(region.keys()) == set(region)
+    assert 'intensity_mean' not in region.keys()
+    with pytest.raises(AttributeError):
+        region.intensity_mean
 
 
-def _check_standalone_geometry(regionprops, points, spacing, offset, cache):
-    points = np.array(points)
-    start = points.min(axis=0)
-    stop = points.max(axis=0) + 1
-    slices = tuple(slice(a, b) for a, b in zip(start, stop))
-    labels = np.zeros(stop, dtype=np.int16)
+@pytest.mark.parametrize('rank', [2, 3])
+@pytest.mark.parametrize('cache', [True, False])
+def test_geometry_and_mutations(rank, cache):
+    points = np.array([(1, 2), (1, 3), (2, 2)] if rank == 2 else
+                      [(1, 0, 2), (1, 1, 2), (2, 1, 3)])
+    spacing = np.array((.5, 3) if rank == 2 else (2, 3, .5))
+    offset = np.array((5, -2) if rank == 2 else (-3, 4, 7))
+    lo, hi = points.min(0), points.max(0) + 1
+    labels = np.zeros(hi, dtype='>i2')
     labels.flat[0] = 1
     labels[tuple(points.T)] = 3
     options = dict(cache=cache, spacing=spacing, offset=offset)
-    first, region = regionprops(labels, **options)
+    first, region = measure.regionprops(labels, **options)
     assert (first.label, region.label) == (1, 3)
-    assert region.slice == slices and region['bbox'] == (*start, *stop)
-    assert region._label_image is labels and region._intensity_image is None
-    assert region._cache_active is cache
-    np.testing.assert_array_equal(region._spacing, spacing)
-    np.testing.assert_array_equal(region._offset, offset)
-    image = region.image
-    assert image.dtype == np.bool_
-    np.testing.assert_array_equal(image, labels[slices] == 3)
-    assert region.num_pixels == len(points)
-    assert region['area'] == len(points) * np.prod(spacing)
-    assert region.area_bbox == image.size * np.prod(spacing)
-    assert region.extent == len(points) / image.size
-    np.testing.assert_array_equal(region.coords, points + offset)
-    scaled = points * spacing + offset
-    np.testing.assert_array_equal(region['coords_scaled'], scaled)
-    np.testing.assert_allclose(region.centroid, scaled.mean(axis=0))
-    np.testing.assert_allclose(region.centroid_local, ((points - start) * spacing).mean(axis=0))
-    assert region == regionprops(labels, **options)[1] and region != first
-
+    assert region._label_image is labels and region._cache_active is cache
+    assert region.slice == tuple(slice(a,b) for a,b in zip(lo,hi))
+    assert region.bbox == (*lo, *hi)
+    assert region.area == len(points)*spacing.prod()
+    mask = region.image
+    assert_array_equal(mask, labels[region.slice] == 3)
+    assert region.area_bbox == mask.size*spacing.prod()
+    assert region.extent == len(points)/mask.size
+    assert_array_equal(region.coords, points + offset)
+    assert_array_equal(region.coords_scaled, points*spacing + offset)
+    assert_allclose(region.centroid, (points*spacing + offset).mean(0))
+    assert_allclose(region.centroid_local, ((points-lo)*spacing).mean(0))
+    assert region == measure.regionprops(labels, **options)[1] and region != first
+    if reference:
+        upstream = reference.regionprops(labels, **options)[1]
+        for name in ('area','bbox','coords_scaled','centroid','centroid_local','moments','inertia_tensor'):
+            assert_allclose(region[name], upstream[name])
     labels[tuple(points[0])] = 0
-    assert (region.image is image) is cache
+    assert (region.image is mask) is cache
     count = len(points) if cache else len(points) - 1
-    assert region.num_pixels == count and region.area == count * np.prod(spacing)
+    assert region.num_pixels == count and region.area == count*spacing.prod()
 
 
-def _standalone_checks():
-    class NoSkimage:
-        def find_spec(self, fullname, path=None, target=None):
-            if fullname.split('.')[0] == 'skimage':
-                attempts.append(fullname)
-                raise ModuleNotFoundError("No module named 'skimage'", name=fullname)
+@pytest.mark.parametrize('rank', [2, 3])
+@pytest.mark.parametrize('channels', [1, 3])
+def test_descriptors_and_table(rank, channels):
+    shape = (7, 8) if rank == 2 else (5, 6, 7)
+    labels = np.zeros(shape, dtype=np.int32)
+    labels[(slice(1,-1),)*rank] = 7
+    labels[(2,)*rank] = 0
+    labels[(0,)*rank] = 3
+    intensity = np.arange(labels.size, dtype=float).reshape(shape) + 1
+    if channels > 1:
+        intensity = np.stack([intensity*i for i in range(1,channels+1)],axis=-1)
+    options = dict(extra_properties=(area_pixels, masked_sum))
+    small, r = measure.regionprops(labels, intensity, **options)
+    assert r.area_filled == np.prod(np.array(shape)-2)
+    assert r.area_convex == r.area_filled and r.area == r.area_filled-1
+    assert r.area_pixels == r.area
+    assert_allclose(r.masked_sum, intensity[labels==7].sum(0))
+    if reference:
+        upstream = reference.regionprops(labels, intensity, **options)[1]
+        for name in r.keys():
+            if rank == 3 and name in {'orientation','moments_hu','moments_weighted_hu','eccentricity','perimeter','perimeter_crofton'}:
+                with pytest.raises(NotImplementedError):
+                    r[name]
+            elif name == 'slice':
+                assert r[name] == upstream[name]
+            else:
+                assert_allclose(r[name], upstream[name], atol=1e-11, err_msg=name)
+    properties = ('label','bbox','centroid','area','intensity_mean','coords','slice','inertia_tensor')
+    for data in (labels, np.zeros_like(labels)):
+        table = measure.regionprops_table(data,intensity,properties,separator=':',**options)
+        assert table['coords'].dtype == object and table['slice'].dtype == object
+        assert len(table['label']) == (2 if data.any() else 0)
+        assert 'inertia_tensor:0:1' in table and 'masked_sum' + (':0' if channels > 1 else '') in table
+        if reference:
+            expected = reference.regionprops_table(data,intensity,properties,separator=':',**options)
+            assert table.keys() == expected.keys()
+            for name in table:
+                assert table[name].dtype == expected[name].dtype
+                if table[name].dtype != object:
+                    assert_allclose(table[name], expected[name])
+                else:
+                    for actual, original in zip(table[name], expected[name]):
+                        assert_array_equal(actual, original)
 
-    attempts = []
-    assert 'skimage' not in sys.modules
-    sys.meta_path.insert(0, NoSkimage())
-    import slimcv
-    from slimcv.measure import regionprops
 
-    labels = np.ones((2, 2), dtype=np.int16)
-    slimcv.set_fallback_enabled(False)
-    attempts.clear()
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        regionprops(labels, intensity_image=labels)
-    assert not attempts
-    slimcv.set_fallback_enabled(True)
-    with pytest.warns(slimcv.FallbackWarning), pytest.raises(ImportError, match='scikit-image'):
-        regionprops(labels, intensity_image=labels)
-    assert 'slimcv._regionprops_state_class' not in sys.modules
-
-    slimcv.set_fallback_enabled(False)
-    for cache in (True, False):
-        _check_standalone_geometry(regionprops, [(1, 2), (1, 3), (2, 2)], (0.5, 3), (5, -2), cache)
-        _check_standalone_geometry(regionprops, [(1, 0, 2), (1, 1, 2), (2, 1, 3)],
-                                   (2, 3, 0.5), (-3, 4, 7), cache)
-    region, = regionprops(labels)
-    assert region.area == 4 and region.centroid == (0.5, 0.5)
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        region.inertia_tensor
-    slimcv.set_fallback_enabled(True)
-    with pytest.raises(ImportError, match='scikit-image'):
-        region['inertia_tensor']
-    assert 'skimage' not in sys.modules
+@pytest.mark.parametrize('rank', [2, 3])
+def test_mutable_label_and_slice(rank):
+    labels = np.array([[1, 2, 0], [1, 0, 2]])
+    if rank == 3:
+        labels = np.stack([labels, labels])
+    options = dict(cache=False, spacing=(2,) * rank, offset=(1,) * rank)
+    first, second = measure.regionprops(labels, **options)
+    first.label, first.slice = second.label, second.slice
+    assert_array_equal(first.image, labels[second.slice] == 2)
+    assert_array_equal(first.coords, np.argwhere(labels == 2) + 1)
+    if reference:
+        upstream = reference.regionprops(labels, **options)[1]
+        assert_array_equal(first.image, upstream.image)
+        assert_array_equal(first.coords, upstream.coords)
 
 
-def test_regionprops_in_standalone_install():
-    subprocess.run([sys.executable, __file__], check=True)
-
-
-if __name__ == '__main__':
-    _standalone_checks()
+@pytest.mark.parametrize('dtype', [bool, np.int16, np.int64, np.float32, np.complex64, object, 'U3'])
+@pytest.mark.parametrize('shape', [(9,), (3, 3), (3, 1, 3), (1, 3, 3)])
+def test_label_to_regions(dtype, shape):
+    data = np.array([0,2,2,1,2,0,1,0,1], dtype=dtype).reshape(shape)
+    connectivity = len(shape)
+    if np.dtype(dtype).kind == 'c':
+        with pytest.warns(np.exceptions.ComplexWarning):
+            labels, count = measure.label(data, return_num=True, connectivity=connectivity)
+    else:
+        labels, count = measure.label(data, return_num=True, connectivity=connectivity)
+    assert count == labels.max() and labels.shape == shape
+    if data.dtype.kind == 'b':
+        assert labels.dtype == np.int32
+    else:
+        assert labels.dtype == np.intp
+    if reference:
+        if data.dtype.kind == 'c':
+            with pytest.warns(np.exceptions.ComplexWarning):
+                expected, number = reference.label(data, return_num=True, connectivity=connectivity)
+        else:
+            expected, number = reference.label(data, return_num=True, connectivity=connectivity)
+        assert number == count
+        assert_array_equal(labels, expected)
+    if len(shape) > 1:
+        table = measure.regionprops_table(labels, properties=('label','num_pixels'))
+        assert table['num_pixels'].sum() == np.count_nonzero(labels)
