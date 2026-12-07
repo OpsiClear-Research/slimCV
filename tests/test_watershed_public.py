@@ -5,21 +5,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from skimage import segmentation as original
+
 
 import slimcv as xx
 from slimcv import _core
-from slimcv._compat import FallbackWarning
-from slimcv._watershed import watershed
+from slimcv.segmentation import watershed
 
-
-@pytest.fixture
-def strict():
-    previous = xx.set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        xx.set_fallback_enabled(previous)
 
 
 def assert_same(actual, expected, inputs):
@@ -34,11 +25,13 @@ def assert_same(actual, expected, inputs):
     assert all(not np.shares_memory(actual, a) for a in inputs if type(a) is np.ndarray)
 
 
-def test_watershed_export_and_native_handoff(strict, monkeypatch):
+def test_watershed_export_and_native_handoff(monkeypatch):
+    original = pytest.importorskip("skimage.segmentation")
     exports = {}
     exec('from slimcv.segmentation import *', exports)
     assert exports['watershed'] is xx.segmentation.watershed is watershed
-    assert inspect.signature(watershed) == inspect.signature(original.watershed)
+    assert watershed.__module__ == "slimcv._core.segmentation"
+    assert all(key in watershed.__doc__.splitlines()[0] for key in inspect.signature(original.watershed).parameters)
     entry = _core.watershed
     assert inspect.isbuiltin(entry) and entry.__module__ == 'slimcv._core'
     seen = []
@@ -66,7 +59,8 @@ def test_watershed_export_and_native_handoff(strict, monkeypatch):
 @pytest.mark.parametrize('dtype', [np.bool_, np.int8, np.uint8, np.int16, np.uint16,
                                    np.int32, np.uint32, np.int64, np.uint64,
                                    np.longlong, np.ulonglong])
-def test_markers_output_metadata_and_signedness(strict, dtype):
+def test_markers_output_metadata_and_signedness(dtype):
+    original = pytest.importorskip("skimage.segmentation")
     image = np.arange(35, dtype=np.float16).reshape(5, 7) % 5
     markers = np.zeros(image.shape, dtype=dtype)
     if dtype is np.bool_:
@@ -87,7 +81,8 @@ def test_markers_output_metadata_and_signedness(strict, dtype):
 
 @pytest.mark.parametrize('shape', [(0,), (2, 0), (1, 1), (4, 5), (4, 5, 6), (2, 3, 1, 5)])
 @pytest.mark.parametrize('markers', [None, 4])
-def test_automatic_and_count_markers(strict, shape, markers):
+def test_automatic_and_count_markers(shape, markers):
+    original = pytest.importorskip("skimage.segmentation")
     image = (np.arange(np.prod(shape), dtype=np.uint8) % 11).reshape(shape)
     mask = np.ones(shape, dtype=bool)
     mask.flat[3::4] = False
@@ -100,7 +95,8 @@ def test_automatic_and_count_markers(strict, shape, markers):
     assert_same(watershed(*args, **kwargs), original.watershed(*args, **kwargs), (image, mask))
 
 
-def test_ordered_priority_queue_and_neighbor_parity(strict):
+def test_ordered_priority_queue_and_neighbor_parity():
+    original = pytest.importorskip("skimage.segmentation")
     rng = np.random.default_rng(62534)
     for rank in (1, 2, 3):
         for case in range(50):
@@ -121,7 +117,8 @@ def test_ordered_priority_queue_and_neighbor_parity(strict):
                 assert_same(watershed(*args), original.watershed(*args), (image, markers, mask))
 
 
-def test_custom_offset_and_broadcast_markers(strict):
+def test_custom_offset_and_broadcast_markers():
+    original = pytest.importorskip("skimage.segmentation")
     image = np.arange(35, dtype=np.uint8).reshape(5, 7) % 6
     markers = np.array([[0], [0], [-200], [0], [0]], np.int32)
     footprint = np.array([[True, True, False], [True, False, False]], dtype=bool)
@@ -130,7 +127,7 @@ def test_custom_offset_and_broadcast_markers(strict):
     assert_same(watershed(*args), original.watershed(*args), (image, markers))
 
 
-def test_validates_shape_and_pybind_storage(strict):
+def test_validates_shape_and_pybind_storage():
     image = np.zeros((3, 4))
     markers = np.zeros(image.shape, dtype=np.int32)
     with pytest.raises(ValueError, match='must have same shape'):
@@ -143,7 +140,7 @@ def test_validates_shape_and_pybind_storage(strict):
 
 
 @pytest.mark.parametrize('storage', ['subclass', 'tagged', 'longdouble', 'strided', 'readonly', 'swapped'])
-def test_fallback_policy_for_array_storage(storage):
+def test_unsupported_array_storage(storage):
     class Subclass(np.ndarray):
         pass
 
@@ -162,15 +159,7 @@ def test_fallback_policy_for_array_storage(storage):
         image = image.astype(image.dtype.newbyteorder('S'))
     labels = np.zeros(image.shape, dtype=np.intc)
     labels[0, -1] = 9
-    previous = xx.set_fallback_enabled(False)
-    try:
-        with pytest.raises(NotImplementedError, match='fallback is disabled'):
-            watershed(image, labels)
-        with pytest.raises((ValueError, TypeError), match='watershed requires'):
-            _core.watershed(image, labels)
-        xx.set_fallback_enabled(True)
-        with pytest.warns(FallbackWarning, match='watershed executed'):
-            actual = watershed(image, labels)
-        assert_same(actual, original.watershed(image, labels), (image, labels))
-    finally:
-        xx.set_fallback_enabled(previous)
+    with pytest.raises(NotImplementedError, match="watershed"):
+        watershed(image, labels)
+    with pytest.raises((ValueError, TypeError), match="watershed requires"):
+        _core.watershed(image, labels)

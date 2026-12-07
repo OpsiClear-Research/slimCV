@@ -4,21 +4,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from skimage import segmentation as original
+
 
 import slimcv as xx
 from slimcv import _core
-from slimcv._compat import FallbackWarning
-from slimcv._slic import slic
+from slimcv.segmentation import slic
 
-
-@pytest.fixture
-def strict():
-    previous = xx.set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        xx.set_fallback_enabled(previous)
 
 
 def frame(shape, dtype):
@@ -45,7 +36,8 @@ def frame(shape, dtype):
     ((2, 3), np.float64, dict(channel_axis=None, max_num_iter=0, start_label=0)),
     ((3, 1), np.uint8, dict(channel_axis=None, n_segments=1, max_size_factor=50)),
 ])
-def test_slic_matches_original_and_enters_native(shape, dtype, options, strict, monkeypatch):
+def test_slic_matches_original_and_enters_native(shape, dtype, options, monkeypatch):
+    original = pytest.importorskip("skimage.segmentation")
     image = frame(shape, dtype)
     before = image.copy()
     entry = _core.slic_grid
@@ -73,7 +65,8 @@ def test_slic_matches_original_and_enters_native(shape, dtype, options, strict, 
 
 
 @pytest.mark.parametrize('zero', [False, True])
-def test_slic_ties_and_workers(zero, strict):
+def test_slic_ties_and_workers(zero):
+    original = pytest.importorskip("skimage.segmentation")
     before = xx.get_num_threads()
     try:
         for shape in ((4, 4), (1, 13), (3, 7, 7), (1, 8, 8)):
@@ -94,7 +87,7 @@ class ArraySubclass(np.ndarray):
 
 @pytest.mark.parametrize('kind', ['metadata', 'longdouble', 'swapped', 'strided', 'readonly',
                                   'subclass', 'mask', 'axis'])
-def test_slic_boundary_uses_public_policy(kind, strict):
+def test_slic_boundary_uses_public_policy(kind):
     image = frame((10, 12), np.float64)
     options = dict(channel_axis=None, n_segments=6)
     if kind == 'metadata':
@@ -114,12 +107,8 @@ def test_slic_boundary_uses_public_policy(kind, strict):
     else:
         image = frame((3, 10, 12), np.uint8)
         options['channel_axis'] = 0
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
+    with pytest.raises(NotImplementedError, match='slic'):
         slic(image, **options)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(FallbackWarning, match='skimage.segmentation.slic'):
-        actual = slic(image, **options)
-    np.testing.assert_array_equal(actual, original.slic(image, **options))
 
 
 def test_slic_bound_entry_rejects_tagged_and_non_native_storage():
@@ -131,11 +120,13 @@ def test_slic_bound_entry_rejects_tagged_and_non_native_storage():
     assert _core.slic_accept_image(pixels.view(np.dtype('=f4')), 2)
 
 
-def test_slic_export_signature_and_backend_swap(strict):
+def test_slic_export_signature_and_backend_swap():
+    original = pytest.importorskip("skimage.segmentation")
     exports = {}
     exec('from slimcv.segmentation import *', exports)
     assert exports['slic'] is xx.segmentation.slic is slic
-    assert inspect.signature(slic) == inspect.signature(original.slic)
+    assert slic.__module__ == "slimcv._core.segmentation"
+    assert all(key in slic.__doc__.splitlines()[0] for key in inspect.signature(original.slic).parameters)
     assert inspect.isbuiltin(_core.slic_grid)
     assert _core.slic_grid.__module__ == 'slimcv._core'
     pixels = frame((13, 17, 3), np.uint8)

@@ -1154,4 +1154,7 @@ NB_MODULE(_core, m) {
     bind_api_color(m);
     bind_api_transform(m);
     bind_api_feature(m);
+    bind_api_segmentation(m);
+    bind_api_restoration(m);
+    bind_api_graph(m);
 }

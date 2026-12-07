@@ -4,20 +4,13 @@ import inspect
 
 import numpy as np
 import pytest
-from skimage import restoration as original
-from skimage import __version__ as reference_version
 import slimcv as xx
 from slimcv import restoration as native
-from slimcv._compat import FallbackWarning
 
 
-@pytest.fixture(autouse=True)
-def strict_native():
-    previous = xx.set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        xx.set_fallback_enabled(previous)
+@pytest.fixture
+def original():
+    return pytest.importorskip("skimage.restoration")
 
 
 def compare(actual, expected, **tolerance):
@@ -34,14 +27,15 @@ def compare(actual, expected, **tolerance):
 @pytest.mark.parametrize('name', (
     'wiener', 'unsupervised_wiener', 'denoise_invariant', 'calibrate_denoiser', 'cycle_spin'
 ))
-def test_signature(name):
-    assert reference_version == '0.26.0'
-    assert inspect.signature(getattr(native, name)) == inspect.signature(getattr(original, name))
+def test_signature(original, name):
+    fn = getattr(native, name)
+    assert fn.__module__ == 'slimcv._core.restoration'
+    assert all(key in fn.__doc__.splitlines()[0] for key in inspect.signature(getattr(original, name)).parameters)
 
 
 @pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64, np.int16, 'longlong', '>f4'])
 @pytest.mark.parametrize('shape', [(9, 13), (6, 9, 10)])
-def test_wiener_array_and_dtype(dtype, shape):
+def test_wiener_array_and_dtype(original, dtype, shape):
     source = np.random.default_rng(3).normal(size=shape)
     image = (source * 12).astype(np.dtype(dtype, metadata={'source': 'tag'}))[..., ::-1]
     psf = np.ones((3,) * len(shape)) / 3**len(shape)
@@ -50,7 +44,7 @@ def test_wiener_array_and_dtype(dtype, shape):
 
 
 @pytest.mark.parametrize('transfer', [False, True])
-def test_wiener_supplied_regularizer(transfer):
+def test_wiener_supplied_regularizer(original, transfer):
     from skimage.restoration.uft import ir2tf
 
     image = np.arange(13 * 14, dtype=np.float64).reshape(13, 14) / 128
@@ -64,7 +58,7 @@ def test_wiener_supplied_regularizer(transfer):
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('shape', [(17, 19), (11, 20)])
-def test_gibbs_chains_and_generator_state(dtype, shape):
+def test_gibbs_chains_and_generator_state(original, dtype, shape):
     image = np.random.default_rng(4).random(shape).astype(dtype)
     kernel = np.ones((3, 3), dtype=dtype) / 9
     params = {'max_num_iter': 12, 'burnin': 3, 'min_num_iter': 5, 'threshold': 0}
@@ -88,7 +82,7 @@ def _scale(image, *, weight=1, channel_axis=None):
 
 @pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64, np.uint8])
 @pytest.mark.parametrize('channel_axis,shape', [(None, (3, 1, 11)), (-1, (7, 11, 3))])
-def test_j_invariant_masks_dtype_and_callback(dtype, channel_axis, shape):
+def test_j_invariant_masks_dtype_and_callback(original, dtype, channel_axis, shape):
     image = np.asfortranarray(np.arange(np.prod(shape)).reshape(shape)).astype(
         np.dtype(dtype, metadata={'payload': 9})
     )
@@ -114,7 +108,7 @@ def test_j_invariant_masks_dtype_and_callback(dtype, channel_axis, shape):
 
 @pytest.mark.parametrize('approximate', [True, False])
 @pytest.mark.parametrize('dtype', [np.uint8, np.float16, np.float32])
-def test_calibration_search_and_returned_partial(dtype, approximate):
+def test_calibration_search_and_returned_partial(original, dtype, approximate):
     image = np.arange(147, dtype=np.float64).reshape(7, 21).astype(dtype)
     params = {'weight': [0.3, 0.5, 0.7, 0.9], 'channel_axis': [None]}
     args = dict(stride=2, approximate_loss=approximate, extra_output=True)
@@ -128,7 +122,7 @@ def test_calibration_search_and_returned_partial(dtype, approximate):
 
 @pytest.mark.parametrize('channel_axis,shape', [(None, (13, 17)), (-1, (9, 14, 3)), (0, (3, 9, 14))])
 @pytest.mark.parametrize('tagged', [False, True])
-def test_cycle_spin_order_shift_steps_and_layout(channel_axis, shape, tagged):
+def test_cycle_spin_order_shift_steps_and_layout(original, channel_axis, shape, tagged):
     image = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
     if tagged:
         image = image.view(np.dtype('f4', metadata={'source': 'test'}))
@@ -150,7 +144,7 @@ def test_cycle_spin_order_shift_steps_and_layout(channel_axis, shape, tagged):
     assert len(calls) == 9
 
 
-def test_cycle_numpy_integer_error_and_validation():
+def test_cycle_numpy_integer_error_and_validation(original):
     image = np.arange(15).reshape(3, 5)
     for function in (original.cycle_spin, native.cycle_spin):
         with pytest.raises(TypeError, match='Cannot cast'):
@@ -159,7 +153,7 @@ def test_cycle_numpy_integer_error_and_validation():
             function(image, lambda value: value, 1, shift_steps=0, workers=1)
 
 
-def test_cycle_deprecated_worker_alias():
+def test_cycle_deprecated_worker_alias(original):
     image = np.arange(15, dtype=np.float64).reshape(3, 5)
     results = []
     messages = []
@@ -173,7 +167,7 @@ def test_cycle_deprecated_worker_alias():
     assert messages[0] == messages[1]
 
 
-def test_global_fft_worker_snapshot():
+def test_global_fft_worker_snapshot(original):
     image = np.random.default_rng(8).normal(size=(128, 155))
     psf = np.full((5, 5), 0.04)
     original_workers = xx.get_num_threads()
@@ -190,12 +184,38 @@ def test_global_fft_worker_snapshot():
         xx.set_num_threads(original_workers)
 
 
-def test_fallback_policy_and_complex_wiener_output():
+def test_complex_wiener_unsupported():
     image = np.arange(80, dtype=np.float64).reshape(8, 10) / 80
     psf = np.ones((3, 3)) / 9
     with pytest.raises(NotImplementedError, match='restoration.wiener'):
         native.wiener(image, psf, 0.2, is_real=False)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(FallbackWarning, match='restoration.wiener'):
-        actual = native.wiener(image, psf, 0.2, is_real=False)
-    compare(actual, original.wiener(image, psf, 0.2, is_real=False), atol=0, rtol=0)
+
+
+def test_standalone_restoration_geometry_and_filters():
+    rows, cols = np.indices((5, 5)) - 2
+    squared = rows**2 + cols**2
+    expected = np.where(squared <= 4, np.sqrt(np.maximum(0, 4 - squared)), np.inf)
+    np.testing.assert_array_equal(native.ball_kernel(2, 2), expected)
+    np.testing.assert_array_equal(native.ellipsoid_kernel((5, 5), 2), expected)
+    flat = np.full((13, 17), 0.5)
+    np.testing.assert_array_equal(native.rolling_ball(flat, radius=2), flat)
+    np.testing.assert_array_equal(native.denoise_bilateral(flat), flat)
+    np.testing.assert_array_equal(native.denoise_tv_chambolle(flat), flat)
+    np.testing.assert_allclose(native.denoise_tv_bregman(flat, max_num_iter=20), flat, atol=0.05)
+
+
+def test_standalone_denoiser_composition():
+    image = np.random.default_rng(12).random((9, 11))
+    psf = np.zeros((3, 3))
+    psf[1, 1] = 1
+    np.testing.assert_allclose(native.wiener(image, psf, 0), image, atol=1e-14)
+    np.testing.assert_allclose(native.cycle_spin(image, lambda x: x, 2, workers=1), image)
+    kwargs = {"max_num_iter": 3}
+    for denoiser in (native.denoise_tv_chambolle, native.denoise_tv_bregman):
+        fused = native.denoise_invariant(image, denoiser, stride=2, denoiser_kwargs=kwargs)
+        separate = native.denoise_invariant(image, lambda x, **kw: denoiser(x, **kw),
+                                            stride=2, denoiser_kwargs=kwargs)
+        np.testing.assert_allclose(fused, separate, rtol=1e-12, atol=1e-15)
+        fused = native.cycle_spin(image, denoiser, 1, workers=1, func_kw=kwargs)
+        separate = native.cycle_spin(image, lambda x: denoiser(x, **kwargs), 1, workers=1)
+        np.testing.assert_allclose(fused, separate, rtol=1e-12, atol=1e-15)

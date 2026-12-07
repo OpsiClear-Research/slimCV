@@ -3,11 +3,12 @@ import inspect
 
 import numpy as np
 import pytest
-import skimage
-from skimage import restoration as reference
+try:
+    from skimage import restoration as reference
+except ModuleNotFoundError:
+    reference = None
 
 from slimcv import _core, restoration
-from slimcv._compat import FallbackWarning, set_fallback_enabled
 
 
 _HAS_PYWT = importlib.util.find_spec('pywt') is not None
@@ -188,31 +189,25 @@ APIS = (
 )
 
 
-@pytest.fixture
-def native_only():
-    previous = set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        set_fallback_enabled(previous)
-
-
 @pytest.mark.parametrize('name', APIS)
 def test_signature(name):
-    assert skimage.__version__ == '0.26.0'
-    assert inspect.signature(getattr(restoration, name)) == inspect.signature(getattr(reference, name))
+    fn = getattr(restoration, name)
+    assert fn.__module__ == 'slimcv._core.restoration'
+    if reference:
+        assert all(key in fn.__doc__.splitlines()[0] for key in inspect.signature(getattr(reference, name)).parameters)
 
 
 def check(name, *args, rtol=1e-10, atol=1e-12, **options):
-    if not _HAS_PYWT and name in ('denoise_wavelet', 'estimate_sigma'):
-        with pytest.raises(ImportError, match='PyWavelets'):
-            getattr(reference, name)(*args, **options)
+    if (reference is None or not _HAS_PYWT) and name in ('denoise_wavelet', 'estimate_sigma'):
+        if reference is not None:
+            with pytest.raises(ImportError, match='PyWavelets'):
+                getattr(reference, name)(*args, **options)
         if name == 'estimate_sigma':
             expected = _oracle_estimate_sigma(*args, **options)
         else:
             expected = _oracle_denoise_wavelet(*args, **options)
     else:
-        expected = getattr(reference, name)(*args, **options)
+        expected = getattr(pytest.importorskip('skimage.restoration'), name)(*args, **options)
     result = getattr(restoration, name)(*args, **options)
     if isinstance(expected, np.ndarray):
         assert result.shape == expected.shape
@@ -235,7 +230,7 @@ def check(name, *args, rtol=1e-10, atol=1e-12, **options):
     ((5, 6, 7, 2), dict(patch_size=5, patch_distance=2, h=0.3, channel_axis=-1)),
     ((1, 8), dict(patch_size=1, patch_distance=2)),
 ])
-def test_nonlocal_means(native_only, dtype, shape, options):
+def test_nonlocal_means(dtype, shape, options):
     image = np.random.default_rng(108).random(shape).astype(dtype)
     check('denoise_nl_means', image, **options, rtol=2e-6)
 
@@ -248,7 +243,7 @@ def test_nonlocal_means(native_only, dtype, shape, options):
     ((29, 22, 3), dict(wavelet='db2', sigma=0.2, method='VisuShrink', channel_axis=-1)),
     ((48, 50), dict(wavelet='haar', sigma=0.2, wavelet_levels=0)),
 ])
-def test_wavelet(native_only, dtype, shape, options):
+def test_wavelet(dtype, shape, options):
     image = np.random.default_rng(109).random(shape).astype(dtype)
     check('denoise_wavelet', image, **options, rtol=8e-6, atol=8e-7)
 
@@ -260,14 +255,14 @@ def test_wavelet(native_only, dtype, shape, options):
     ((32, 37, 3), dict(channel_axis=-1)),
     ((32, 37, 3), dict(channel_axis=2, average_sigmas=True)),
 ])
-def test_estimate_sigma(native_only, dtype, shape, options):
+def test_estimate_sigma(dtype, shape, options):
     image = np.random.default_rng(110).random(shape).astype(dtype)
     check('estimate_sigma', image, **options, rtol=2e-6)
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('channels', [False, True])
-def test_inpaint(native_only, dtype, channels):
+def test_inpaint(dtype, channels):
     rng = np.random.default_rng(111)
     mask = rng.random((31, 29)) < 0.08
     mask[:3, :4] = True
@@ -285,7 +280,7 @@ def test_inpaint(native_only, dtype, channels):
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('shape', [(71,), (29, 32), (8, 10, 11)])
-def test_unwrap(native_only, dtype, shape):
+def test_unwrap(dtype, shape):
     coords = np.indices(shape, dtype=np.float64)
     phase = sum((axis + 1) * 0.27 * coord for axis, coord in enumerate(coords))
     image = ((phase + np.pi) % (2 * np.pi) - np.pi).astype(dtype)
@@ -294,7 +289,7 @@ def test_unwrap(native_only, dtype, shape):
     check('unwrap_phase', random_phase, rtol=0, atol=1e-13)
 
 
-def test_unwrap_integrable_field(native_only):
+def test_unwrap_integrable_field():
     # Check both repeated and distinct reliability values on a field large
     # enough to use the partial ordering when its gauge can be certified.
     y, x = np.indices((64, 67), dtype=np.float64)
@@ -311,7 +306,7 @@ def test_unwrap_integrable_field(native_only):
     ((4, 7), dict(num_iter=4, clip=False, filter_epsilon=0.02)),
     ((3, 4), dict(num_iter=0)),
 ])
-def test_richardson_lucy(native_only, dtype, psf_shape, options):
+def test_richardson_lucy(dtype, psf_shape, options):
     rng = np.random.default_rng(113)
     image = (0.25 + 0.6 * rng.random((29, 27))).astype(dtype)
     psf = rng.random(psf_shape).astype(dtype)
@@ -319,7 +314,7 @@ def test_richardson_lucy(native_only, dtype, psf_shape, options):
     check('richardson_lucy', image, psf, **options, rtol=2e-5, atol=3e-7)
 
 
-def test_worker_budget(native_only):
+def test_worker_budget():
     rng = np.random.default_rng(114)
     image = (0.3 + 0.4 * rng.random((510, 511))).astype(np.float32)
     psf = np.full((7, 7), 1 / 49, dtype=np.float32)
@@ -352,33 +347,12 @@ def test_layout_policy(name):
         'richardson_lucy': (np.full((3, 3), 1 / 9), 2),
     }[name]
     args = (alias, *extra)
-    previous = set_fallback_enabled(False)
-    try:
-        check(name, *args)
-    finally:
-        set_fallback_enabled(previous)
+    check(name, *args)
     tagged = image.view(np.dtype('f8', metadata={'units': 'test'}))
     for other in (image.view(TaggedArray), readonly, image[:, ::-1], tagged,
                   image.astype('>f8'), image.astype(np.longdouble)):
-        previous = set_fallback_enabled(False)
-        try:
-            with pytest.raises(NotImplementedError, match='fallback is disabled'):
-                getattr(restoration, name)(other, *extra)
-        finally:
-            set_fallback_enabled(previous)
-    previous = set_fallback_enabled(True)
-    try:
-        with pytest.warns(FallbackWarning, match=name):
-            if name == 'unwrap_phase':
-                with pytest.raises(ValueError, match='read-only'):
-                    getattr(restoration, name)(readonly, *extra)
-            elif not _HAS_PYWT and name in ('denoise_wavelet', 'estimate_sigma'):
-                with pytest.raises(ImportError, match='PyWavelets'):
-                    getattr(restoration, name)(readonly, *extra)
-            else:
-                getattr(restoration, name)(readonly, *extra)
-    finally:
-        set_fallback_enabled(previous)
+        with pytest.raises(NotImplementedError, match=name):
+            getattr(restoration, name)(other, *extra)
 
 
 def test_native_binding_descriptor_rejection():
@@ -395,7 +369,7 @@ def test_native_binding_descriptor_rejection():
     )
 
 
-def test_secondary_input_descriptor_rejection(native_only):
+def test_secondary_input_descriptor_rejection():
     image = np.ones((7, 8))
     mask = np.zeros(image.shape, dtype=bool)
     psf = np.full((3, 3), 1 / 9)
@@ -404,7 +378,7 @@ def test_secondary_input_descriptor_rejection(native_only):
         ('richardson_lucy', psf.astype(np.longdouble)),
         ('richardson_lucy', psf.view(np.dtype('f8', metadata={'tag': True}))),
     ):
-        with pytest.raises(NotImplementedError, match='fallback is disabled'):
+        with pytest.raises(NotImplementedError, match=name):
             getattr(restoration, name)(image, other)
 
 
@@ -416,6 +390,6 @@ def test_secondary_input_descriptor_rejection(native_only):
     ('unwrap_phase', (np.ones((5, 6)),), {'wrap_around': True}),
     ('richardson_lucy', (np.ones(12), np.ones(3)), {'num_iter': 1}),
 ])
-def test_out_of_domain(name, args, options, native_only):
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
+def test_out_of_domain(name, args, options):
+    with pytest.raises(NotImplementedError, match=name):
         getattr(restoration, name)(*args, **options)

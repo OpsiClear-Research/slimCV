@@ -120,3 +120,10 @@ def test_outline_square_matches_full_neighborhood_at_every_edge(core, shape):
                          for r in range(shape[0])], dtype=np.bool_)
     actual = core.mark_boundaries_outline(mask)
     assert actual.tobytes() == expected.tobytes() and actual.flags.owndata
+
+
+def test_public_mark_boundary_colors():
+    from slimcv.segmentation import mark_boundaries
+    labels = np.array([[1, 1, 0], [1, 1, 0]], np.uint8)
+    marked = mark_boundaries(np.zeros_like(labels), labels, color=(1, 0, 0))
+    np.testing.assert_array_equal(marked[:, -1], [[1, 0, 0]] * 2)

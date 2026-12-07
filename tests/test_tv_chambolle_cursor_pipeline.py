@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 import pytest
 import slimcv as xx
-from skimage.restoration._denoise import _denoise_tv_chambolle_nd
+
 
 BACKEND=os.environ.get('SLIMCV_TV_CHAMBOLLE_STAGE_CORE')
 if BACKEND:
@@ -56,7 +56,8 @@ def fixture(shape,dtype,layout):
 
 
 def source_reference():
-    source=inspect.getsource(_denoise_tv_chambolle_nd)
+    reference_module = pytest.importorskip("skimage.restoration._denoise")
+    source = inspect.getsource(reference_module._denoise_tv_chambolle_nd)
     assert hashlib.sha256(source.encode()).hexdigest()=='16e4edb3ed653ad3ce967c9b2121bb18b6a4997db01f5387747577d1e7cf141e'
     trace=[];final={}
     def bits(value):

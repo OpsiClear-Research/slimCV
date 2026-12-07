@@ -1,35 +1,15 @@
 """Differential graph contracts for the family wrappers and native binding."""
 
-import importlib.util
-import inspect
-import sys
-from types import ModuleType, SimpleNamespace
-
-import networkx as nx
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
-from scipy import sparse
-from skimage import graph as original
-from skimage._shared import version_requirements
-from skimage.graph._rag import min_weight
-
-from slimcv import FallbackWarning, _graph_rag as native, set_fallback_enabled
+from slimcv import _core, graph as native
 
 
-NAMES = (
-    'RAG', 'rag_mean_color', 'rag_boundary', 'central_pixel', 'cut_threshold',
-    'cut_normalized', 'merge_hierarchical', 'show_rag',
-)
-
-
-@pytest.fixture(autouse=True)
-def strict():
-    previous = set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        set_fallback_enabled(previous)
+@pytest.fixture
+def original():
+    pytest.importorskip("networkx")
+    return pytest.importorskip("skimage.graph")
 
 
 def assert_graph(actual, expected):
@@ -52,27 +32,34 @@ def block_image():
     return labels, image
 
 
-@pytest.mark.parametrize('name', NAMES)
-def test_signatures(name):
-    assert inspect.signature(getattr(native, name)) == inspect.signature(getattr(original, name))
-
-
-def test_all_static_class_members():
-    assert native.RAG.__bases__ == original.RAG.__bases__ == (nx.Graph,)
-    assert dir(native.RAG) == dir(original.RAG)
-    for name in dir(original.RAG):
-        a = inspect.getattr_static(native.RAG, name)
-        b = inspect.getattr_static(original.RAG, name)
-        assert type(a) is type(b), name
-        if isinstance(b, (classmethod, staticmethod, property)):
-            a, b = (a.fget, b.fget) if isinstance(b, property) else (a.__func__, b.__func__)
-        if inspect.isfunction(b):
-            assert inspect.signature(a) == inspect.signature(b), name
+def test_native_graph_mutation():
+    g = native.RAG(note="test")
+    g.add_edge(0, 1, weight=2)
+    g.add_edge(1, 2, weight=3)
+    for node in g:
+        g.nodes[node]["labels"] = [node]
+    copied = g.copy()
+    copied.edges[0, 1]["weight"] = 5
+    assert g[1][0]["weight"] == 2
+    assert list(g.neighbors(1)) == [0, 2]
+    assert g.merge_nodes(0, 1) == 1
+    assert g.nodes[1]["labels"] == [0, 1]
+    assert list(g.edges(data=True)) == [(1, 2, {"weight": 3})]
+    assert copied.number_of_nodes() == 3 and g.graph == {"note": "test"}
+    copied.add_nodes_from([(3, {"labels": [3]})])
+    copied.add_weighted_edges_from([(2, 3, .5)])
+    assert copied.degree[2] == 2
+    assert copied.degree(2, weight="weight") == 3.5
+    assert copied.number_of_edges(2, 3) == 1
+    assert copied.size(weight="weight") == 8.5
+    copied.remove_nodes_from([2, 9])
+    assert not copied.has_edge(2, 3) and copied.has_node(3)
+    assert list(native.RAG(data=copied).edges) == list(copied.edges)
 
 
 @pytest.mark.parametrize('shape', [(14,), (6, 9), (4, 6, 7)])
 @pytest.mark.parametrize('connectivity', [1, 2, 9])
-def test_construction_order(shape, connectivity):
+def test_construction_order(original, shape, connectivity):
     labels = np.random.default_rng(17).integers(-3, 8, shape).astype('>i4')[::-1]
     a = native.RAG(labels, connectivity, data=[(12, 13)], note='graph')
     b = original.RAG(labels, connectivity, data=[(12, 13)], note='graph')
@@ -92,9 +79,11 @@ def test_construction_order(shape, connectivity):
 
 
 @pytest.mark.parametrize('in_place', [False, True])
-def test_merge_nodes_callback_contract(in_place):
+def test_merge_nodes_callback_contract(original, in_place):
     labels, image = block_image()
     a, b = (mod.rag_mean_color(image, labels) for mod in (native, original))
+
+    from skimage.graph._rag import min_weight
 
     def merge(graph):
         observations = []
@@ -112,7 +101,7 @@ def test_merge_nodes_callback_contract(in_place):
 
 @pytest.mark.parametrize('mode', ['distance', 'similarity'])
 @pytest.mark.parametrize('dtype', [np.dtype('>u2'), np.dtype('i2', metadata={'tag': 'labels'})])
-def test_rag_mean_color(mode, dtype):
+def test_rag_mean_color(original, mode, dtype):
     labels, image = block_image()
     labels = labels.astype(dtype)[:, ::-1]
     image = image[:, ::-1].astype(np.float32) / 11
@@ -121,7 +110,7 @@ def test_rag_mean_color(mode, dtype):
 
 
 @pytest.mark.parametrize('dtype', ['f4', 'f8', '>f4', np.dtype('f8', metadata={'tag': 'values'})])
-def test_rag_boundary(dtype):
+def test_rag_boundary(original, dtype):
     labels, image = block_image()
     values = (image[..., 0] / 32).astype(dtype)
     assert_graph(native.rag_boundary(labels, values), original.rag_boundary(labels, values))
@@ -129,7 +118,7 @@ def test_rag_boundary(dtype):
 
 @pytest.mark.parametrize('shape,connectivity', [((41, 31), 1), ((41, 31), 2), ((7, 8, 9), 3)])
 @pytest.mark.parametrize('dtype', ['f4', 'f8', '>f4'])
-def test_rag_boundary_sparse_duplicate_reduction(dtype, shape, connectivity):
+def test_rag_boundary_sparse_duplicate_reduction(original, dtype, shape, connectivity):
     rng = np.random.default_rng(66)
     labels = rng.integers(0, 7, shape)
     values = rng.random(labels.shape).astype(dtype)
@@ -148,7 +137,7 @@ def test_boundary_csr_signed_label_bounds(shape, position, label, error):
     labels = np.zeros(shape, dtype=np.int64)
     labels[position] = label
     values = np.ones(shape)
-    build_csr = native._core.graph_rag_boundary_csr_build
+    build_csr = _core.graph_rag_boundary_csr_build
     if error is None:
         assert build_csr(labels, values, 1, True, 0) is None
     else:
@@ -156,32 +145,16 @@ def test_boundary_csr_signed_label_bounds(shape, position, label, error):
             build_csr(labels, values, 1, True, 0)
 
 
-def test_boundary_limit_matches_reference():
+def test_boundary_limit_rejected():
     labels = np.array([[0, 255]], dtype=np.uint8)
-    edge_map = np.ones(labels.shape)
-    previous = set_fallback_enabled(True)
-    try:
-        try:
-            expected = original.rag_boundary(labels, edge_map)
-        except ValueError:
-            with pytest.warns(RuntimeWarning, match='overflow'):
-                with pytest.raises(ValueError):
-                    original.rag_boundary(labels, edge_map)
-            with pytest.warns(FallbackWarning):
-                with pytest.warns(RuntimeWarning, match='overflow'):
-                    with pytest.raises(ValueError):
-                        native.rag_boundary(labels, edge_map)
-        else:
-            with pytest.warns(FallbackWarning):
-                actual = native.rag_boundary(labels, edge_map)
-            assert_graph(actual, expected)
-    finally:
-        set_fallback_enabled(previous)
+    with pytest.raises(NotImplementedError, match="label range"):
+        native.rag_boundary(labels, np.ones(labels.shape))
 
 
-@pytest.mark.parametrize('constructor', [sparse.csr_array, sparse.csr_matrix])
+@pytest.mark.parametrize('constructor', ["csr_array", "csr_matrix"])
 @pytest.mark.parametrize('weighted', [False, True])
-def test_central_pixel(constructor, weighted):
+def test_central_pixel(original, constructor, weighted):
+    constructor = getattr(pytest.importorskip("scipy.sparse"), constructor)
     matrix = np.zeros((15, 15), dtype=np.float32)
     for i in range(14):
         matrix[i, i + 1] = i % 4 + 1 if weighted else 1
@@ -197,7 +170,7 @@ def test_central_pixel(constructor, weighted):
 
 
 @pytest.mark.parametrize('in_place', [False, True])
-def test_cut_threshold(in_place):
+def test_cut_threshold(original, in_place):
     labels, image = block_image()
     labels = labels.astype(np.dtype('u2', metadata={'tag': 1}))
     a, b = (mod.rag_mean_color(image, labels) for mod in (native, original))
@@ -210,7 +183,7 @@ def test_cut_threshold(in_place):
 
 @pytest.mark.parametrize('in_place', [False, True])
 @pytest.mark.parametrize('num_cuts', [0, 10, 61])
-def test_cut_normalized(in_place, num_cuts):
+def test_cut_normalized(original, in_place, num_cuts):
     labels, image = block_image()
     a, b = (mod.rag_mean_color(image, labels, mode='similarity') for mod in (native, original))
     ra, rb = np.random.default_rng(21), np.random.default_rng(21)
@@ -221,7 +194,7 @@ def test_cut_normalized(in_place, num_cuts):
     assert_graph(a, b)
 
 
-def test_spectral_score_uses_reference_reduction_order():
+def test_spectral_score_uses_reference_reduction_order(original):
     from skimage.graph._graph_cut import get_min_ncut
     from skimage.graph._ncut import DW_matrices
 
@@ -229,9 +202,12 @@ def test_spectral_score_uses_reference_reduction_order():
     labels = np.arange(144).reshape(12, 12)
     graph = native.rag_mean_color(rng.random((*labels.shape, 3)), labels, mode='similarity')
     graph.add_weighted_edges_from((i, i, 1.0) for i in graph)
-    degree, weights = DW_matrices(graph)
+    reference_graph = original.RAG()
+    reference_graph.add_nodes_from(graph.nodes(data=True))
+    reference_graph.add_edges_from(graph.edges(data=True))
+    degree, weights = DW_matrices(reference_graph)
     vector = rng.normal(size=len(graph))
-    mask, score = native._core.graph_rag_spectral(
+    mask, score = _core.graph_rag_spectral(
         vector, degree.data, weights.indptr.astype(np.int32), weights.indices.astype(np.int32),
         weights.data, 47,
     )
@@ -242,9 +218,11 @@ def test_spectral_score_uses_reference_reduction_order():
 
 @pytest.mark.parametrize('in_place_merge', [False, True])
 @pytest.mark.parametrize('rag_copy', [False, True])
-def test_merge_hierarchical(in_place_merge, rag_copy):
+def test_merge_hierarchical(original, in_place_merge, rag_copy):
     labels, image = block_image()
     a, b = (mod.rag_mean_color(image, labels) for mod in (native, original))
+
+    from skimage.graph._rag import min_weight
 
     def run(mod, graph):
         calls = []
@@ -267,131 +245,18 @@ def test_merge_hierarchical(in_place_merge, rag_copy):
     assert_graph(a, b)
 
 
-def stub_matplotlib(monkeypatch):
-    class LineCollection:
-        def __init__(self, segments, *, linewidths, cmap):
-            self.segments = segments
-            self.linewidths = linewidths
-            self.cmap = cmap
-            self.axes = None
-
-        def get_segments(self):
-            return self.segments
-
-        def get_linewidths(self):
-            return self.linewidths
-
-        def set_array(self, weights):
-            self.weights = weights
-
-        def get_array(self):
-            return self.weights
-
-    def to_rgb(color):
-        return {'cyan': (0.0, 1.0, 1.0)}[color]
-
-    def bone(gray):
-        return np.stack((gray / 2, gray, gray, np.ones_like(gray)), axis=-1)
-
-    matplotlib = ModuleType('matplotlib')
-    matplotlib.colors = ModuleType('matplotlib.colors')
-    matplotlib.colors.to_rgb = to_rgb
-    matplotlib.colors.ColorConverter = lambda: SimpleNamespace(to_rgb=to_rgb)
-    matplotlib.pyplot = ModuleType('matplotlib.pyplot')
-    colormaps = {'bone': bone, 'magma': SimpleNamespace(name='magma')}
-    matplotlib.pyplot.get_cmap = colormaps.__getitem__
-    matplotlib.collections = ModuleType('matplotlib.collections')
-    matplotlib.collections.LineCollection = LineCollection
-    for module in (matplotlib, matplotlib.colors, matplotlib.pyplot, matplotlib.collections):
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-
-    is_installed = version_requirements.is_installed
-
-    def is_installed_with_stub(name, version=None):
-        if name == 'matplotlib':
-            return True
-        return is_installed(name, version)
-
-    monkeypatch.setattr(version_requirements, 'is_installed', is_installed_with_stub)
-
-
-class StubAxes:
-    def __init__(self):
-        self.images = []
-        self.collections = []
-
-    def imshow(self, image):
-        self.images.append(SimpleNamespace(get_array=lambda: image))
-
-    def add_collection(self, collection):
-        collection.axes = self
-        self.collections.append(collection)
-
-
-def assert_show_rag(axes, img_cmap, border, in_place):
-    labels, image = block_image()
-    a, b = (mod.rag_mean_color(image, labels) for mod in (native, original))
-    kwargs = dict(border_color=border, img_cmap=img_cmap, edge_width=3.0, in_place=in_place)
-    left = native.show_rag(labels, a, image, ax=axes[0], **kwargs)
-    right = original.show_rag(labels, b, image, ax=axes[1], **kwargs)
-    assert left.axes is axes[0]
-    assert_array_equal(left.get_segments(), right.get_segments())
-    assert_array_equal(left.get_array(), right.get_array())
-    assert_array_equal(left.get_linewidths(), right.get_linewidths())
-    assert_array_equal(axes[0].images[0].get_array(), axes[1].images[0].get_array())
-    assert_graph(a, b)
-    return left, right
-
-
-@pytest.mark.parametrize('img_cmap,border,in_place', [('bone', 'cyan', True), (None, None, False)])
-def test_show_rag(img_cmap, border, in_place, monkeypatch):
-    try:
-        matplotlib_spec = importlib.util.find_spec('matplotlib')
-    except ModuleNotFoundError as error:
-        # An import finder can actively mask matplotlib.
-        if error.name not in (None, 'matplotlib'):
-            raise
-        matplotlib_spec = None
-
-    if matplotlib_spec is None:
-        stub_matplotlib(monkeypatch)
-        axes = StubAxes(), StubAxes()
-        left, right = assert_show_rag(axes, img_cmap, border, in_place)
-        assert axes[0].collections == [left]
-        assert axes[1].collections == [right]
-        assert left.cmap.name == right.cmap.name == 'magma'
-        return
-
-    from matplotlib import pyplot as plt
-
-    figure, axes = plt.subplots(1, 2)
-    try:
-        assert_show_rag(axes, img_cmap, border, in_place)
-    finally:
-        plt.close(figure)
-
-
-@pytest.mark.parametrize('fallback', [False, True])
-def test_show_rag_requires_matplotlib(monkeypatch, fallback):
-    monkeypatch.setitem(sys.modules, 'matplotlib', None)
-    set_fallback_enabled(fallback)
-    labels, image = block_image()
-    requirement = r'requires "matplotlib >=3\.3"'
-    for mod in (native, original):
-        rag = mod.rag_mean_color(image, labels)
-        with pytest.raises(ImportError, match=requirement):
-            mod.show_rag(labels, rag, image)
-
-
-def test_fallback_boundary_and_policy():
-    labels, image = block_image()
-    labels = labels.astype(np.float32)
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        native.RAG(labels)
-    set_fallback_enabled(True)
-    with pytest.warns(FallbackWarning, match=r'skimage.graph.RAG'):
-        result = native.RAG(labels)
-    assert_graph(result, original.RAG(labels))
-    with pytest.warns(FallbackWarning, match=r'skimage.graph.rag_mean_color'):
-        result = native.rag_mean_color(image, labels.astype(np.int16), connectivity=np.int64(1))
-    assert_graph(result, original.rag_mean_color(image, labels.astype(np.int16), connectivity=1))
+def test_standalone_graph_cuts_and_distances():
+    labels = np.array([[0, 0, 1, 1, 2, 2]], np.int32)
+    rgb = np.repeat((labels / 2)[..., None], 3, axis=-1)
+    rag = native.rag_mean_color(rgb, labels)
+    assert list(rag.edges) == [(0, 1), (1, 2)]
+    before = list(rag.edges)
+    cut = native.cut_threshold(labels, rag, 2, in_place=False)
+    np.testing.assert_array_equal(cut, np.zeros_like(labels))
+    assert list(rag.edges) == before
+    boundary = native.rag_boundary(labels, np.full(labels.shape, .25))
+    assert all(data['weight'] == .25 for _, _, data in boundary.edges(data=True))
+    graph, _ = native.pixel_graph(np.array([[.1, .3, .8]]))
+    center, totals = native.central_pixel(graph)
+    assert center == 1
+    np.testing.assert_allclose(totals, [.9, .7, 1.2])
