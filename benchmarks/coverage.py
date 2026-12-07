@@ -179,14 +179,12 @@ def main():
                      'providers; ordinary bool/uint8/float32/float64 order-0/1 sampling is owned C++. Higher '
                      'orders, unsupported storage and exceptional sampling retain SciPy map_coordinates. '
                      'Timed public calls include coordinates, allocation, sampling and reduction. Exact output '
-                     'metadata and words are checked before timing; benchmarks/profile_line.py is the canonical '
-                     '18-case width1/9/33 cohort with passive accepted-sampling and pre-reducer pixel checks.')
+                     'metadata and words are checked before timing.')
     mesh_scope = ('Full fancy indexing and native C preparation remain explicit providers; finite normal '
                   'float32/float64 cross products, norms and the profile-aware reduction are owned C++. '
                   'The final typed NumPy scalar /2.0 retains profile promotion. Integer/half/complex, '
                   'subclass and exceptional paths retain literal primitives with no native geometry credit. '
-                  'This generic default is one triangle; benchmarks/mesh_surface_area.py is the canonical '
-                  'six actual-float32/float64 curved-mesh cohort. The frozen rational geometry checker '
+                  'This generic default is one triangle. The frozen rational geometry checker '
                   'uses the complete (verts,faces) call context outside timing.')
     polygon_scope = ('Source float64 coordinate copies and output memoryview/binarize adaptation remain providers; '
                      'ordered dual-ray classification is owned C++ with exact raw label/metadata parity. '
@@ -196,7 +194,7 @@ def main():
                    'configuration histograms and bounded exact integer LUT arithmetic are owned C++. '
                    'Default image preparation is outside timing; each public call includes its binary/pad '
                    'and private-storage preparation and allocation. The shared Snum<=2**53 exact checker '
-                   'runs before timing; the canonical 2D/3D cohort is benchmarks/euler_number.py.')
+                   'runs before timing.')
     provider_frontiers = {api: lpi_scope for api in apis if api in lpi_apis}
     provider_frontiers.update({api: 'Native Gaussian and resize with NumPy array allocation and residual subtraction; timed calls exhaust the iterator.'
                                for api in apis if api in PYRAMID_GENERATOR_FUNCTIONS})
@@ -234,67 +232,60 @@ def main():
             'NumPy input normalization and exceptional SciPy paths remain providers. Float64 is the actual default coordinate carrier, not all input dtype coverage.')
     if 'measure.approximate_polygon' in apis:
         provider_frontiers['measure.approximate_polygon'] = ('Full native RDP selection with NumPy scalar trig and original-coordinate gather providers; '
-            'default coordinates use row indices and the first image column. Float64 carrier only; '
-            'benchmarks/approximate_polygon.py is the canonical geometry/layout cohort.')
+            'default coordinates use row indices and the first image column. Float64 carrier only.')
     for api in ROLLING_KERNEL_FUNCTIONS:
         if api in apis:
             provider_frontiers[api] = ('Geometry constructor: image shape supplies radius/rank or requested axes; '
                 'image pixels and carrier dtype are not API arguments. Float64 output, exact Inf masks, '
                 'words and ownership checked before timing. NumPy argument/axis/scalar-promotion/allocation '
-                'providers remain explicit; reductions, square roots, scaling and masks are owned. '
-                'benchmarks/rolling_ball_kernels.py is the canonical parameter-only cohort.')
+                'providers remain explicit; reductions, square roots, scaling and masks are owned.')
     if 'util.montage' in apis:
         provider_frontiers['util.montage'] = ('Single-image batch adapter for shared defaults; owned POD channel fill '
             'and signed-stride tile copy. NumPy mean, type conversion, output allocation and optional upstream '
-            'rescaling are explicit providers. Exact output dtype/storage/words checked before timing; '
-            'benchmarks/montage.py provides the canonical real multi-image cohort.')
+            'rescaling are explicit providers. Exact output dtype/storage/words checked before timing.')
     if 'util.regular_seeds' in apis:
         provider_frontiers['util.regular_seeds'] = ('Geometry/output-dtype adapter: actual image.shape, bounded n_points and '
             'requested output dtype; pixels are not API arguments. NumPy regular_grid and np.zeros are explicit '
-            'providers; label generation/scatter are owned. Exact dtype/shape/storage/words checked before timing; '
-            'benchmarks/regular_seeds.py is canonical.')
+            'providers; label generation/scatter are owned. Exact dtype/shape/storage/words checked before timing.')
     if 'util.unique_rows' in apis:
         provider_frontiers['util.unique_rows'] = ('Actual 2D row arrays use owned unsigned byte-row ordering, '
             'equality and first-input-index selection. NumPy contiguous preparation, string view and final '
             'advanced-index gather remain literal providers inside the timed public call. Output dtype, '
-            'metadata, layout and all bytes are checked before timing; benchmarks/unique_rows.py is canonical.')
+            'metadata, layout and all bytes are checked before timing.')
     if 'util.label_points' in apis:
         provider_frontiers['util.label_points'] = ('Coordinate mask constructor: default fixtures prepare '
             'argwhere coordinates from the top-left256x256 carrier and cast to the declared coordinate dtype '
             'before timers, with full carrier shape as output_shape. These are prepared coordinate cases, '
             'not raw image inputs. Literal negative checks, rounding/casting and protocols remain NumPy '
             'providers; ordinary zero-fill and ordered label scatter are owned C++. Exact uint64 words '
-            'and output storage are checked before timing; benchmarks/label_points.py is canonical.')
+            'and output storage are checked before timing.')
     if 'util.map_array' in apis:
         provider_frontiers['util.map_array'] = ('Typed integer lookup, mapping-value snapshots and output writes '
             'are owned C++. Literal reshape/view/shape assignment and dtype casts retain source callbacks, '
             'warnings and errors. Defaults map real uint8 labels through all256keys to uint16(3*key+1). '
-            'Exact output storage and words are checked before timing; benchmarks/map_array.py is canonical.')
+            'Exact output storage and words are checked before timing.')
     for api in apis:
         if api=='draw.set_color':
             provider_frontiers[api] = ('In-place None-returning API: compare independent full mutated images, never None equality. '
                 'The fixed saved gray fixture uses actualfloat32/float64 image dtype; carrier pixels and size are unused. '
-                'Generic timing includes the same fresh image copy perarm; NumPy input adaptation is explicit. '
-                'benchmarks/draw_set_color.py is the canonical mutation/layout workload.')
+                'Generic timing includes the same fresh image copy perarm; NumPy input adaptation is explicit.')
         if api=='draw.bezier_curve':
             provider_frontiers[api] = ('Fixed frozen rational Bezier geometry; carrier pixels, size and dtype are not API inputs. '
                 'Bounded rational recurrence, extrema, ordered intp output and ordinary clipping are owned; '
-                'scalar conversion/allocation and unassessed shape protocols remain explicit providers. '
-                'benchmarks/bezier_curve.py is the canonical geometry/weight cohort.')
+                'scalar conversion/allocation and unassessed shape protocols remain explicit providers.')
         if api in ('draw.polygon','draw.polygon2mask'):
             provider_frontiers[api] = ('Fixed frozen triangle geometry; image carrier pixels, size and dtype are not API inputs. '
                 'NumPy coercion, bounds reductions/ceil and allocation remain explicit providers; '
-                'bounded raster classification, ordered intp output and boolean mask scatter are owned. '
-                'benchmarks/draw_polygon.py supplies the canonical geometry/stride cohort.')
+                'bounded raster classification, ordered intp output and boolean mask scatter are owned.')
         if api in LEVEL_SET_FUNCTIONS:
             provider_frontiers[api] = ('Shape-only constructor: the uint8 fixture is a descriptor carrier, '
                 'not image-pixel/dtype coverage. Integer geometry uses owned C++; protocols, floating '
                 'centers and exceptional geometry use literal NumPy primitives. Exact int8 metadata '
-                'and words are checked before timing; benchmarks/level_set.py is the canonical cohort.')
+                'and words are checked before timing.')
     if 'measure.blur_effect' in apis:
-        provider_frontiers['measure.blur_effect'] = ('Owned ordered uniform and Sobel sampling; literal conversion, clamps, cropped reductions and final reducer remain providers. Exact scalar words are checked before timing; benchmarks/blur_effect.py is the canonical rank1/2/3 and h_size cohort.')
+        provider_frontiers['measure.blur_effect'] = ('Owned ordered uniform and Sobel sampling; literal conversion, clamps, cropped reductions and final reducer remain providers. Exact scalar words are checked before timing.')
     if 'util.compare_images' in apis:
-        provider_frontiers['util.compare_images'] = ('Owned finite diff/blend/checkerboard arithmetic; literal img_as_float conversion and dtype/layout allocation metadata remain providers. Exceptional arithmetic and unassessed scalar promotion retain literal primitives. Exact public storage and words are checked before timing; benchmarks/compare_images.py is the canonical method/dtype cohort.')
+        provider_frontiers['util.compare_images'] = ('Owned finite diff/blend/checkerboard arithmetic; literal img_as_float conversion and dtype/layout allocation metadata remain providers. Exceptional arithmetic and unassessed scalar promotion retain literal primitives. Exact public storage and words are checked before timing.')
     if 'measure.profile_line' in apis:
         provider_frontiers['measure.profile_line'] = profile_scope
     if 'measure.mesh_surface_area' in apis:

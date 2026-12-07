@@ -3,7 +3,7 @@ import json,warnings
 from crop_observer import encode as legacy_encode
 from graycomatrix_graycoprops_contract import make_inputs
 
-from graycomatrix_graycoprops_exception_codec import encode_exception_args as error_value
+from _exception_codec import encode_exception_args as error_value
 
 def encode(value,np):
  if isinstance(value,complex):return dict(python_complex=[legacy_encode(value.real,np),legacy_encode(value.imag,np)])

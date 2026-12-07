@@ -1,6 +1,6 @@
 """Safe descriptor metadata only; no target/helper/ufunc application."""
 import numpy as np
-from finite_radon_exception_codec import encode_exception_args
+from _exception_codec import encode_exception_args
 
 def test_metadata_identity_and_nesting():
     dtype=np.dtype('uint32');d=encode_exception_args((np.add,dtype,[np.add,dtype]),np)

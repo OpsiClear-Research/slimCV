@@ -1,15 +1,17 @@
 #include "resample_detail.hpp"
 #include "execution.hpp"
-#include "profile_coordinates_golden.hpp"
 #include <cassert>
 #include <cfenv>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 using namespace slimcv;
 using slimcv::detail::profile_coordinates_into;
@@ -17,8 +19,67 @@ namespace {
 std::size_t checks=0;std::ofstream journal;
 void check(bool value){++checks;if(!value)std::fprintf(stderr,"coordinate check %zu failed\n",checks);assert(value);}
 double word(std::uint64_t bits){double value;std::memcpy(&value,&bits,8);return value;}
-void goldens(int workers){
-    for(const auto& saved:coordinate_cases){
+
+struct CoordinateCase {
+    std::string id;
+    std::size_t length, width, row, col, result;
+    std::uint64_t row_width, col_width;
+};
+
+struct CoordinateFixture {
+    std::vector<CoordinateCase> cases;
+    std::vector<std::uint64_t> words;
+};
+
+template<class UInt>
+UInt read_le(std::istream& input) {
+    unsigned char bytes[sizeof(UInt)];
+    input.read(reinterpret_cast<char*>(bytes), sizeof(bytes));
+    if (!input) throw std::runtime_error("Truncated profile coordinate fixture");
+    UInt value = 0;
+    for (std::size_t i = 0; i < sizeof(UInt); ++i)
+        value |= static_cast<UInt>(bytes[i]) << (8 * i);
+    return value;
+}
+
+CoordinateFixture load_fixture(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("Cannot open profile coordinate fixture " + path.string());
+
+    // SCVPC001, u32 case count, u32 word count. All integers are little-endian.
+    // Each case has a u8 byte length, ID bytes, five u32 fields, and two u64
+    // width words in CoordinateCase order. The raw u64 coordinate words follow.
+    char magic[8];
+    if (!input.read(magic, sizeof(magic)) || std::memcmp(magic, "SCVPC001", 8) != 0)
+        throw std::runtime_error("Invalid profile coordinate fixture signature");
+    const auto case_count = read_le<std::uint32_t>(input);
+    const auto word_count = read_le<std::uint32_t>(input);
+    if (!case_count) throw std::runtime_error("Empty profile coordinate fixture");
+
+    CoordinateFixture fixture;
+    for (std::uint32_t i = 0; i < case_count; ++i) {
+        std::string id(read_le<std::uint8_t>(input), '\0');
+        input.read(id.data(), id.size());
+        CoordinateCase saved{id, read_le<std::uint32_t>(input), read_le<std::uint32_t>(input),
+                             read_le<std::uint32_t>(input), read_le<std::uint32_t>(input),
+                             read_le<std::uint32_t>(input), read_le<std::uint64_t>(input),
+                             read_le<std::uint64_t>(input)};
+        if (!saved.width || !saved.length || saved.row > word_count || saved.col > word_count ||
+            saved.length > word_count - saved.row || saved.length > word_count - saved.col ||
+            saved.result > word_count || saved.length > (word_count - saved.result) / saved.width / 2)
+            throw std::runtime_error("Invalid coordinate word range for " + id);
+        fixture.cases.push_back(saved);
+    }
+    for (std::uint32_t i = 0; i < word_count; ++i)
+        fixture.words.push_back(read_le<std::uint64_t>(input));
+    if (input.peek() != std::istream::traits_type::eof())
+        throw std::runtime_error("Trailing data in profile coordinate fixture");
+    return fixture;
+}
+
+void goldens(int workers, const CoordinateFixture& fixture){
+    const auto* coordinate_words = fixture.words.data();
+    for(const auto& saved:fixture.cases){
         std::vector<double> rows(saved.length),cols(saved.length);
         std::memcpy(rows.data(),coordinate_words+saved.row,rows.size()*8);
         std::memcpy(cols.data(),coordinate_words+saved.col,cols.size()*8);
@@ -28,7 +89,7 @@ void goldens(int workers){
         std::feclearexcept(FE_ALL_EXCEPT);std::feraiseexcept(FE_DIVBYZERO);
         const bool accepted=profile_coordinates_into(rows.data(),cols.data(),saved.length,saved.width,
             word(saved.row_width),word(saved.col_width),output.data()+1,workers);
-        if(!accepted)std::fprintf(stderr,"refused golden %s\n",saved.id);
+        if(!accepted)std::fprintf(stderr,"refused golden %s\n",saved.id.c_str());
         check(accepted);check(std::fetestexcept(FE_ALL_EXCEPT)==FE_DIVBYZERO);
         check(output.front()==-777.&&output.back()==-777.);
         check(std::memcmp(output.data()+1,coordinate_words+saved.result,count*8)==0);
@@ -94,12 +155,18 @@ void invalid_arguments(){
 }
 }
 int main(int argc,char** argv){
-    check(argc==2);journal.open(argv[1],std::ios::binary);check(bool(journal));check(get_num_threads()==1);
+    check(argc==2 || argc==3);
+    const std::filesystem::path relative = "fixtures/profile_coordinates_golden.bin";
+    auto path = std::filesystem::path("tests") / relative;
+    if (argc == 3) path = argv[2];
+    else if (!std::filesystem::exists(path)) path = std::filesystem::path(__FILE__).parent_path() / relative;
+    const auto fixture = load_fixture(path);
+    journal.open(argv[1],std::ios::binary);check(bool(journal));check(get_num_threads()==1);
     for(int workers:{1,4}){
 #ifndef _OPENMP
         if(workers!=1)continue;
 #endif
-        set_num_threads(workers);goldens(workers);tails_and_workers(workers);refusal(workers);
+        set_num_threads(workers);goldens(workers,fixture);tails_and_workers(workers);refusal(workers);
     }
     set_num_threads(1);invalid_arguments();check(get_num_threads()==1);
     std::cout<<checks<<" profile coordinate controls PASS avx2="<<has_avx2()<<" workers="<<get_num_threads()<<"\n";
