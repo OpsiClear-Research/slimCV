@@ -1,0 +1,395 @@
+// Public orchestration for the SlimCV native API. Algorithm conventions follow
+// scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
+#include "bind_api_common.hpp"
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace nb = nanobind;
+namespace b = slimcv::bindings;
+using namespace nb::literals;
+
+namespace {
+using Obj = nb::object;
+using Shape = std::vector<Py_ssize_t>;
+auto np() { return nb::module_::import_("numpy"); }
+auto core() { return nb::module_::import_("slimcv._core"); }
+Shape shape(nb::handle a) { return nb::cast<Shape>(a.attr("shape")); }
+[[noreturn]] void unsupported(const char* api) {
+    PyErr_Format(PyExc_NotImplementedError, "%s does not support these inputs", api);
+    throw nb::python_error();
+}
+Obj checked(Obj result, const char* api) {
+    if (result.is_none())
+        unsupported(api);
+    return result;
+}
+void warn(PyObject* category, const char* msg) {
+    if (PyErr_WarnEx(category, msg, 1) < 0)
+        throw nb::python_error();
+}
+
+void require_image(Obj image, const char* name) {
+    if (!PyArray_CheckExact(image.ptr()))
+        unsupported(name);
+    auto a = nb::borrow<b::array>(image);
+    if (!a.attr("dtype").attr("metadata").is_none() || !b::is_native_byteorder(a.dtype()) ||
+        a.dtype().num() == NPY_LONGDOUBLE || !b::is_aligned_c(a) || !(a.flags() & NPY_ARRAY_WRITEABLE))
+        unsupported(name);
+    b::check_array_storage_with_buffers(a);
+}
+Shape require_segmentation_image(Obj image, const char* name) {
+    require_image(image, name);
+    auto dims = shape(image);
+    int dtype = b::as_array(image).dtype().num();
+    if ((dims.size() != 2 && dims.size() != 3) || std::find(dims.begin(), dims.end(), 0) != dims.end() ||
+        (dtype != NPY_UINT8 && dtype != NPY_FLOAT && dtype != NPY_DOUBLE))
+        unsupported(name);
+    return dims;
+}
+Obj active_contour(Obj image, Obj snake, double alpha, double beta, double line, double edge, double gamma,
+                   double move, int iterations, double convergence, const std::string& condition) {
+    return checked(core().attr("active_contour_finite")(image, snake, alpha, beta, line, edge, gamma, move,
+                                                        iterations, convergence, condition),
+                   "active_contour");
+}
+Obj chan_vese(Obj image, double mu, double l1, double l2, double tol, int iterations, double dt, Obj init,
+              bool extended) {
+    require_image(image, "chan_vese");
+    auto dims = shape(image);
+    if (dims.size() != 2 || !dims[0] || !dims[1])
+        unsupported("chan_vese");
+    auto n = np();
+    int typ = b::as_array(image).dtype().num();
+    Obj dtype = n.attr(typ == NPY_FLOAT || typ == NPY_HALF ? "float32" : "float64");
+    Obj phi;
+    if (nb::isinstance<nb::str>(init)) {
+        std::string name = nb::cast<std::string>(init);
+        Obj arange = n.attr("arange");
+        if (name == "checkerboard") {
+            auto rows = arange(dims[0], "dtype"_a = dtype) * nb::float_(std::acos(-1.) / 5);
+            auto cols = arange(dims[1], "dtype"_a = dtype) * nb::float_(std::acos(-1.) / 5);
+            phi = n.attr("sin")(rows).attr("reshape")(-1, 1) * n.attr("sin")(cols);
+        } else {
+            if (name != "disk" && name != "small disk")
+                unsupported("chan_vese init_level_set");
+            auto r = (dims[0] - 1) / 2, c = (dims[1] - 1) / 2;
+            double radius = double(std::min(r, c)) / (name == "disk" ? 1 : 2);
+            auto rows = (arange(dims[0], "dtype"_a = "d") - nb::int_(r)).attr("reshape")(-1, 1);
+            auto cols = arange(dims[1], "dtype"_a = "d") - nb::int_(c);
+            phi = (nb::float_(radius) - n.attr("sqrt")(rows * rows + cols * cols)) /
+                  nb::float_(radius * (name == "disk" ? 1 : 3));
+        }
+    } else
+        phi = init;
+    return checked(core().attr("chan_vese_evolve")(
+                       image.attr("astype")(dtype, "copy"_a = false), n.attr("ascontiguousarray")(phi, dtype),
+                       mu, l1, l2, tol, iterations, dt, extended,
+                       nb::cast<std::string>(n.attr("__version__")).starts_with("1.")
+                           ? nb::cast<int>(n.attr("getbufsize")())
+                           : 0),
+                   "chan_vese");
+}
+Obj smooth(Obj image, Obj sigma, Obj axis) {
+    return core().attr("filters").attr("gaussian")(image, sigma, "mode"_a = "reflect",
+                                                   "preserve_range"_a = true, "channel_axis"_a = axis);
+}
+Obj felzenszwalb(Obj image, double scale, double sigma, Py_ssize_t min_size, Obj axis) {
+    auto dims = require_segmentation_image(image, "felzenszwalb");
+    if (!std::isfinite(scale) || !std::isfinite(sigma) || sigma < 0 || (dims.size() == 3 && axis.is_none()))
+        unsupported("felzenszwalb");
+    auto n = np();
+    Obj values = dims.size() == 2 ? n.attr("atleast_3d")(image) : n.attr("moveaxis")(image, axis, -1);
+    bool byte = b::as_array(image).dtype().num() == NPY_UINT8;
+    values = values.attr("astype")("d", "copy"_a = false);
+    if (byte)
+        values *= nb::float_(1. / 255);
+    if (sigma > 1e-15)
+        values = smooth(values, nb::float_(sigma), nb::int_(-1));
+    values = n.attr("ascontiguousarray")(values);
+    return checked(core().attr("felzenszwalb_prepared")(values, scale, min_size,
+                                                        byte && sigma <= 1e-15 && shape(values).back() == 1),
+                   "felzenszwalb");
+}
+Obj quickshift(Obj image, double ratio, double kernel, double distance, bool tree, double sigma, bool lab,
+               Obj rng, int axis) {
+    auto input_dims = require_segmentation_image(image, "quickshift");
+    if (tree || !std::isfinite(ratio) || !std::isfinite(kernel) || !std::isfinite(distance) ||
+        !std::isfinite(sigma) || kernel < 1 || kernel > 65536 || distance < 0 || sigma < 0 ||
+        *std::max_element(input_dims.begin(), input_dims.end()) > 65536)
+        unsupported("quickshift");
+    auto n = np();
+    Obj values = n.attr("moveaxis")(n.attr("atleast_3d")(image), axis, -1);
+    if (b::as_array(image).dtype().num() == NPY_UINT8)
+        values = values.attr("astype")("d") * nb::float_(1. / 255);
+    if (lab)
+        values = core().attr("color").attr("rgb2lab")(values);
+    if (sigma)
+        values = smooth(values, nb::float_(sigma), nb::int_(-1));
+    values = n.attr("multiply")(values, ratio, "order"_a = "C");
+    auto dims = shape(values);
+    if (dims.size() != 3)
+        unsupported("quickshift");
+    auto noise = n.attr("random").attr("default_rng")(rng).attr("normal")(
+        "scale"_a = .00001, "size"_a = nb::make_tuple(dims[0], dims[1]));
+    return checked(core().attr("quickshift_prepared")(
+                       values, noise.attr("astype")(values.attr("dtype"), "copy"_a = false), kernel, distance),
+                   "quickshift");
+}
+Obj inverse_gaussian_gradient(Obj image, double alpha, double sigma) {
+    return checked(core().attr("inverse_gaussian_gradient")(image, alpha, sigma), "inverse_gaussian_gradient");
+}
+bool reverse_phase = false;
+Obj initial_mask(Obj init, Obj image) {
+    if (!nb::isinstance<nb::str>(init))
+        return np().attr("int8")(np().attr("greater")(init, 0));
+    auto name = nb::cast<std::string>(init);
+    if (name != "checkerboard" && name != "disk")
+        unsupported("init_level_set");
+    return core().attr("segmentation").attr((name + "_level_set").c_str())(image.attr("shape"));
+}
+Obj evolve(Obj image, int iterations, Obj init, int smoothing, double first, double second, Obj callback,
+           bool geodesic) {
+    if (iterations < 0 || iterations > 4096 || smoothing < 0 || smoothing > 128)
+        unsupported("morphological snakes");
+    if (!nb::cast<bool>(core().attr("morphological_snakes_supported")(image)))
+        unsupported("morphological snakes");
+    Obj mask = initial_mask(init, image);
+    Obj step = core().attr(geodesic ? "morphological_geodesic_active_contour" : "morphological_chan_vese");
+    Obj noop = core().attr("segmentation").attr("_noop");
+    bool observe = !callback.is(noop);
+    if (observe)
+        callback(mask);
+    for (int i = 0; i < iterations;) {
+        int count = observe ? 1 : iterations;
+        bool phase = reverse_phase;
+        reverse_phase ^= (count % 2 && smoothing % 2);
+        mask = geodesic ? step(image, mask, count, smoothing, int(first), second, phase)
+                        : step(image, mask, count, smoothing, first, second, phase);
+        if (observe)
+            callback(mask);
+        i += count;
+    }
+    return mask;
+}
+Obj morphological_chan_vese(Obj image, int iterations, Obj init, int smoothing, double l1, double l2,
+                            Obj callback) {
+    return evolve(image, iterations, init, smoothing, l1, l2, callback, false);
+}
+Obj morphological_geodesic_active_contour(Obj image, int iterations, Obj init, int smoothing, Obj threshold,
+                                          double balloon, Obj callback) {
+    double cutoff =
+        nb::cast<double>(threshold.equal(nb::str("auto")) ? np().attr("percentile")(image, 40) : threshold);
+    if (balloon)
+        cutoff /= std::abs(balloon);
+    return evolve(image, iterations, init, smoothing, (balloon > 0) - (balloon < 0), cutoff, callback, true);
+}
+Obj random_walker(Obj image, Obj labels, double beta, Obj mode, double tol, bool copy, bool full, Obj spacing,
+                  double prob_tol, Obj axis) {
+    if (!axis.is_none() || !copy || (!mode.is_none() && !mode.equal(nb::str("cg_j"))))
+        unsupported("random_walker");
+    std::vector<double> sample =
+        spacing.is_none() ? std::vector<double>(3, 1.) : nb::cast<std::vector<double>>(spacing);
+    if (!spacing.is_none() && sample.size() != shape(image).size())
+        throw nb::value_error("Input argument spacing incorrect length");
+    sample.resize(3, 1.);
+    auto result = checked(
+        core().attr("random_walker")(image, labels, beta, tol, prob_tol, nb::tuple(nb::cast(sample)), full),
+        "random_walker");
+    if (nb::cast<bool>(result[1]))
+        warn(PyExc_UserWarning, "Conjugate gradient convergence to tolerance not achieved. Consider decreasing "
+                                "beta to improve system conditionning.");
+    if (nb::cast<bool>(result[2]))
+        warn(PyExc_UserWarning, "The probability range is outside [0, 1] given the tolerance `prob_tol`. "
+                                "Consider decreasing `beta` and/or decreasing `tol`.");
+    return result[0];
+}
+Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj spacing, Obj lab, bool connect,
+         double min_size, double max_size, bool zero, int start, Obj mask, Obj axis) {
+    auto n = np();
+    auto c = core();
+    auto dims = shape(image);
+    int rank = int(dims.size()) - !axis.is_none();
+    if ((rank != 2 && rank != 3) || !mask.is_none() || (!axis.is_none() && nb::cast<int>(axis) != -1) ||
+        !nb::cast<bool>(c.attr("slic_accept_image")(image, rank)))
+        unsupported("slic");
+    std::vector<double> sample =
+        spacing.is_none() ? std::vector<double>(rank, 1.) : nb::cast<std::vector<double>>(spacing);
+    if (sample.size() != rank)
+        throw nb::value_error("spacing must have one value per spatial dimension");
+    if (rank == 2)
+        sample.insert(sample.begin(), 1.);
+    std::vector<double> widths;
+    if (nb::cast<bool>(n.attr("isscalar")(sigma))) {
+        for (auto s : sample)
+            widths.push_back(nb::cast<double>(sigma) / s);
+    } else {
+        widths = nb::cast<std::vector<double>>(sigma);
+        if (widths.size() != rank)
+            throw nb::value_error("sigma must have one value per spatial dimension");
+        if (rank == 2)
+            widths.insert(widths.begin(), 0.);
+    }
+    bool use_lab = !axis.is_none() && dims.back() == 3 && !lab.is(nb::bool_(false));
+    if (!use_lab && !axis.is_none() && lab.is(nb::bool_(true)))
+        unsupported("slic");
+    bool blur = std::any_of(widths.begin(), widths.end(), [](double w) { return w > 0; });
+    Obj features = image;
+    bool prepared = use_lab || blur, planar = false;
+    if (prepared) {
+        if (b::as_array(image).dtype().num() == NPY_UINT8)
+            features = n.attr("multiply")(image, 1. / 255, "dtype"_a = "d");
+        auto lo = features.attr("min")(), hi = features.attr("max")();
+        features = features - lo;
+        if (!hi.equal(lo))
+            features /= hi - lo;
+        Shape s = dims;
+        if (rank == 2)
+            s.insert(s.begin(), 1);
+        if (axis.is_none())
+            s.push_back(1);
+        features = features.attr("reshape")(s);
+        if (use_lab)
+            features = c.attr("color").attr("rgb2lab")(features);
+        if (blur) {
+            widths.push_back(0);
+            features = smooth(features, nb::cast(widths), nb::none());
+        }
+        features = features.attr("reshape")(dims);
+        planar = !axis.is_none() && dims.back() > 1;
+        if (planar)
+            features = n.attr("moveaxis")(features, -1, 0);
+        features = n.attr("multiply")(features, 1. / compact, "order"_a = "C");
+    }
+    return checked(c.attr("slic_grid")(features, rank, segments, compact, iterations,
+                                       nb::tuple(nb::cast(sample)), connect, min_size, max_size, zero, start,
+                                       "prepared"_a = prepared, "planar"_a = planar),
+                   "slic");
+}
+Obj watershed(Obj image, Obj markers, Obj conn, Obj offset, Obj mask, double compact, bool line) {
+    require_image(image, "watershed");
+    auto c = core();
+    auto n = np();
+    auto dims = shape(image);
+    int rank = int(dims.size());
+    if (!rank)
+        unsupported("watershed");
+    if (!mask.is_none()) {
+        require_image(mask, "watershed mask");
+        if (shape(mask) != dims)
+            throw nb::value_error(("`mask` (shape " + nb::cast<std::string>(nb::str(Obj(mask.attr("shape")))) +
+                                   ") must have same shape as `image` (shape " +
+                                   nb::cast<std::string>(nb::str(Obj(image.attr("shape")))) + ")")
+                                      .c_str());
+    }
+    if (PyArray_Check(markers.ptr()))
+        require_image(markers, "watershed markers");
+    bool custom = !conn.is_none() && !nb::cast<bool>(n.attr("isscalar")(conn));
+    int connectivity = custom || conn.is_none() ? 1 : nb::cast<int>(conn);
+    if (markers.is_none() || !PyArray_Check(markers.ptr()) || shape(markers) != dims) {
+        auto selected = mask.is_none() ? n.attr("ones")(dims, "?") : mask.attr("astype")("?", "copy"_a = false);
+        if (markers.is_none()) {
+            auto minima = c.attr("morphology").attr("local_minima")(image, "connectivity"_a = connectivity);
+            markers = c.attr("morphology").attr("label")(minima * selected, "connectivity"_a = connectivity);
+            markers = markers.attr("astype")("i", "copy"_a = false);
+        } else if (!PyArray_Check(markers.ptr())) {
+            double fraction = nb::cast<double>(selected.attr("sum")()) / double(b::as_array(image).size());
+            if (!std::isfinite(fraction) || !fraction) {
+                PyErr_SetString(PyExc_ZeroDivisionError, "division by zero");
+                throw nb::python_error();
+            }
+            markers = c.attr("util").attr("regular_seeds")(image.attr("shape"),
+                                                           nb::int_(markers / nb::float_(fraction))) *
+                      selected;
+        } else
+            markers = markers * selected;
+        if (shape(markers) != dims)
+            throw nb::value_error("`markers` must have same shape as `image`");
+    }
+    Obj padding = nb::none(), neighbors = nb::none();
+    if (custom || !offset.is_none() || connectivity != 1) {
+        Shape center(rank, 1);
+        std::vector<Shape> points;
+        if (custom) {
+            auto ext = shape(conn);
+            if (ext.size() != rank)
+                throw nb::value_error("connectivity rank mismatch");
+            for (int d = 0; d < rank; ++d) {
+                if (offset.is_none() && !(ext[d] % 2))
+                    throw nb::value_error("footprint size must be odd");
+                center[d] = ext[d] / 2;
+            }
+            points = nb::cast<std::vector<Shape>>(n.attr("argwhere")(conn).attr("tolist")());
+        } else {
+            points = nb::cast<std::vector<Shape>>(
+                c.attr("graph_paths_offsets")(rank, std::clamp(connectivity, 1, rank)));
+            for (auto& p : points)
+                for (auto& x : p)
+                    ++x;
+            points.push_back(center);
+        }
+        if (!offset.is_none())
+            center = nb::cast<Shape>(n.attr("asarray")(offset).attr("tolist")());
+        if (center.size() != rank)
+            throw nb::value_error("offset rank mismatch");
+        std::vector<std::pair<double, Py_ssize_t>> moves;
+        for (auto& p : points) {
+            Py_ssize_t flat = 0;
+            double dist = 0;
+            for (int d = 0; d < rank; ++d) {
+                if (center[d] < 0 || center[d] > INT_MAX || p[d] > 2 * center[d])
+                    throw nb::value_error("watershed offset does not pad the populated footprint");
+                auto delta = p[d] - center[d];
+                if (dims[d] > INT_MAX ||
+                    std::abs(double(flat)) * (dims[d] + 2 * center[d]) + std::abs(delta) > double(INT_MAX))
+                    unsupported("watershed padded extent");
+                flat = flat * (dims[d] + 2 * center[d]) + delta;
+                dist += double(delta) * delta;
+            }
+            moves.emplace_back(dist, flat);
+        }
+        std::stable_sort(moves.begin(), moves.end(), [](auto a, auto b) { return a.first < b.first; });
+        Shape flat;
+        for (size_t i = 1; i < moves.size(); ++i)
+            flat.push_back(moves[i].second);
+        padding = nb::cast(center);
+        neighbors = nb::cast(flat);
+    }
+    return c.attr("watershed")(image, markers, mask, compact, line, padding, neighbors);
+}
+} // namespace
+void bind_segmentation_algorithms(nb::module_& sub) {
+    sub.def("_noop", [](Obj) {});
+    Obj noop = sub.attr("_noop");
+    sub.def("active_contour", &active_contour, "image"_a, "snake"_a, "alpha"_a = .01, "beta"_a = .1,
+            "w_line"_a = 0., "w_edge"_a = 1, "gamma"_a = .01, "max_px_move"_a = 1., "max_num_iter"_a = 2500,
+            "convergence"_a = .1, nb::kw_only(), "boundary_condition"_a = "periodic");
+    sub.def("chan_vese", &chan_vese, "image"_a, "mu"_a = .25, "lambda1"_a = 1., "lambda2"_a = 1.,
+            "tol"_a = .001, "max_num_iter"_a = 500, "dt"_a = .5, "init_level_set"_a = "checkerboard",
+            "extended_output"_a = false);
+    sub.def("felzenszwalb", &felzenszwalb, "image"_a, "scale"_a = 1, "sigma"_a = .8, "min_size"_a = 20,
+            nb::kw_only(), "channel_axis"_a.none() = -1);
+    sub.def("inverse_gaussian_gradient", &inverse_gaussian_gradient, "image"_a, "alpha"_a = 100.,
+            "sigma"_a = 5.);
+    sub.def("morphological_chan_vese", &morphological_chan_vese, "image"_a, "num_iter"_a,
+            "init_level_set"_a = "checkerboard", "smoothing"_a = 1, "lambda1"_a = 1, "lambda2"_a = 1,
+            "iter_callback"_a = noop);
+    sub.def("morphological_geodesic_active_contour", &morphological_geodesic_active_contour, "gimage"_a,
+            "num_iter"_a, "init_level_set"_a = "disk", "smoothing"_a = 1, "threshold"_a = "auto",
+            "balloon"_a = 0, "iter_callback"_a = noop);
+    sub.def("quickshift", &quickshift, "image"_a, "ratio"_a = 1., "kernel_size"_a = 5, "max_dist"_a = 10,
+            "return_tree"_a = false, "sigma"_a = 0, "convert2lab"_a = true, "rng"_a = 42, nb::kw_only(),
+            "channel_axis"_a = -1);
+    sub.def("random_walker", &random_walker, "data"_a, "labels"_a, "beta"_a = 130, "mode"_a.none() = "cg_j",
+            "tol"_a = .001, "copy"_a = true, "return_full_prob"_a = false, "spacing"_a = nb::none(),
+            nb::kw_only(), "prob_tol"_a = .001, "channel_axis"_a = nb::none());
+    sub.def("slic", &slic, "image"_a, "n_segments"_a = 100, "compactness"_a = 10., "max_num_iter"_a = 10,
+            "sigma"_a = 0, "spacing"_a = nb::none(), "convert2lab"_a = nb::none(),
+            "enforce_connectivity"_a = true, "min_size_factor"_a = .5, "max_size_factor"_a = 3,
+            "slic_zero"_a = false, "start_label"_a = 1, "mask"_a = nb::none(), nb::kw_only(),
+            "channel_axis"_a.none() = -1);
+    sub.def("watershed", &watershed, "image"_a, "markers"_a = nb::none(), "connectivity"_a.none() = 1,
+            "offset"_a = nb::none(), "mask"_a = nb::none(), "compactness"_a = 0, "watershed_line"_a = false);
+}

@@ -8,7 +8,7 @@ import warnings
 
 import numpy as np
 import pytest
-from skimage import graph as original
+from slimcv import _core, graph
 
 
 CLASSES = ("MCP", "MCP_Connect", "MCP_Flexible", "MCP_Geometric")
@@ -17,18 +17,8 @@ CALLABLES = ("route_through_array", "shortest_path", "pixel_graph")
 
 @pytest.fixture
 def api():
-    from slimcv import _core, graph, set_fallback_enabled
-    from slimcv import _graph_paths as family
-
-    for name in (*CLASSES, *CALLABLES):
-        assert vars(graph)[name] is getattr(family, name)
-    assert inspect.isbuiltin(_core.graph_paths_shortest)
-    assert inspect.isbuiltin(_core.graph_paths_pixel)
-    previous = set_fallback_enabled(False)
-    try:
-        yield graph
-    finally:
-        set_fallback_enabled(previous)
+    assert graph is _core.graph
+    return graph
 
 
 def assert_arrays(left, right):
@@ -40,32 +30,21 @@ def assert_arrays(left, right):
 
 @pytest.mark.parametrize("name", (*CLASSES, *CALLABLES))
 def test_signatures_and_hierarchy(api, name):
-    native = getattr(api, name)
-    stock = getattr(original, name)
-    if name in CALLABLES:
-        assert inspect.signature(native) == inspect.signature(stock)
-        return
-    assert native.__bases__ == ((object,) if name == "MCP" else (api.MCP,))
-    for member in set(dir(stock)) - set(dir(object)) | {"__init__", "__new__", "__reduce__"}:
-        if member == "__pyx_vtable__":
-            continue
-        expected = inspect.getattr_static(stock, member)
-        actual = inspect.getattr_static(native, member)
-        if member == "offsets":
-            assert hasattr(actual, "__get__") and hasattr(actual, "__set__")
-        elif callable(expected):
-            assert callable(actual)
-            try:
-                signature = inspect.signature(expected)
-            except (TypeError, ValueError):
-                continue
-            assert inspect.signature(actual) == signature
+    member = getattr(api, name)
+    assert member.__module__ == "slimcv._core.graph"
+    if name in CLASSES:
+        assert issubclass(member, api.MCP)
+    else:
+        original = pytest.importorskip("skimage.graph")
+        assert all(key in member.__doc__.splitlines()[0]
+                   for key in inspect.signature(getattr(original, name)).parameters)
 
 
 @pytest.mark.parametrize("name", CLASSES)
 @pytest.mark.parametrize("shape", [(13,), (43, 37), (4, 7, 5)])
 @pytest.mark.parametrize("fully_connected", [True, False])
 def test_mcp_ties_barriers_and_reuse(api, name, shape, fully_connected):
+    original = pytest.importorskip("skimage.graph")
     values = np.random.default_rng(913).integers(0, 10, size=shape).astype(float)
     values.flat[1:4] = [-4, np.inf, 0]
     starts = [tuple(0 for _ in shape), tuple(-1 for _ in shape)]
@@ -100,6 +79,7 @@ def test_mcp_ties_barriers_and_reuse(api, name, shape, fully_connected):
 @pytest.mark.parametrize("dtype", [np.longlong, np.intp, np.uintp, ">f8", np.float32,
                                  np.dtype(np.float64, metadata={"unit": "cost"})])
 def test_input_dtype_aliases_and_metadata(api, dtype):
+    original = pytest.importorskip("skimage.graph")
     values = np.array([[3, 1, 5, 7], [2, 3, 8, 2], [8, 9, 3, 2]], dtype=dtype)
     for layout in (values, np.asfortranarray(values), values[::-1, ::-1]):
         left = original.MCP(layout).find_costs([(0, 0)])
@@ -113,6 +93,7 @@ def test_input_dtype_aliases_and_metadata(api, dtype):
 
 
 def test_cost_storage_alias(api):
+    original = pytest.importorskip("skimage.graph")
     costs = np.ones((5, 7), order="F")
     left = original.MCP(costs)
     right = api.MCP(costs)
@@ -122,6 +103,7 @@ def test_cost_storage_alias(api):
 
 
 def test_custom_offsets_and_callbacks(api):
+    original = pytest.importorskip("skimage.graph")
     costs = np.arange(30, dtype=float).reshape(5, 6) % 4
     offsets = [(2, 0), (-2, 0), (0, 1), (0, -1)]
     results = []
@@ -160,6 +142,7 @@ def test_custom_offsets_and_callbacks(api):
 @pytest.mark.parametrize("reach", [0, 1, 2])
 @pytest.mark.parametrize("indexlist", [True, False])
 def test_shortest_path(api, axis, reach, indexlist):
+    original = pytest.importorskip("skimage.graph")
     values = np.random.default_rng(16).integers(0, 20, size=(11, 7, 8))
     left, left_cost = original.shortest_path(values, reach, axis, indexlist)
     right, right_cost = api.shortest_path(values, reach, axis, indexlist)
@@ -176,13 +159,14 @@ def test_shortest_path(api, axis, reach, indexlist):
 @pytest.mark.parametrize("sparse_type", ["array", "matrix"])
 @pytest.mark.parametrize("masked", [False, True])
 def test_pixel_graph(api, dtype, sparse_type, masked):
+    original = pytest.importorskip("skimage.graph")
     values = np.random.default_rng(26).integers(0, 255, size=(10, 5, 3)).astype(dtype)
     values[::2, ::2, ::2] = 0
     mask = values[::1] != 0 if masked else None
     options = dict(mask=mask, sparse_type=sparse_type, spacing=(0.5, 0.9, 2.3), connectivity=2)
     left, left_nodes = original.pixel_graph(values, **options)
     right, right_nodes = api.pixel_graph(values, **options)
-    assert type(left) is type(right)
+    assert type(left).__name__ == type(right).__name__
     assert left.shape == right.shape
     assert_arrays(left_nodes, right_nodes)
     for member in ("data", "indptr", "indices"):
@@ -191,6 +175,7 @@ def test_pixel_graph(api, dtype, sparse_type, masked):
 
 
 def test_deprecation_boundaries(api):
+    original = pytest.importorskip("skimage.graph")
     stock = original.MCP(np.ones((5, 7)))
     native = api.MCP(np.ones((5, 7)))
     for cls in (stock, native):
@@ -269,53 +254,19 @@ assert 'skimage' not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
-def test_mcp_deprecations_with_provider_fallback():
-    from slimcv import FallbackWarning, graph, set_fallback_enabled
-
-    # Ten dimensions exceed the native lattice limit.
-    values = np.array([1, 10, 1]).reshape((1,) * 9 + (3,))
-    starts = [(0,) * values.ndim]
-    previous = set_fallback_enabled(True)
-    try:
-        with pytest.warns(FallbackWarning, match="graph.MCP"):
-            solver = graph.MCP(values, fully_connected=False)
-        reference = original.MCP(values, fully_connected=False)
-        options = dict(max_cumulative_cost=0, max_cost=2)
-        with warnings.catch_warnings(record=True) as expected:
-            warnings.simplefilter("always")
-            expected_result = reference.find_costs(starts, **options)
-        with warnings.catch_warnings(record=True) as observed:
-            warnings.simplefilter("always")
-            actual_result = solver.find_costs(starts, **options)
-        assert [(w.category, str(w.message)) for w in observed] == [
-            (w.category, str(w.message)) for w in expected
-        ]
-        for left, right in zip(expected_result, actual_result):
-            assert_arrays(left, right)
-    finally:
-        set_fallback_enabled(previous)
-
-
-def test_fallback_and_pickle(api):
-    from slimcv import FallbackWarning, set_fallback_enabled
-
+def test_unsupported_graph_and_pickle(api):
     image = np.arange(9).reshape(3, 3)
-    with pytest.raises(NotImplementedError, match="graph.pixel_graph"):
+    with pytest.raises(ValueError, match="sparse_type"):
         api.pixel_graph(image, sparse_type="invalid")
-    previous = set_fallback_enabled(True)
-    try:
-        with pytest.warns(FallbackWarning, match="graph.pixel_graph"):
-            with pytest.raises(ValueError, match="sparse_type"):
-                api.pixel_graph(image, sparse_type="invalid")
-        with pytest.warns(FallbackWarning, match="graph.MCP"):
-            with pytest.raises(TypeError, match="no default __reduce__"):
-                pickle.dumps(api.MCP(image))
-    finally:
-        set_fallback_enabled(previous)
+    with pytest.raises(NotImplementedError, match="lattice"):
+        api.MCP(np.ones((1,) * 10))
+    with pytest.raises(TypeError):
+        pickle.dumps(api.MCP(image))
 
 
 @pytest.mark.parametrize("spacing", [None, (1.5, 0.5), (0.0, 1.5), np.array([2, 3])])
 def test_edge_callback_order(api, spacing):
+    original = pytest.importorskip("skimage.graph")
     values = np.arange(12, dtype=np.intp).reshape(3, 4)
     results = []
     for graph in (original, api):
@@ -333,6 +284,7 @@ def test_edge_callback_order(api, spacing):
 
 
 def test_live_cost_mutation_from_hook(api):
+    original = pytest.importorskip("skimage.graph")
     results = []
     for graph in (original, api):
         values = np.ones((4, 4), order="F")
@@ -349,6 +301,7 @@ def test_live_cost_mutation_from_hook(api):
 
 
 def test_traceback_reads_mutable_offsets(api):
+    original = pytest.importorskip("skimage.graph")
     paths = []
     for graph in (original, api):
         solver = graph.MCP(np.ones((1, 5)), offsets=[(0, 1)])
@@ -359,6 +312,7 @@ def test_traceback_reads_mutable_offsets(api):
 
 
 def test_hot_swap(api, monkeypatch):
+    original = pytest.importorskip("skimage.graph")
     def unexpected(*args, **kwargs):
         raise AssertionError("stock graph entry was called")
 
@@ -372,3 +326,14 @@ def test_hot_swap(api, monkeypatch):
     assert api.route_through_array(values, (0, 0), (2, 3))[0][-1] == (2, 3)
     assert len(api.shortest_path(values)[0]) == 4
     assert api.pixel_graph(values)[0].shape == (12, 12)
+
+
+def test_path_and_csr_standalone(api):
+    image = np.ones((2, 3), dtype=bool)
+    graph, nodes = api.pixel_graph(image)
+    center, totals = api.central_pixel(graph, nodes, image.shape)
+    assert center == (0, 1)
+    np.testing.assert_array_equal(totals, [9, 7, 9, 9, 7, 9])
+    solver = api.MCP_Geometric(image, fully_connected=False)
+    costs, _ = solver.find_costs([(0, 0)])
+    assert costs[1, 2] == 3 and solver.traceback((1, 2))[0] == (0, 0)

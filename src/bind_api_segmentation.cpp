@@ -1,0 +1,363 @@
+// Public orchestration for the SlimCV native API. Algorithm conventions follow
+// scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
+#include "bind_api_common.hpp"
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace nb = nanobind;
+namespace b = slimcv::bindings;
+using namespace nb::literals;
+
+namespace {
+using Obj = nb::object;
+using Shape = std::vector<Py_ssize_t>;
+auto np() { return nb::module_::import_("numpy"); }
+auto core() { return nb::module_::import_("slimcv._core"); }
+Shape shape(nb::handle a) { return nb::cast<Shape>(a.attr("shape")); }
+[[noreturn]] void unsupported(const char* api) {
+    PyErr_Format(PyExc_NotImplementedError, "%s does not support these inputs", api);
+    throw nb::python_error();
+}
+Obj checked(Obj result, const char* api) {
+    if (result.is_none())
+        unsupported(api);
+    return result;
+}
+
+struct ArrayMap {
+    Obj keys, values, dense;
+    int max_lines = 4;
+    ArrayMap(Obj k, Obj v) : keys(k), values(v), dense(nb::none()) {}
+    Obj size() const { return keys.attr("max")() + nb::int_(1); }
+    Obj array(Obj dtype, Obj) const {
+        auto output = np().attr("zeros")(size(), dtype.is_none() ? Obj(values.attr("dtype")) : dtype);
+        return core().attr("consumer_dense_assign")(output, keys, values);
+    }
+    Obj lookup(Obj index) const {
+        bool scalar = nb::cast<bool>(np().attr("isscalar")(index));
+        if (PySlice_Check(index.ptr())) {
+            Obj start = index.attr("start"), stop = index.attr("stop");
+            index = core().attr("consumer_arange")(start.is_none() ? nb::int_(0) : start,
+                                                   stop.is_none() ? size() : stop, index.attr("step"));
+        } else
+            index = np().attr("asarray")(index);
+        if (scalar)
+            index = index.attr("reshape")(1);
+        if (b::as_array(index).dtype().num() == NPY_BOOL)
+            index = core().attr("consumer_compact")(index)[0];
+        auto out = core().attr("consumer_map")(index, keys, values);
+        return scalar ? Obj(out[0]) : out;
+    }
+    std::string repr() const {
+        return "ArrayMap(" + nb::cast<std::string>(nb::repr(keys)) + ", " +
+               nb::cast<std::string>(nb::repr(values)) + ")";
+    }
+    std::string str() const {
+        std::string result = "ArrayMap:";
+        Py_ssize_t count = Py_ssize_t(nb::len(keys));
+        auto append = [&](Py_ssize_t i) {
+            result += "\n  " + nb::cast<std::string>(nb::str(Obj(keys[i]))) + " \xe2\x86\x92 " +
+                      nb::cast<std::string>(nb::str(Obj(values[i])));
+        };
+        if (count <= max_lines + 1)
+            for (Py_ssize_t i = 0; i < count; ++i)
+                append(i);
+        else {
+            for (int i = 0; i < max_lines / 2; ++i)
+                append(i);
+            result += "\n  ...";
+            for (Py_ssize_t i = count - (max_lines + 1) / 2; i < count; ++i)
+                append(i);
+        }
+        return result;
+    }
+    void assign(Obj indices, Obj value) {
+        if (dense.is_none())
+            dense = array(nb::none(), nb::none());
+        core().attr("consumer_scatter")(dense, indices, value);
+        auto pair = core().attr("consumer_compact")(dense);
+        keys = pair[0];
+        values = pair[1];
+    }
+};
+Obj relabel_sequential(Obj image, Py_ssize_t offset) {
+    if (offset <= 0)
+        throw nb::value_error("Offset must be strictly positive.");
+    auto c = core();
+    auto result = c.attr("components_relabel_sequential_fast")(image, offset);
+    if (result.is_none()) {
+        if (nb::cast<bool>(c.attr("consumer_min_negative")(image)))
+            throw nb::value_error("Cannot relabel array that contains negative values.");
+        std::string kind = nb::cast<std::string>(image.attr("dtype").attr("kind"));
+        if (kind != "i" && kind != "u")
+            throw nb::type_error("label_field must have an integer dtype");
+        auto old = c.attr("consumer_unique")(image);
+        bool zero = old[0].equal(nb::int_(0));
+        auto last = nb::int_(offset) + nb::int_(nb::len(old)) - nb::int_(1 + int(zero));
+        if (zero && nb::len(old) == 1)
+            last = nb::int_(0);
+        Obj dtype = image.attr("dtype"), required = np().attr("min_scalar_type")(last);
+        if (dtype.attr("itemsize") < required.attr("itemsize") || last >= np().attr("iinfo")(dtype).attr("max"))
+            dtype = required;
+        auto values = c.attr("consumer_sequence")(nb::len(old), offset, zero, dtype);
+        auto out = c.attr("consumer_empty")(image.attr("shape"), dtype);
+        c.attr("consumer_map")(image, old, values, out, "relabel"_a = true);
+        result = nb::make_tuple(out, old, values);
+    }
+    return nb::make_tuple(result[0], ArrayMap(result[1], result[2]), ArrayMap(result[2], result[1]));
+}
+Obj clear_border(Obj labels, Py_ssize_t buffer, Obj bg, Obj mask, Obj out) {
+    auto c = core();
+    auto dims = shape(labels);
+    if (mask.is_none() && std::any_of(dims.begin(), dims.end(), [buffer](auto n) { return buffer >= n; }))
+        throw nb::value_error("buffer size may not be greater than labels size");
+    if (out.is_none() && mask.is_none() && bg.equal(nb::int_(0)) && buffer >= 0) {
+        auto fast = c.attr("components_clear_border_fast")(labels, buffer);
+        if (!fast.is_none())
+            return fast;
+    }
+    if (out.is_none())
+        out = c.attr("consumer_copy")(labels, nb::none(), false);
+    Obj borders;
+    if (mask.is_none()) {
+        Shape starts, stops;
+        for (auto n : dims) {
+            auto tail = nb::slice(-nb::int_(buffer) - nb::int_(1), nb::none(), nb::none()).attr("indices")(n);
+            auto head = nb::slice(nb::none(), nb::int_(buffer) + nb::int_(1), nb::none()).attr("indices")(n);
+            starts.push_back(nb::cast<Py_ssize_t>(tail[0]));
+            stops.push_back(nb::cast<Py_ssize_t>(head[1]));
+        }
+        borders = c.attr("consumer_border")(dims, stops, starts);
+    } else {
+        if (shape(mask) != dims)
+            throw nb::type_error("exceptions must derive from BaseException");
+        if (b::as_array(mask).dtype().num() != NPY_BOOL)
+            throw nb::type_error("mask should be of type bool.");
+        borders = np().attr("logical_not")(mask);
+    }
+    auto comp = c.attr("morphology").attr("label")(out, "background"_a = 0, "return_num"_a = true);
+    return c.attr("consumer_clear")(c.attr("consumer_indices")(comp[0]), borders, comp[1], out, bg);
+}
+Obj join_segmentations(Obj a, Obj b, bool mappings) {
+    if (shape(a) != shape(b))
+        throw nb::value_error(("Cannot join segmentations of different shape. s1.shape: " +
+                               nb::cast<std::string>(nb::str(Obj(a.attr("shape")))) +
+                               ", s2.shape: " + nb::cast<std::string>(nb::str(Obj(b.attr("shape")))))
+                                  .c_str());
+    auto x = relabel_sequential(a, 1), y = relabel_sequential(b, 1);
+    auto factor = core().attr("consumer_max")(b) + np().attr("uint8")(1);
+    if (factor <= nb::int_(0))
+        unsupported("join_segmentations");
+    auto product = np().attr("result_type")(factor, x[0]);
+    auto sum = np().attr("result_type")(product, y[0].attr("dtype"));
+    auto encoded = core().attr("join_encode")(x[0], y[0], nb::int_(factor), product, sum);
+    auto joined = relabel_sequential(encoded, 1);
+    if (!mappings)
+        return joined[0];
+    Obj keys = joined[2].attr("in_values"), vals = joined[2].attr("out_values");
+    auto pair = core().attr("join_divmod")(vals, nb::int_(factor), np().attr("result_type")(vals, factor));
+    return nb::make_tuple(joined[0], ArrayMap(keys, x[2][pair[0]]), ArrayMap(keys, y[2][pair[1]]));
+}
+Obj checkerboard_level_set(Obj dims, long long size) {
+    auto extents = nb::tuple(dims);
+    if (size != 0)
+        return core().attr("level_set_checkerboard")(extents, size, b::current_workers());
+    auto n = np();
+    auto parity = n.attr("bitwise_and")(n.attr("floor_divide")(n.attr("indices")(extents), size), 1);
+    return n.attr("int8")(n.attr("bitwise_xor").attr("reduce")(parity, 0));
+}
+Obj disk_level_set(Shape dims, Obj center, Obj radius) {
+    if (dims.empty())
+        throw nb::value_error("min() arg is an empty sequence");
+    if (center.is_none()) {
+        Shape middle = dims;
+        for (auto& n : middle)
+            n /= 2;
+        center = nb::tuple(nb::cast(middle));
+    }
+    if (radius.is_none())
+        radius = nb::float_(*std::min_element(dims.begin(), dims.end()) * .375);
+    Shape coords;
+    if (nb::try_cast(center, coords)) {
+        auto out = core().attr("level_set_disk")(nb::tuple(nb::cast(dims)), nb::tuple(nb::cast(coords)), radius,
+                                                 b::current_workers());
+        if (!out.is_none())
+            return out;
+    }
+    auto grid = np().attr("indices")(dims).attr("T") - center;
+    return np().attr("int8")(
+        np().attr("less")(np().attr("sqrt")(np().attr("sum")(grid * grid, -1)).attr("T"), radius));
+}
+int mode_number(const std::string& mode) {
+    return mode == "subpixel" ? 3 : mode == "outer" ? 2 : mode == "inner" ? 1 : 0;
+}
+struct Background {
+    unsigned long long word;
+    bool fits;
+};
+Background background(Obj value, b::array a) {
+    if (!PyLong_Check(value.ptr()) && !PyFloat_Check(value.ptr()))
+        return {0, false};
+    if (PyFloat_Check(value.ptr()) && !std::isfinite(nb::cast<double>(value)))
+        return {0, false};
+    nb::int_ integer(value);
+    auto kind = a.dtype().kind();
+    Obj info = np().attr("iinfo")(kind == 'i' ? a.attr("dtype")
+                                              : np().attr("dtype")("u" + std::to_string(a.itemsize())));
+    bool fits = integer.equal(value) && integer >= info.attr("min") && integer <= info.attr("max");
+    return {fits ? PyLong_AsUnsignedLongLongMask(integer.ptr()) : 0, fits};
+}
+Obj find_boundaries(Obj labels, int conn, const std::string& mode, Obj bg) {
+    (void)labels.attr("dtype").ptr();
+    if (!PyArray_CheckExact(labels.ptr()))
+        unsupported("find_boundaries");
+    auto a = b::as_array(labels);
+    auto dims = shape(a);
+    if (dims.empty() || dims.size() > 8 ||
+        !PyArray_ISINTEGER(reinterpret_cast<PyArrayObject*>(a.ptr())) && a.dtype().num() != NPY_BOOL)
+        unsupported("find_boundaries");
+    int selected = mode_number(mode);
+    Obj out;
+    if (selected == 3) {
+        size_t count = 1;
+        for (auto& n : dims) {
+            if (n == 0)
+                throw nb::value_error("negative dimensions are not allowed");
+            if (n > (1 << 24) || (2 * n - 1) > (1 << 24) / count)
+                unsupported("find_boundaries output budget");
+            n = 2 * n - 1;
+            count *= n;
+        }
+        out = np().attr("empty")(dims, "?");
+    } else {
+        if (!a.size() || a.size() > (1 << 24))
+            unsupported("find_boundaries");
+        out = np().attr("empty_like")(a, "dtype"_a = "?");
+    }
+    auto [word, fits] = background(bg, a);
+    if (!core()
+             .attr("find_boundaries_into")(labels, out, std::clamp(conn, 1, int(dims.size())), selected, word,
+                                           fits, 0)
+             .is(nb::bool_(true)))
+        unsupported("find_boundaries");
+    return out;
+}
+Obj mark_boundaries(Obj image, Obj labels, Obj color, Obj outline, const std::string& mode, Obj bg) {
+    auto c = core();
+    auto workers = b::current_workers();
+    int selected = mode_number(mode);
+    auto input = b::as_array(image);
+    if (input.dtype().kind() == 'c')
+        throw nb::value_error("complex valued input is not supported");
+    if (input.ndim() > 4 || input.dtype().num() == NPY_LONGDOUBLE)
+        unsupported("mark_boundaries image");
+    if (selected == 3) {
+        int spatial = input.ndim() == 2 ? 2 : input.ndim() - 1;
+        for (int d = 0; d < spatial; ++d)
+            if (!input.shape(d)) {
+                PyErr_SetString(PyExc_ZeroDivisionError, "division by zero");
+                throw nb::python_error();
+            }
+    }
+    auto out = c.attr("mark_boundaries_prepare")(input, selected == 3, true, workers);
+    auto a = b::as_array(labels);
+    auto [word, fits] = background(bg, a);
+    if (a.dtype().kind() == 'f' && selected >= 2)
+        throw nb::value_error("Invalid integer data type 'f'.");
+    if (!PyArray_CheckExact(labels.ptr()) || !b::is_native_byteorder(a.dtype()))
+        unsupported("mark label carrier/swapped partition");
+    if (a.dtype().kind() == 'f' && selected == 1 && !bg.equal(nb::int_(0)))
+        unsupported("mark float-inner nonzero background");
+    if (a.itemsize() == 8 && selected == 2 && (!PyLong_Check(bg.ptr()) || !fits))
+        unsupported("mark wide-outer scalar comparison metadata frontier");
+    Obj mask;
+    try {
+        mask = c.attr("mark_boundaries_mask")(labels, selected, word, fits, workers);
+    } catch (nb::python_error& e) {
+        if (e.matches(PyExc_ValueError) && std::string(e.what()).find("frontier") != std::string::npos)
+            unsupported("mark label comparison frontier");
+        throw;
+    }
+    auto paint = [&](Obj region, Obj palette) {
+        auto output_shape = shape(out), mask_shape = shape(region);
+        if (mask_shape.size() >= output_shape.size() ||
+            !std::equal(mask_shape.begin(), mask_shape.end(), output_shape.begin())) {
+            // NumPy supplies the version-specific boolean indexing error.
+            if (mask_shape == output_shape)
+                unsupported("mark non-channel-bearing assignment");
+            (void)out[region].ptr();
+            throw nb::index_error("boundary mask does not match image shape");
+        }
+        auto values = c.attr("mark_boundaries_color")(palette, out.attr("dtype"));
+        values = np().attr("require")(values, "dtype"_a = out.attr("dtype"),
+                                      "requirements"_a = nb::make_tuple("C", "A"));
+        c.attr("mark_boundaries_paint")(out, region, values);
+    };
+    if (!outline.is_none()) {
+        if (shape(mask).size() != 2)
+            throw nb::index_error("tuple index out of range");
+        paint(c.attr("mark_boundaries_outline")(mask), outline);
+    }
+    paint(mask, color);
+    return out;
+}
+Obj expand_labels(Obj image, double distance, Obj spacing) {
+    auto sampling = np().attr("broadcast_to")(spacing, shape(image).size()).attr("tolist")();
+    return checked(core().attr("expand_labels_integer")(image, distance, nb::tuple(sampling)), "expand_labels");
+}
+} // namespace
+void bind_segmentation_algorithms(nb::module_&);
+void bind_api_segmentation(nb::module_& m) {
+    auto sub = m.def_submodule("segmentation");
+    nb::class_<ArrayMap>(sub, "ArrayMap")
+        .def(nb::init<Obj, Obj>(), "in_values"_a, "out_values"_a)
+        .def_rw("in_values", &ArrayMap::keys)
+        .def_rw("out_values", &ArrayMap::values)
+        .def_prop_ro("dtype", [](ArrayMap& map) -> Obj { return map.values.attr("dtype"); })
+        .def_rw("_max_str_lines", &ArrayMap::max_lines)
+        .def("__str__", &ArrayMap::str)
+        .def("__repr__", &ArrayMap::repr)
+        .def("__len__", &ArrayMap::size)
+        .def("__array__", &ArrayMap::array, "dtype"_a = nb::none(), "copy"_a = nb::none())
+        .def("__getitem__", &ArrayMap::lookup)
+        .def("__call__", &ArrayMap::lookup)
+        .def("__setitem__", &ArrayMap::assign);
+    sub.def("clear_border", &clear_border, "labels"_a, "buffer_size"_a = 0, "bgval"_a = 0,
+            "mask"_a = nb::none(), nb::kw_only(), "out"_a = nb::none());
+    sub.def("relabel_sequential", &relabel_sequential, "label_field"_a, "offset"_a = 1);
+    sub.def("checkerboard_level_set", &checkerboard_level_set, "image_shape"_a, "square_size"_a = 5);
+    sub.def("disk_level_set", &disk_level_set, "image_shape"_a, nb::kw_only(), "center"_a = nb::none(),
+            "radius"_a = nb::none());
+    sub.def("find_boundaries", &find_boundaries, "label_img"_a, "connectivity"_a = 1, "mode"_a = "thick",
+            "background"_a = 0);
+    sub.def("join_segmentations", &join_segmentations, "s1"_a, "s2"_a, "return_mapping"_a = false);
+    sub.def("mark_boundaries", &mark_boundaries, "image"_a, "label_img"_a, "color"_a = nb::make_tuple(1, 1, 0),
+            "outline_color"_a = nb::none(), "mode"_a = "outer", "background_label"_a = 0);
+    sub.def("expand_labels", &expand_labels, "label_image"_a, "distance"_a = 1, "spacing"_a = 1);
+    for (auto name : {"flood", "flood_fill"})
+        sub.attr(name) = m.attr("morphology").attr(name);
+    bind_segmentation_algorithms(sub);
+    sub.attr("__all__") = nb::cast(std::vector<std::string>{"clear_border",
+                                                            "relabel_sequential",
+                                                            "checkerboard_level_set",
+                                                            "disk_level_set",
+                                                            "find_boundaries",
+                                                            "join_segmentations",
+                                                            "mark_boundaries",
+                                                            "expand_labels",
+                                                            "flood",
+                                                            "flood_fill",
+                                                            "active_contour",
+                                                            "chan_vese",
+                                                            "felzenszwalb",
+                                                            "inverse_gaussian_gradient",
+                                                            "morphological_chan_vese",
+                                                            "morphological_geodesic_active_contour",
+                                                            "quickshift",
+                                                            "random_walker",
+                                                            "slic",
+                                                            "watershed"});
+}

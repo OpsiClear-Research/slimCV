@@ -48,7 +48,7 @@ def test_factory_is_lazy_and_no_target_resolution():
 @pytest.mark.parametrize("connectivity", [1, 2])
 def test_public_flood_and_fill(connectivity):
     import numpy as np
-    from slimcv import morphology as m
+    from slimcv import segmentation as m
     image = np.array([[3, 0, 0, 1], [0, 4, 0, 0], [0, 0, 3, 4]], dtype=np.int16)
     mask = np.array([[1,0,0,0], [0,0,0,0], [0,0,0,0]], dtype=bool)
     if connectivity == 2:
