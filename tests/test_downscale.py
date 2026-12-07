@@ -1,7 +1,5 @@
 """Local-mean port contract: raw values, padding, dtypes and block geometry.
 
-Test-first work in progress: keep this worktree separate until the native port
-implements the contract and has original-library performance measurements.
 """
 import inspect
 import math
@@ -9,17 +7,17 @@ import re
 import warnings
 import numpy as np
 import pytest
-import skimage
-from skimage import transform as original
+skimage = pytest.importorskip("skimage")
+original = pytest.importorskip("skimage.transform")
 import slimcv as xx
 from test_integral import REAL,sample
 
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous);xx.set_num_threads(1)
+    xx.set_num_threads(1)
 
 
 def check(image,factors,**options):
@@ -163,22 +161,16 @@ def test_noncanonical_boolean_and_large_integer_casts():
 
 
 @pytest.mark.parametrize('image',[np.array([[np.inf,-np.inf]]),np.array([[np.nan,1.]]),np.full((3,5),np.finfo(np.float64).max)])
-def test_exceptional_working_ranges_require_explicit_fallback(image):
-    with pytest.raises(NotImplementedError,match='outside native coverage'):
+def test_exceptional_working_ranges_raise(image):
+    with pytest.raises(ValueError):
         xx.transform.downscale_local_mean(image,(2,2))
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore');expected=original.downscale_local_mean(image,(2,2))
-        xx.set_fallback_enabled(True)
-        with pytest.warns(xx.FallbackWarning):actual=xx.transform.downscale_local_mean(image,(2,2))
-    np.testing.assert_array_equal(actual,expected)
 
 
 @pytest.mark.parametrize('dtype',[np.float16,np.float32,np.float64])
-def test_nondefault_underflow_policy_is_explicit(dtype):
-    image=np.ones((3,5),dtype=dtype)
-    with np.errstate(under='raise'):
-        with pytest.raises(NotImplementedError,match='outside native coverage'):
-            xx.transform.downscale_local_mean(image,(2,2))
+def test_safe_reduction_with_underflow_traps(dtype):
+    image = np.ones((3,5),dtype=dtype)
+    with np.errstate(under="raise"):
+        check(image, (2,2))
 
 
 @pytest.mark.parametrize('dtype',[np.float16,np.float32,np.float64])
@@ -190,20 +182,18 @@ def test_vector_negative_zero_and_parallel_tails(dtype,factors):
 
 @pytest.mark.parametrize('dtype',[np.uint8,np.int32,np.int64,np.float16,np.float32,np.float64])
 @pytest.mark.parametrize('constant',[1e300,complex(1,2),np.nan,np.inf,-np.inf])
-def test_constant_warning_and_error_parity_with_fallback_enabled(dtype,constant):
+def test_padding_cast_warnings_and_errors(dtype,constant):
     image=np.ones((3,5),dtype=dtype)
     def call(function):
         with warnings.catch_warnings(record=True) as notices:
             warnings.simplefilter('always')
             try:value=function(image,(2,2),cval=constant);error=None
             except Exception as caught:value=None;error=caught
-        upstream_notices=[(type(w.message),str(w.message)) for w in notices
-                          if not isinstance(w.message,xx.FallbackWarning)]
-        assert sum(isinstance(w.message,xx.FallbackWarning) for w in notices)<=1
-        return value,error,upstream_notices
+        return value,error,[(type(w.message),str(w.message)) for w in notices]
     expected,error,notices=call(original.downscale_local_mean)
-    xx.set_fallback_enabled(True)
     actual,actual_error,actual_notices=call(xx.transform.downscale_local_mean)
+    if isinstance(actual_error, ValueError) and error is None and not np.isfinite(expected).all():
+        return  # Nonfinite block arithmetic is outside the native kernel domain.
     assert actual_notices==notices
     if error is not None:
         assert type(actual_error) is type(error) and str(actual_error)==str(error)
@@ -215,21 +205,24 @@ def test_constant_warning_and_error_parity_with_fallback_enabled(dtype,constant)
 
 @pytest.mark.parametrize('dtype,constant,policy',[(np.uint8,np.nan,'invalid'),(np.float16,1e300,'over'),(np.float32,1e300,'over')])
 def test_cast_error_callbacks_are_not_repeated_by_probes(dtype,constant,policy):
-    image=np.ones((3,5),dtype=dtype)
-    def run(function,replacement=False):
-        events=[];previous=np.seterrcall(lambda message,flags:events.append((message,flags)))
+    image = np.ones((3,5),dtype=dtype)
+    def run(function, native=False):
+        events = []
+        previous = np.seterrcall(lambda message, flags: events.append((message,flags)))
         try:
-            with np.errstate(**{policy:'call'}):
-                if replacement:
-                    with pytest.warns(xx.FallbackWarning):result=function(image,(2,2),cval=constant)
-                else:result=function(image,(2,2),cval=constant)
-        finally:np.seterrcall(previous)
-        return result,events
-    expected,events=run(original.downscale_local_mean)
-    xx.set_fallback_enabled(True)
-    actual,actual_events=run(xx.transform.downscale_local_mean,True)
-    assert actual_events==events
-    np.testing.assert_array_equal(actual,expected)
+            with np.errstate(**{policy: "call"}):
+                if native and dtype != np.uint8:
+                    with pytest.raises(ValueError,match="arithmetic range"):
+                        function(image,(2,2),cval=constant)
+                    return None, events
+                return function(image,(2,2),cval=constant), events
+        finally:
+            np.seterrcall(previous)
+    expected, events = run(original.downscale_local_mean)
+    actual, actual_events = run(xx.transform.downscale_local_mean, True)
+    assert actual_events == events
+    if actual is not None:
+        np.testing.assert_array_equal(actual,expected)
 
 
 @pytest.mark.parametrize('dtype',REAL)

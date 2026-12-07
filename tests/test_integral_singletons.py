@@ -10,9 +10,9 @@ from test_integral import sample,check
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous);xx.set_num_threads(1)
+    xx.set_num_threads(1)
 
 
 def line(dtype,count,layout):

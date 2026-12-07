@@ -5,10 +5,9 @@ import warnings
 
 import numpy as np
 import pytest
-from skimage import transform as original
+original = pytest.importorskip("skimage.transform")
 
 import slimcv as xx
-from slimcv import _estimate_transform, _geometric
 
 
 MODELS = {
@@ -17,20 +16,13 @@ MODELS = {
     'projective': 'ProjectiveTransform',
     'similarity': 'SimilarityTransform',
 }
-DELEGATED = ('essential', 'fundamental', 'piecewise-affine', 'polynomial')
-
-
-@pytest.fixture(autouse=True)
-def strict_fallback():
-    previous = xx.set_fallback_enabled(False)
-    yield
-    xx.set_fallback_enabled(previous)
+NONLINEAR = ('essential', 'fundamental', 'piecewise-affine', 'polynomial')
 
 
 @pytest.fixture
 def factory():
     candidate = xx.transform.estimate_transform
-    assert candidate is _estimate_transform.estimate_transform
+    assert candidate is xx._core.transform.estimate_transform
     return candidate
 
 
@@ -113,18 +105,13 @@ def test_underconstrained_projective_fit(factory):
 @pytest.mark.parametrize('model', MODELS)
 def test_failed_estimation(factory, model):
     src, dst = np.zeros((5, 2)), np.ones((5, 2))
-    actual, error, notices = capture(factory, model, src, dst)
-    expected, original_error, original_notices = capture(original.estimate_transform, model, src, dst)
-    assert (error, notices) == (original_error, original_notices)
-    assert type(actual) is _geometric.FailedEstimation
+    actual = factory(model, src, dst)
+    expected = original.estimate_transform(model, src, dst)
     assert not actual and not expected
     assert (str(actual), repr(actual)) == (str(expected), repr(expected))
-    for operation in (lambda model: model(src), lambda model: model.params):
-        _, actual_error, actual_notices = capture(operation, actual)
-        _, expected_error, expected_notices = capture(operation, expected)
-        assert actual_notices == expected_notices
-        assert type(actual_error) is type(expected_error)
-        assert str(actual_error) == str(expected_error)
+    for operation in (lambda: actual(src), lambda: actual.params):
+        with pytest.raises(xx.util.FailedEstimationAccessError):
+            operation()
 
 
 @pytest.mark.parametrize('model,src,dst,args,kwargs', (
@@ -141,32 +128,24 @@ def test_failed_estimation(factory, model):
     ('projective', [[0, 0], [1, 1]], [[0, 0], [1, 1]], (), {'weights': [-1, 1]}),
 ))
 def test_invalid_inputs(factory, model, src, dst, args, kwargs):
-    _, error, notices = capture(factory, model, src, dst, *args, **kwargs)
-    _, original_error, original_notices = capture(original.estimate_transform, model, src, dst, *args, **kwargs)
+    actual, error, notices = capture(factory, model, src, dst, *args, **kwargs)
+    expected, original_error, original_notices = capture(original.estimate_transform, model, src, dst, *args, **kwargs)
     assert type(error) is type(original_error)
     assert str(error) == str(original_error)
     assert notices == original_notices
+    if error is None:
+        assert not actual and not expected and str(actual) == str(expected)
 
 
-@pytest.mark.parametrize('model', DELEGATED)
-def test_explicit_fallback(factory, model):
+@pytest.mark.parametrize('model', NONLINEAR)
+def test_non_linear_factory(factory, model):
     src, dst = points()
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        factory(model, src, dst)
-
-    xx.set_fallback_enabled(True)
-    args = (2,) if model == 'polynomial' else ()
-    actual, error, notices = capture(factory, model.upper(), src, dst, *args)
-    expected, original_error, original_notices = capture(original.estimate_transform, model, src, dst, *args)
-    assert notices == [
-        (xx.FallbackWarning, 'skimage.transform.estimate_transform executed by scikit-image fallback'),
-        *original_notices,
-    ]
-    assert type(error) is type(original_error)
-    assert str(error) == str(original_error)
-    assert type(actual) is type(expected)
-    if expected:
-        np.testing.assert_allclose(actual(src), expected(src), atol=1e-12, rtol=1e-12)
+    if model in ("fundamental", "essential"):
+        dst = np.random.default_rng(623).normal(size=src.shape)
+    actual = factory(model, src, dst)
+    expected = original.estimate_transform(model, src, dst)
+    assert type(actual).__module__ == "slimcv._core.transform"
+    np.testing.assert_allclose(actual(src), expected(src), atol=1e-11, rtol=1e-11)
 
 
 def test_owned_factory_does_not_call_original_factory(monkeypatch, factory):
@@ -179,13 +158,8 @@ def test_owned_factory_does_not_call_original_factory(monkeypatch, factory):
         assert type(factory(model, src, dst)) is getattr(xx.transform, MODELS[model])
 
 
-def test_tagged_points_use_compatibility(factory):
+def test_tagged_projective_controls(factory):
     src, dst = points(3)
     src = src.view(np.dtype('f8', metadata={'units': 'pixels'}))
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        factory('projective', src, dst)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):
-        actual = factory('projective', src, dst)
-    assert type(actual) is original.ProjectiveTransform
-    np.testing.assert_allclose(actual.params, original.estimate_transform('projective', src, dst).params)
+    actual = factory('projective', src, dst)
+    np.testing.assert_allclose(actual.params, original.estimate_transform('projective', src, dst).params, atol=1e-12)

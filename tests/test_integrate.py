@@ -4,16 +4,16 @@ import re
 import warnings
 import numpy as np
 import pytest
-from skimage import transform as original
+original = pytest.importorskip("skimage.transform")
 import slimcv as xx
 from test_integral import REAL, sample
 
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous);xx.set_num_threads(1)
+    xx.set_num_threads(1)
 
 
 def check(table,start,end):
@@ -153,24 +153,20 @@ def test_ordered_cancellation_and_signed_zero(dtype):
     with np.errstate(all='raise'):check(table,first,last)
 
 
-def test_only_sampled_pixels_affect_fallback():
+def test_only_sampled_nonfinite_pixels_raise():
     table=np.arange(35,dtype=float).reshape(5,7);table[2,3]=np.nan
     check(table,(0,0),(4,6))
-    with pytest.raises(NotImplementedError):xx.transform.integrate(table,(0,0),(2,3))
+    with pytest.raises(ValueError):xx.transform.integrate(table,(0,0),(2,3))
 
 
 @pytest.mark.parametrize('table',[
     np.array([np.nan]),np.array([np.inf]),np.array([-np.inf]),
     np.array([[np.finfo(float).max,-np.finfo(float).max],[-np.finfo(float).max,np.finfo(float).max]]),
 ])
-def test_exceptional_arithmetic_explicit_fallback(table):
-    first=tuple(1 if n>1 else 0 for n in table.shape);last=tuple(n-1 for n in table.shape)
-    with pytest.raises(NotImplementedError):xx.transform.integrate(table,first,last)
-    xx.set_fallback_enabled(True)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore');expected=original.integrate(table,first,last)
-    with pytest.warns(xx.FallbackWarning):actual=xx.transform.integrate(table,first,last)
-    np.testing.assert_array_equal(actual,expected)
+def test_exceptional_corner_arithmetic_raises(table):
+    first = tuple(1 if n > 1 else 0 for n in table.shape)
+    with pytest.raises(ValueError):
+        xx.transform.integrate(table,first,tuple(n-1 for n in table.shape))
 
 
 def test_memory_mapped_table(tmp_path):
@@ -185,7 +181,7 @@ def test_empty_table_bounds(shape):
 
 
 @pytest.mark.parametrize('kind',['complex','object','subclass','float-coordinates'])
-def test_unsupported_calls_use_explicit_fallback(kind):
+def test_unsupported_tables_and_coordinates_raise(kind):
     table=np.arange(35,dtype=float).reshape(5,7);first=(1,2);last=(3,5)
     if kind=='complex':table=table.astype(np.complex128)
     elif kind=='object':table=table.astype(object)
@@ -193,18 +189,8 @@ def test_unsupported_calls_use_explicit_fallback(kind):
         class Table(np.ndarray):pass
         table=table.view(Table)
     else:first=(1.,2.)
-    with pytest.raises(NotImplementedError):xx.transform.integrate(table,first,last)
-    xx.set_fallback_enabled(True)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        try:expected=original.integrate(table,first,last)
-        except Exception as error:
-            with pytest.warns(xx.FallbackWarning),pytest.raises(type(error),match=re.escape(str(error))):xx.transform.integrate(table,first,last)
-            return
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        with pytest.warns(xx.FallbackWarning):actual=xx.transform.integrate(table,first,last)
-    np.testing.assert_array_equal(actual,expected)
+    with pytest.raises((TypeError,ValueError)):
+        xx.transform.integrate(table,first,last)
 
 
 def test_pipeline_can_swap_backend():

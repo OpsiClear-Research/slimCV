@@ -1,11 +1,16 @@
 """Raw integer AA stage: ndimage stores/truncates after each axis."""
 import numpy as np
 import pytest
-import scipy
+scipy = pytest.importorskip("scipy")
 from scipy import ndimage as ndi
-from skimage.transform import resize
+resize = pytest.importorskip("skimage.transform").resize
 import slimcv as xx
-from slimcv.filters import _gaussian_coefficients
+
+def _gaussian_coefficients(sigma, radius):
+    positions = np.arange(-radius, radius + 1)
+    weights = np.exp(-0.5 / (sigma * sigma) * positions**2)
+    return weights / weights.sum()
+
 
 TYPES = (np.uint8, np.int8, np.uint16, np.int16, np.uint32, np.int32, np.uint64, np.int64,
          np.float32, np.float64)
@@ -15,10 +20,8 @@ LEGACY = np.lib.NumpyVersion(scipy.__version__) < '1.18.0'
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def configuration(request):
-    previous = xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
     xx.set_num_threads(1)
 
 

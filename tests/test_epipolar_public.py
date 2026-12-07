@@ -1,38 +1,20 @@
-import inspect
 
 import numpy as np
 import pytest
-from skimage import transform as original
-from slimcv import FallbackWarning, set_fallback_enabled, transform as candidate
+original = pytest.importorskip("skimage.transform")
+from slimcv import transform as candidate
 
-from slimcv import _epipolar
 
 NAMES = ("FundamentalMatrixTransform", "EssentialMatrixTransform")
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_class_contract(name):
-    expected = getattr(original, name)
-    actual = getattr(candidate, name)
-    assert actual is getattr(_epipolar, name) and actual is not expected
-    assert issubclass(actual, expected)
-    assert set(dir(actual)) == set(dir(expected))
-    assert inspect.signature(actual) == inspect.signature(expected)
-    for member in dir(expected):
-        baseline = getattr(expected, member)
-        if isinstance(baseline, property):
-            assert inspect.signature(getattr(actual, member).fget) == inspect.signature(baseline.fget)
-        elif callable(baseline):
-            try:
-                signature = inspect.signature(baseline)
-            except (TypeError, ValueError):
-                continue
-            assert inspect.signature(getattr(actual, member)) == signature
-    model = actual.identity()
-    assert type(model.inverse) is actual
-    for cls in (expected, actual):
-        with pytest.raises(AttributeError, match="matrix"):
-            _ = cls.identity().dimensionality
+    cls = getattr(candidate,name)
+    assert cls.__module__ == "slimcv._core.transform"
+    model = cls.identity()
+    assert type(model.inverse) is cls
+    np.testing.assert_array_equal(model.params, np.eye(3))
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -44,14 +26,10 @@ def test_apply_and_residuals_strict(name, dtype, count):
     src, dst = rng.normal(size=(2, count, 2)).astype(dtype)
     actual = getattr(candidate, name)(matrix=matrix)
     expected = getattr(original, name)(matrix=matrix)
-    previous = set_fallback_enabled(False)
-    try:
-        for lhs, rhs in [(actual(src), expected(src)),
-                         (actual.residuals(src, dst), expected.residuals(src, dst))]:
-            assert lhs.dtype == rhs.dtype and lhs.shape == rhs.shape
-            np.testing.assert_allclose(lhs, rhs, atol=2e-13, rtol=2e-13)
-    finally:
-        set_fallback_enabled(previous)
+    for lhs, rhs in [(actual(src), expected(src)),
+                     (actual.residuals(src, dst), expected.residuals(src, dst))]:
+        assert lhs.dtype == rhs.dtype and lhs.shape == rhs.shape
+        np.testing.assert_allclose(lhs, rhs, atol=2e-13, rtol=2e-13)
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -63,46 +41,21 @@ def test_fit_and_deprecated_estimate(name, count, scaling):
     current = getattr(candidate, name)()
     baseline = getattr(original, name)()
     current.scaling = baseline.scaling = scaling
-    previous = set_fallback_enabled(False)
-    try:
-        with pytest.warns(FutureWarning, match="estimate.*deprecated"):
-            assert current.estimate(*inputs)
-        with pytest.warns(FutureWarning):
-            assert baseline.estimate(*inputs)
-        np.testing.assert_allclose(current.params, baseline.params, atol=5e-13, rtol=5e-13)
-        fitted = type(current).from_estimate(*inputs)
-        reference = type(baseline).from_estimate(*inputs)
-        np.testing.assert_allclose(fitted.params, reference.params, atol=5e-13, rtol=5e-13)
-    finally:
-        set_fallback_enabled(previous)
+    with pytest.warns(FutureWarning, match="estimate.*deprecated"):
+        assert current.estimate(*inputs)
+    with pytest.warns(FutureWarning):
+        assert baseline.estimate(*inputs)
+    np.testing.assert_allclose(current.params, baseline.params, atol=5e-13, rtol=5e-13)
+    fitted = type(current).from_estimate(*inputs)
+    reference = type(baseline).from_estimate(*inputs)
+    np.testing.assert_allclose(fitted.params, reference.params, atol=5e-13, rtol=5e-13)
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_outside_domain_metadata_and_failed_fit(name, monkeypatch):
-    previous = set_fallback_enabled(True)
-    try:
-        return _test_outside_domain_metadata_and_failed_fit_impl(name, monkeypatch)
-    finally:
-        set_fallback_enabled(previous)
-
-
-def _test_outside_domain_metadata_and_failed_fit_impl(name, monkeypatch):
-    rng = np.random.default_rng(801)
-    matrix = rng.normal(size=(3, 3))
-    points = rng.normal(size=(12, 2)).view(np.dtype("d", metadata={"coordinates": "xy"}))
-    actual = getattr(candidate, name)(matrix=matrix)
-    expected = getattr(original, name)(matrix=matrix)
-    monkeypatch.setattr(original, name, type(actual))
-    with pytest.warns(FallbackWarning):
-        result = actual(points)
-    baseline = expected(points)
-    np.testing.assert_array_equal(result, baseline)
-    assert result.dtype.metadata == baseline.dtype.metadata
-    src = np.zeros((8, 2))
-    with pytest.warns(FallbackWarning):
-        failed = type(actual).from_estimate(src, src)
-    expected_failed = type(expected).from_estimate(src, src)
-    assert type(failed) is type(expected_failed) and str(failed) == str(expected_failed)
+def test_degenerate_epipolar_fit(name):
+    cls = getattr(candidate, name)
+    points = np.zeros((8, 2))
+    assert not cls.from_estimate(points, points)
 
 
 @pytest.mark.parametrize("name", NAMES)

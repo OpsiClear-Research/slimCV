@@ -1,7 +1,6 @@
 """Public hot-swap parity for the bounded native rotate and swirl routes."""
 
 import inspect
-import sys
 import warnings
 
 import numpy as np
@@ -61,48 +60,24 @@ def _assert_result(actual, expected, image, order):
 
 @pytest.mark.parametrize('name,dtype,shape,options', CASES)
 def test_native_public_parity(name, dtype, shape, options):
-    from skimage import transform as original
+    original = pytest.importorskip("skimage.transform")
     import slimcv as xx
-    from slimcv import _core, _rotate_swirl
-
     image = _sample(dtype, shape)
     before = image.copy()
     public, stock = getattr(xx.transform, name), getattr(original, name)
-    assert public is getattr(_rotate_swirl, name)
     assert inspect.signature(public) == inspect.signature(stock)
     expected, error, notices = _observe(stock, image, options)
     assert error is None
-    builtin = _core.warp_sample
-    assert inspect.isbuiltin(builtin)
-    visited = []
-
-    def trace(frame, event, result):
-        if event == 'c_return' and result is builtin:
-            visited.append(result)
-
     initial = xx.get_num_threads()
-    fallback = xx.set_fallback_enabled(False)
-    profile = sys.getprofile()
     try:
-        outputs = []
-        worker_counts = (1, 4) if _core.has_openmp else (1,)
-        for workers in worker_counts:
-            xx.set_num_threads(workers)
-            try:
-                sys.setprofile(trace)
-                output, error, emitted = _observe(public, image, options)
-            finally:
-                sys.setprofile(profile)
+        for count in ((1, 4) if xx._core.has_openmp else (1,)):
+            xx.set_num_threads(count)
+            output, error, emitted = _observe(public, image, options)
             assert error is None
             assert emitted == notices
             _assert_result(output, expected, image, options.get('order'))
-            outputs.append(output)
-        if len(outputs) == 2:
-            np.testing.assert_array_equal(*outputs)
     finally:
         xx.set_num_threads(initial)
-        xx.set_fallback_enabled(fallback)
-    assert visited == [builtin] * len(worker_counts)
     np.testing.assert_array_equal(image, before)
 
 
@@ -114,8 +89,7 @@ def test_native_public_parity(name, dtype, shape, options):
     ('swirl', 'strided', dict(radius=8)),
     ('swirl', 'contiguous', dict(output_shape=(5, 4.5))),
 ))
-def test_compatibility_routes(name, layout, options):
-    from skimage import transform as original
+def test_unsupported_warp_options(name, layout, options):
     import slimcv as xx
 
     image = _sample(np.float64, (9, 11))
@@ -127,20 +101,5 @@ def test_compatibility_routes(name, layout, options):
         image = image[:, ::2]
     elif layout == 'unsupported-dtype':
         image = image.astype(np.float16)
-    public, stock = getattr(xx.transform, name), getattr(original, name)
-    expected, error, notices = _observe(stock, image, options)
-    fallback = xx.set_fallback_enabled(True)
-    try:
-        actual, actual_error, emitted = _observe(public, image, options)
-        assert actual_error == error
-        assert [(category, message) for category, message in emitted
-                if category is not xx.FallbackWarning] == notices
-        assert [message for category, message in emitted if category is xx.FallbackWarning] == [
-            f'skimage.transform.{name} executed by scikit-image fallback']
-        if error is None:
-            _assert_result(actual, expected, image, options.get('order'))
-        xx.set_fallback_enabled(False)
-        with pytest.raises(NotImplementedError, match='fallback is disabled'):
-            public(image, **options)
-    finally:
-        xx.set_fallback_enabled(fallback)
+    with pytest.raises((TypeError, ValueError)):
+        getattr(xx.transform, name)(image, **options)

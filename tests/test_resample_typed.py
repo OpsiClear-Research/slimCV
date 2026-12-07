@@ -1,7 +1,7 @@
-"""Typed native sampling stage; public resize/rescale is still pending."""
+"""Typed native sampling across NumPy storage layouts."""
 import numpy as np
 import pytest
-import scipy
+scipy = pytest.importorskip("scipy")
 from scipy import ndimage as ndi
 import slimcv as xx
 
@@ -14,10 +14,8 @@ IDENTITY = np.lib.NumpyVersion(scipy.__version__) >= '1.16.0'
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def configuration(request):
-    previous = xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
     xx.set_num_threads(1)
 
 

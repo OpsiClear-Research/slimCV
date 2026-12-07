@@ -1,38 +1,19 @@
-"""Native contracts for registered packages and private development candidates."""
-import importlib.util
-from pathlib import Path
-import sys
+"""Public resize and rescale pipeline contracts."""
 import warnings
 import numpy as np
 import pytest
-from skimage import transform as reference
+reference = pytest.importorskip("skimage.transform")
 import slimcv as xx
-from slimcv.coverage import native_functions
 
 
-def candidate_module():
-    name='slimcv._resize'
-    if 'transform.resize' in native_functions():
-        # The registered package is authoritative. Replacing its private
-        # module here would leave public aliases pointing at a different set
-        # of function objects and make test collection order observable.
-        return importlib.import_module(name)
-    path=Path(__file__).parents[1]/'python/slimcv/_resize.py'
-    loaded=sys.modules.get(name)
-    if loaded is not None and Path(loaded.__file__).resolve()==path.resolve():return loaded
-    spec=importlib.util.spec_from_file_location(name,path)
-    module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module)
-    return module
-
-
-candidate=candidate_module()
+candidate=xx.transform
 
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous);xx.set_num_threads(1)
+    xx.set_num_threads(1)
 
 
 def observe(function,*args,**kwargs):
@@ -119,9 +100,6 @@ def test_constant_scalar_validation(cval,target):
 @pytest.mark.parametrize('pattern',[[0.,-0.,1.,np.nan,-1.],[np.nan],[0.,-0.]])
 @pytest.mark.parametrize('mode',['reflect','constant'])
 def test_opposite_endian_half_identity(order,anti_aliasing,clip,preserve_range,pattern,mode):
-    if (candidate._scipy_profile()[1] and (order==0 or not preserve_range)
-            and not hasattr(xx._core,'resize_half_identity')):
-        pytest.skip('native Half identity helper pending; public registration remains gated')
     image=np.resize(np.asarray(pattern,np.float16),(3,5)).astype('>f2')
     options=dict(order=order,anti_aliasing=anti_aliasing,clip=clip,preserve_range=preserve_range,mode=mode)
     if anti_aliasing:options['anti_aliasing_sigma']=0
@@ -129,7 +107,7 @@ def test_opposite_endian_half_identity(order,anti_aliasing,clip,preserve_range,p
 
 
 def test_native_pipeline_does_not_call_python_image_algorithms(monkeypatch):
-    from scipy import ndimage
+    ndimage = pytest.importorskip("scipy.ndimage")
     image=np.arange(35,dtype=np.uint64).reshape(5,7)+2**53
     expected=reference.resize(image,(3,11),order=0,mode='constant',cval=.3,anti_aliasing=True)
     def forbidden(*args,**kwargs):raise AssertionError('Python image algorithm called')

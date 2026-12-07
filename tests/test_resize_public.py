@@ -3,9 +3,9 @@ import inspect
 import warnings
 import numpy as np
 import pytest
-import skimage as reference
+reference = pytest.importorskip("skimage")
 import slimcv as xx
-from slimcv.coverage import native_functions
+
 
 TYPES=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,
        np.uint64,np.int64,np.float16,np.float32,np.float64)
@@ -13,9 +13,9 @@ TYPES=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous);xx.set_num_threads(1)
+    xx.set_num_threads(1)
 
 
 def observe(function,*args,**kwargs):
@@ -43,10 +43,9 @@ def equivalent(expected,actual):
 
 
 def test_public_registry_and_signatures():
-    from slimcv._resize import resize,rescale
-    assert xx.transform.resize is resize and xx.transform.rescale is rescale
+    assert xx.transform is xx._core.transform
     for name in ('resize','rescale'):
-        assert 'transform.'+name in native_functions()
+        assert name in xx.transform.__all__
         assert inspect.signature(getattr(xx.transform,name))==inspect.signature(getattr(reference.transform,name))
 
 

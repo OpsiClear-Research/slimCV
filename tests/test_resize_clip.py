@@ -16,10 +16,8 @@ POLICY = 2 if not _replace_ties else 0 if _ignore_nan else 1
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def configuration(request):
-    previous = xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
     xx.set_num_threads(1)
 
 

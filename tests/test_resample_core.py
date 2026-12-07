@@ -1,11 +1,11 @@
-"""Private native zoom stage; public resize/rescale remains test-first pending.
+"""Native grid-mode zoom.
 
 The oracle is SciPy's grid-mode zoom, the stage called by scikit-image resize.
 These tests do not count the private stage as a completed scikit-image API.
 """
 import numpy as np
 import pytest
-import scipy
+scipy = pytest.importorskip("scipy")
 from scipy import ndimage as ndi
 
 import slimcv as xx
@@ -18,10 +18,8 @@ IDENTITY = np.lib.NumpyVersion(scipy.__version__) >= '1.16.0'
 
 @pytest.fixture(autouse=True, params=[1, 4])
 def configuration(request):
-    previous = xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
     xx.set_num_threads(1)
 
 
@@ -113,9 +111,8 @@ def test_native_pixel_stage_has_no_python_image_calls(monkeypatch):
     ('edge', 'nearest', 2), ('reflect', 'mirror', 3), ('symmetric', 'reflect', 0),
     ('wrap', 'wrap', 4)])
 def test_float64_resize_gaussian_and_zoom_stages(shape, target, order, mode, gaussian_mode, border):
-    # This verifies stage composition with the original resize's default AA;
-    # public dtype conversion and clipping remain separate pending work.
-    from skimage.transform import resize
+    # Exercise the Gaussian and zoom stages together with the default antialiasing.
+    resize = pytest.importorskip("skimage.transform").resize
     image = np.random.default_rng(1823).normal(size=shape)
     sigma = np.maximum(0, (np.divide(shape, target)-1)/2)
     filtered = xx.filters.gaussian(image, sigma, mode=gaussian_mode, cval=.3, preserve_range=True)

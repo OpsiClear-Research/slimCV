@@ -3,29 +3,19 @@ import warnings
 
 import numpy as np
 import pytest
-from skimage import transform as original
+original = pytest.importorskip("skimage.transform")
 import slimcv as xx
-from slimcv import _core, _warp
-from slimcv._compat import FallbackWarning
-from slimcv._geometric import AffineTransform
+from slimcv import _core
+from slimcv.transform import AffineTransform
 
 
 MODES = ('constant', 'edge', 'symmetric', 'reflect', 'wrap')
 
 
-@pytest.fixture(autouse=True)
-def strict():
-    previous = xx.set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        xx.set_fallback_enabled(previous)
-
-
 def test_public_signatures():
     for name in ('warp', 'warp_coords'):
         current = getattr(xx.transform, name)
-        assert current is getattr(_warp, name)
+        assert current is getattr(_core.transform, name)
         assert inspect.signature(current) == inspect.signature(getattr(original, name))
 
 
@@ -99,11 +89,11 @@ def test_native_dtype_alias_view_tag_and_subclass():
     params = tuple(matrix.flat)
     for outside in (tagged, long, subclass):
         assert _core.warp_sample(outside, (6, 10), 0, params, 1, 1, 0., True, False, False) is None
-        with pytest.raises(NotImplementedError, match='outside native coverage'):
+        with pytest.raises((ValueError, TypeError)):
             xx.transform.warp(outside, matrix)
 
 
-def test_read_only_noncontiguous_and_arbitrary_maps_fall_back():
+def test_read_only_noncontiguous_and_arbitrary_maps_raise():
     image = np.arange(100., dtype=np.float64).reshape(10, 10)
     readonly = image.copy()
     readonly.flags.writeable = False
@@ -112,29 +102,10 @@ def test_read_only_noncontiguous_and_arbitrary_maps_fall_back():
         return coords + [.25, 2.25]
 
     for array, transform in ((readonly, np.eye(3)), (image[:, ::2], np.eye(3)), (image, shift)):
-        with pytest.raises(NotImplementedError, match='outside native coverage'):
+        with pytest.raises((ValueError, TypeError)):
             xx.transform.warp(array, transform)
-    with pytest.raises(NotImplementedError, match='outside native coverage'):
+    with pytest.raises((ValueError, TypeError)):
         xx.transform.warp_coords(shift, (6, 5))
-    xx.set_fallback_enabled(True)
-    with pytest.warns(FallbackWarning):
-        result = xx.transform.warp(image, shift)
-    np.testing.assert_array_equal(result, original.warp(image, shift))
-
-
-def test_owned_homography_fallback_uses_stock_matrix_branch():
-    image = np.arange(100., dtype=np.float64).reshape(10, 10)[:, ::2]
-    params = np.array([[1., 0., .25], [0., 1., .4], [0., 0., 1.]])
-    model = AffineTransform(matrix=params)
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        xx.transform.warp(image, model, order=3)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(FallbackWarning):
-        result = xx.transform.warp(image, model, order=3)
-    np.testing.assert_array_equal(
-        result, original.warp(image, original.AffineTransform(matrix=params), order=3))
-
-
 def test_workers_have_identical_results():
     image = np.random.default_rng(3).random((513, 531))
     matrix = np.array([[1., -.04, -.7], [.03, 1., -.8], [.0002, .0001, 1.]])
