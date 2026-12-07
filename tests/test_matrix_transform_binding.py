@@ -145,3 +145,68 @@ def test_v2_does_not_run_array_protocol():
         def __array__(self,*args,**kwargs):calls.append('array');return np.ones((1,2))
     with pytest.raises(TypeError):backend.matrix_transform_run_v2(Coordinates(),np.eye(3),6)
     assert not calls
+
+
+
+def _ref_matrix_transform(coords, matrix):
+    hom = np.hstack((coords, np.ones((len(coords), 1))))
+    transformed = hom @ matrix.T
+    div = transformed[:, -1]
+    div = np.where(div == 0, np.finfo(float).eps, div)
+    return transformed[:, :-1] / div[:, None]
+
+
+def test_public_matrix_transform_identity_and_general():
+    from slimcv.transform import matrix_transform
+
+    coords = np.array([[1.0, 2.0], [3.5, -4.0], [0.25, 8.0]], dtype=np.float64)
+    eye = np.eye(3, dtype=np.float64)
+    np.testing.assert_allclose(matrix_transform(coords, eye), coords)
+
+    matrix = np.array([[0.2, 0.5, 0.3], [0.1, -0.4, 0.8], [0.02, 0.01, 1.0]], dtype=np.float64)
+    expected = _ref_matrix_transform(coords, matrix)
+    np.testing.assert_allclose(matrix_transform(coords, matrix), expected, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("exc_type", [OSError, TypeError])
+def test_matrix_transform_authenticate_probe_failure_falls_back(monkeypatch, exc_type):
+    from slimcv import _matrix_transform as mt
+
+    mt._authenticate_runtime.cache_clear()
+    try:
+        def failing_probe(*args, **kwargs):
+            raise exc_type("simulated ctypes probe failure")
+
+        monkeypatch.setattr(mt, "_loaded_blas", failing_probe)
+        assert mt._authenticate_runtime() is None
+
+        coords = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float64)
+        matrix = np.array([[0.3, 0.6, 0.1], [0.5, 0.2, 0.3], [0.05, 0.02, 1.0]], dtype=np.float64)
+        expected = _ref_matrix_transform(coords, matrix)
+        np.testing.assert_allclose(mt.matrix_transform(coords, matrix), expected, rtol=1e-13, atol=1e-13)
+    finally:
+        mt._authenticate_runtime.cache_clear()
+
+
+def test_windows_cdll_passes_str_path_when_loaded(monkeypatch):
+    import ctypes
+    from slimcv import _matrix_transform as mt
+
+    calls = []
+    orig_cdll = ctypes.CDLL
+
+    def spy_cdll(name, *args, **kwargs):
+        calls.append(name)
+        return orig_cdll(name, *args, **kwargs)
+
+    mt._authenticate_runtime.cache_clear()
+    try:
+        monkeypatch.setattr(mt.ctypes, "CDLL", spy_cdll)
+        mt._authenticate_runtime()
+        for name in calls:
+            if sys.platform == "win32":
+                assert isinstance(name, str) and len(name) > 0
+            else:
+                assert name is None or isinstance(name, str)
+    finally:
+        mt._authenticate_runtime.cache_clear()
