@@ -43,6 +43,13 @@ jobs:
           cmake --build build/sdk-consumer --config Release --parallel 2
           ctest --test-dir build/sdk-consumer --output-on-failure -C Release
 
+  cpp-asan-ubsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run the GCC ASan and UBSan native tests
+        run: python tools/verify.py --profile asan-ubsan
+
   python-wheel:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -94,15 +101,11 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $wheel = (Get-Item build/wheels/*.whl).FullName
           python -m pip install "$wheel" "scikit-image==0.26.0" "scipy>=1.11" "pytest>=8"
-      - name: Test wheel with native dispatch
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -m pytest -q tests/test_slimcv_packaging.py tests/test_api.py
-          python -m pytest -q tests/ --ignore=tests/test_slimcv_packaging.py --ignore=tests/test_api.py
-      - name: Test wheel with scalar dispatch
+      # Live PR checks collect the full suite once per dispatch mode in each wheel cell.
+      # Release replay uses tools/verify.py with --profile python-msvc or python-gcc13 and --receipt.
+      - name: Test live wheel with native dispatch
+        run: python -m pytest -q tests/
+      - name: Test live wheel with scalar dispatch
         env:
           SLIMCV_DISABLE_SIMD: '1'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -m pytest -q tests/test_slimcv_packaging.py tests/test_api.py
-          python -m pytest -q tests/ --ignore=tests/test_slimcv_packaging.py --ignore=tests/test_api.py
+        run: python -m pytest -q tests/

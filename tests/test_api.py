@@ -1,4 +1,5 @@
 """Public interchangeability, native dispatch, and per-function reference tests."""
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -151,7 +152,11 @@ VALUE_CASES = [
                   else ((13, 17), (31, 49))
                   if native.__name__.split('.', 1)[1] + '.' + name in _FINAL477_APIS
                   else ((1, 1), (3, 19), (519, 521)))
+    # default_call supplies fixed Bézier control points for every carrier.
+    if (native, name) != (xx.draw, 'bezier_curve') or (dtype, shape) == (np.uint8, (1, 1))
 ]
+
+_DIAMETER_REFERENCES = {}
 
 
 def test_registry_matches_per_function_tests():
@@ -531,6 +536,21 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
             getattr(native, name)(a)
         return
     args, options = default_call(api,a)
+    if api in ('morphology.diameter_opening', 'morphology.diameter_closing'):
+        digest = hashlib.sha256(a.tobytes()).digest()
+        key = (api, a.dtype.str, a.shape, digest, tuple(sorted(options.items())))
+        if key not in _DIAMETER_REFERENCES:
+            _DIAMETER_REFERENCES[key] = getattr(original, name)(*args, **options)
+        expected = _DIAMETER_REFERENCES[key]
+
+        err_before = np.geterr()
+        actual = getattr(native, name)(*args, **options)
+        assert hashlib.sha256(a.tobytes()).digest() == digest, f"{name} mutated its input"
+        assert np.geterr() == err_before, f"{name} changed NumPy's error policy"
+
+        assert actual.dtype == expected.dtype
+        assert_default_parity(api, np.dtype(dtype), actual, expected, image=a)
+        return
     if api in _OWNED_ARRAY_ENTRIES:
         stock = getattr(original, name)
         expected = stock(*args, **options)
