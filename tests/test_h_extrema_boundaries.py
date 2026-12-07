@@ -1,6 +1,8 @@
 """Additive pre-candidate H-extrema boundaries; old 468 cases are unchanged."""
 import itertools
 
+import pytest
+
 
 def cases():
     result = []
@@ -98,3 +100,69 @@ def observe(spec, legacy, function=None):
         return legacy.observe(spec, function)
     finally:
         legacy.fixture = previous
+
+
+def _numpy_h_extrema(image, h, minima):
+    """Use iterative geodesic dilation/erosion as an independent queue-free oracle."""
+    import numpy as np
+
+    if h > np.ptp(image):
+        return np.zeros_like(image, dtype=np.uint8)
+    if isinstance(h, (float, np.floating)) and image.dtype.kind in "iu":
+        if h % 1:
+            image = image.astype(float)
+        else:
+            h = image.dtype.type(h)
+    if h == 0:
+        raise ValueError("zero height")
+    if image.dtype.kind == "f":
+        resolution = 2*np.finfo(image.dtype).resolution*np.abs(image)
+        seed = image+h+resolution if minima else image-h-resolution
+    else:
+        low, high = int(np.iinfo(image.dtype).min), int(np.iinfo(image.dtype).max)
+        if minima:
+            seed = image+h
+            seed[image > high-h] = high
+        else:
+            seed = image-h
+            seed[image < h+low] = low
+    dt = np.float32 if image.dtype.kind == 'f' and image.itemsize <= 4 else np.float64
+    current, mask = seed.astype(dt), image.astype(dt)
+    for _ in range(image.size):
+        padded = np.pad(current, 1, mode='edge')
+        windows = np.lib.stride_tricks.sliding_window_view(padded, (3,)*image.ndim)
+        axes = tuple(range(image.ndim, 2*image.ndim))
+        value = np.maximum(mask,windows.min(axis=axes)) if minima else np.minimum(mask,windows.max(axis=axes))
+        if np.array_equal(current,value):
+            break
+        current = value
+    residue = current-image if minima else image-current
+    return (residue>=h).astype(np.uint8)
+
+
+
+
+@pytest.mark.parametrize("spec", cases(), ids=lambda spec: spec["id"])
+def test_public_h_extrema_boundary(spec):
+    import numpy as np
+    from slimcv import morphology as native
+
+    try:
+        from skimage import morphology as original
+    except ModuleNotFoundError as exc:
+        if exc.name != "skimage":
+            raise
+        original = None
+    name=spec['function']
+    image,height,_=fixture(spec,[])
+    with np.errstate(all='ignore'):
+        try:
+            expected = (getattr(original,name)(image,height) if original is not None
+                        else _numpy_h_extrema(image,height,name=="h_minima"))
+        except (ValueError,OverflowError) as error:
+            with pytest.raises(type(error)):
+                getattr(native,name)(image,height)
+        else:
+            actual=getattr(native,name)(image,height)
+            assert actual.dtype==np.uint8
+            np.testing.assert_array_equal(actual,expected)
