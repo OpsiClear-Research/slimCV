@@ -202,7 +202,7 @@ object masked(object result, object mask) {
         offsets.mutable_data()[2 * m.ndim() + axis] = 1;
         plans.append(nb::make_tuple(offsets, 1, true));
     }
-    object eroded = core().attr("morphology")(native(m), plans, 6, 6, 0., nb::none())[0];
+    object eroded = core().attr("_morphology_kernel")(native(m), plans, 6, 6, 0., nb::none())[0];
     auto broadcast=np().attr("broadcast_to")(eroded, result.attr("shape"));
     return np().attr("multiply")(result, broadcast);
 }

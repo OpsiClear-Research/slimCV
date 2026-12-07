@@ -273,6 +273,7 @@ def test_wide_count_conversion_matches_upstream(dtype):
         if name=='threshold_isodata':options['return_all']=True
         np.testing.assert_array_equal(getattr(xx.filters,name)(**options),getattr(original,name)(**options))
 
+@live_reference
 @pytest.mark.parametrize('name',['threshold_yen','threshold_isodata'])
 @pytest.mark.parametrize('size',[1,3])
 def test_histogram_cast_underflow_error(name,size):
@@ -327,6 +328,7 @@ def test_automatic_or_explicit_edges_are_accepted(name,bins):
     expected=getattr(original,name)(a,nbins=bins)
     np.testing.assert_array_equal(actual,expected)
 
+@live_reference
 @pytest.mark.parametrize('kind',['positive','zero','trimmed'])
 def test_isodata_single_bin_preserves_output_alias(kind):
     counts=np.array([1],dtype=np.float32)

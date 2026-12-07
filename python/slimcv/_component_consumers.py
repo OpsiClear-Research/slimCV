@@ -7,7 +7,7 @@ from functools import lru_cache,wraps
 import warnings
 import numpy as np
 from . import _core
-from ._components import label as _label
+from .morphology import label as _label
 
 # Keep the native integer scan only when the live public provider is NumPy's
 # unchanged implementation. A replacement np.max remains a live call even if

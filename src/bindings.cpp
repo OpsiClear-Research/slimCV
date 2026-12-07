@@ -1141,6 +1141,7 @@ NB_MODULE(_core, m) {
     wrap_module_functions_as_builtins(m);
 
     // Native nanobind API submodules (registered incrementally across Waves 1-3)
+    m.attr("_morphology_kernel") = m.attr("morphology");
     bind_api_morphology(m);
     bind_api_filters(m);
     bind_api_measure(m);

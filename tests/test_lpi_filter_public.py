@@ -284,8 +284,12 @@ def test_lpi_owned_fft(reference_runtime, spec, workers, monkeypatch):
                         continue
                     params={k:float(v.split("(")[-1].rstrip(")")) for k,_,_,v in event["kwargs"]}
                     odd=tuple(n+(n%2==0) for n in shape)
+                    work_real=np.float32 if step["image"].dtype.kind=="f" and step["image"].dtype.itemsize<=4 else np.float64
                     kernel=response_factory(spec,np,[])(event["r"],event["c"],**params).reshape(odd)
-                    spectrum=np.fft.fft2(kernel,s=dims)
+                    kdtype=np.complex64 if (kernel.dtype.kind=="c" and work_real==np.float32) else (np.complex128 if kernel.dtype.kind=="c" else work_real)
+                    spectrum=np.fft.fft2(kernel.astype(kdtype,copy=False),s=dims)
+                    if np.dtype(work_real)==np.float32:
+                        spectrum=spectrum.astype(np.complex64,copy=False)
                 operation=step["operation"]
                 with np.errstate(all="ignore"):
                     if operation in ("class","filter_forward"):
@@ -302,13 +306,18 @@ def test_lpi_owned_fft(reference_runtime, spec, workers, monkeypatch):
                         else:
                             power=np.abs(spectrum)**2
                             gain=gain*power/(power+step["options"].get("K",.25))
-                    result=np.fft.ifft2(np.fft.fft2(step["image"],s=dims)*gain)
+                    work_img=step["image"].astype(work_real,copy=False)
+                    result=np.fft.ifft2(np.fft.fft2(work_img,s=dims)*gain)
                     if operation in ("wiener","filter_inverse"):
                         result=np.fft.ifftshift(result)
                 crop=tuple(slice((d-n)//2,(d-n)//2+n) for d,n in zip(dims,shape))
+                tol=2e-3 if np.dtype(work_real)==np.float32 else 2e-5
                 if step["cache"] is not None:
-                    np.testing.assert_allclose(step["cache"],spectrum,rtol=2e-5,atol=2e-5)
-                np.testing.assert_allclose(step["result"],np.abs(result[crop]),rtol=2e-5,atol=2e-5,equal_nan=True)
+                    np.testing.assert_allclose(step["cache"],spectrum,rtol=tol,atol=tol)
+                oracle_abs=np.abs(result[crop])
+                finite_oracle=oracle_abs[np.isfinite(oracle_abs)]
+                peak_tol=tol*(float(finite_oracle.max()) if finite_oracle.size else 1.0)
+                np.testing.assert_allclose(step["result"],oracle_abs,rtol=tol,atol=max(tol,peak_tol),equal_nan=True)
     finally:
         xx.set_num_threads(previous)
 

@@ -130,3 +130,10 @@ void bind_api_color(nanobind::module_& m);
 void bind_api_morphology(nanobind::module_& m);
 void bind_api_filters(nanobind::module_& m);
 void bind_api_measure(nanobind::module_& m);
+
+// Wave 3 native nanobind submodule registrars
+void bind_api_transform(nanobind::module_& m);
+void bind_api_feature(nanobind::module_& m);
+void bind_api_segmentation(nanobind::module_& m);
+void bind_api_restoration(nanobind::module_& m);
+void bind_api_graph(nanobind::module_& m);

@@ -165,8 +165,12 @@ def test_nearly_constant_variance(name,value,dtype):
 def test_integer_window_area(name,dtype):
     a=np.arange(21,dtype=np.float32).reshape(3,7)
     window=(dtype(15),dtype(15))
-    np.testing.assert_allclose(getattr(xx.filters,name)(a,window_size=window),
-                               getattr(original,name)(a,window_size=(15,15)),rtol=1e-6)
+    expected = (
+        getattr(original, name)(a, window_size=(15, 15))
+        if original is not None
+        else local_formula(name, a, window_size=(15, 15))
+    )
+    np.testing.assert_allclose(getattr(xx.filters, name)(a, window_size=window), expected, rtol=1e-6)
 
 @live_reference
 @pytest.mark.parametrize('name',NAMES)

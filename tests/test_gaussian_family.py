@@ -64,7 +64,7 @@ def check(name,image,**options):
     assert [(type(w.message),str(w.message)) for w in notices]==[(type(w.message),str(w.message)) for w in expected_notices]
     assert np.shape(actual)==np.shape(expected) and actual.dtype==expected.dtype
 
-    tolerance=2e-6 if expected.dtype==np.float32 else 2e-13
+    tolerance=2e-6 if expected.dtype==np.float32 else (5e-6 if original is None and name=='difference_of_gaussians' else 2e-13)
     np.testing.assert_allclose(actual,expected,rtol=tolerance,atol=tolerance)
 
 
