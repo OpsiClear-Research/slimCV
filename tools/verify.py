@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from typing import Callable, Mapping, Sequence
 
@@ -119,6 +120,12 @@ def preflight_compiler(profile: str, which: Callable[[str], str | None] = shutil
         if major != 13:
             raise EnvironmentError(f"Expected GCC major version 13, got {out!r}")
         return f"{gxx} ({out})"
+    if profile == "asan-ubsan":
+        gxx = which("g++")
+        if sys.platform != "linux" or not gxx or not which("gcc"):
+            raise EnvironmentError("Profile 'asan-ubsan' requires Linux with gcc and g++ on PATH")
+        version = run([gxx, "-dumpfullversion"], capture_output=True, text=True, check=True).stdout.strip()
+        return f"{gxx} ({version})"
     if profile == "wasm":
         return "em++"
     raise ValueError(f"Unknown verification profile: {profile!r}")
@@ -134,6 +141,33 @@ def build_plan(
     """Construct a deterministic command plan scoped cleanly to repository root."""
     root = (root or repo_root()).resolve()
     sdk_flag = "ON" if install_sdk else "OFF"
+    if profile == "formal":
+        step = StepSpec("formal", (sys.executable, "formal/run_formal.py", "--all", "--require-tools",
+                                  "--receipt", "build/verify-receipts/formal-verify.json"), str(root))
+        return ProfilePlan(profile, root, None, None, None, None, None, (step,))
+
+    if profile == "asan-ubsan":
+        bdir = "build/asan-ubsan"
+        suites = (
+            "pixel_ops_native", "bezier_curve_native", "graph_algebra_proof",
+            "profile_coordinates_native", "fft_native", "resample_native",
+        )
+        steps = (
+            StepSpec("configure", (
+                "cmake", "-S", ".", "-B", bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+                "-DSLIMCV_BUILD_PYTHON=OFF", "-DBUILD_TESTING=ON", f"-DSLIMCV_INSTALL_SDK={sdk_flag}",
+                "-DCMAKE_CXX_COMPILER=g++", "-DCMAKE_C_COMPILER=gcc",
+                "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
+            ), str(root)),
+            StepSpec("build", ("cmake", "--build", bdir, "--parallel", "--target",
+                               *(f"test_{suite}" for suite in suites)), str(root)),
+            StepSpec("ctest", ("ctest", "--test-dir", bdir, "--output-on-failure", "--no-tests=error",
+                               "-R", "^(" + "|".join(suites) + ")"), str(root),
+                     env_set={"ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"},
+                     env_unset=("SLIMCV_DISABLE_SIMD",)),
+        )
+        return ProfilePlan(profile, root, root / bdir, "Ninja", "g++", None, None, steps)
+
     if profile == "msvc":
         bdir = root / "build" / "msvc"
         bdir_str = bdir.relative_to(root).as_posix()
@@ -246,6 +280,8 @@ def execute_plan(
                 "passed": passed,
             })
             if not passed:
+                print(f"{plan.profile}/{step.name} exited with {proc.returncode}", file=sys.stderr)
+                print(proc.stdout or "", proc.stderr or "", sep="\n", file=sys.stderr)
                 overall_ok = False
                 break
     finally:
@@ -278,7 +314,8 @@ def execute_plan(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="SlimCV verification profile planner")
-    parser.add_argument("--profile", required=True, choices=["msvc", "gcc13", "python-msvc", "python-gcc13", "wasm"])
+    parser.add_argument("--profile", required=True,
+                        choices=["msvc", "gcc13", "python-msvc", "python-gcc13", "wasm", "formal", "asan-ubsan"])
     parser.add_argument("--python-version", default="3.13", choices=SUPPORTED_PYTHON_VERSIONS)
     parser.add_argument("--install-sdk", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -296,7 +333,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         }, indent=2))
         return 0
 
-    comp_ver = preflight_compiler(args.profile)
+    comp_ver = preflight_compiler(args.profile) if plan.compiler_hint else "n/a"
     rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=plan.repo_root, capture_output=True, text=True).stdout.strip() or "unknown"
     receipt = execute_plan(plan, source_revision=rev, compiler_version=comp_ver, receipt_path=args.receipt)
     return 0 if receipt["status"] == "PASS" else 1

@@ -1,4 +1,5 @@
 """Exact parity for grayscale and binary morphology image operators."""
+import hashlib
 import warnings
 import numpy as np
 import pytest
@@ -12,6 +13,8 @@ NAMES=('erosion','dilation','opening','closing','white_tophat','black_tophat',
 assert set(NAMES)<=set(xx.morphology.__all__)
 DTYPES=['bool','uint8','int8','uint16','int16','uint32','int32','uint64','int64','float32','float64']
 pytestmark=pytest.mark.filterwarnings('ignore:.*is deprecated since version 0.26:FutureWarning')
+_REFERENCE_OUTPUTS = {}
+_MAX_REFERENCE_OUTPUTS = 1024
 
 
 @pytest.fixture(autouse=True,params=[1,4])
@@ -31,11 +34,31 @@ def sample(dtype,shape):
     return a.astype(dtype)
 
 
-def compare(name,a,**kwargs):
-    expected=getattr(reference,name)(a,**kwargs)
-    actual=getattr(xx.morphology,name)(a,**kwargs)
-    assert actual.dtype==expected.dtype
-    np.testing.assert_array_equal(actual,expected)
+def _option_key(value):
+    if isinstance(value, np.ndarray):
+        return value.dtype.str, value.shape, value.strides, hashlib.sha256(value.tobytes()).digest()
+    if isinstance(value, (tuple, list)):
+        return tuple(_option_key(item) for item in value)
+    return value
+
+
+def compare(name, a, **kwargs):
+    digest = hashlib.sha256(a.tobytes()).digest()
+    options = tuple((key, _option_key(value)) for key, value in sorted(kwargs.items()))
+    key = (name, a.dtype.str, a.shape, a.strides, digest, options)
+    if key not in _REFERENCE_OUTPUTS:
+        expected = getattr(reference, name)(a, **kwargs)
+        if len(_REFERENCE_OUTPUTS) == _MAX_REFERENCE_OUTPUTS:
+            _REFERENCE_OUTPUTS.pop(next(iter(_REFERENCE_OUTPUTS)))
+        _REFERENCE_OUTPUTS[key] = expected
+    expected = _REFERENCE_OUTPUTS[key]
+
+    err_before = np.geterr()
+    actual = getattr(xx.morphology, name)(a, **kwargs)
+    assert hashlib.sha256(a.tobytes()).digest() == digest, f"{name} mutated its input"
+    assert np.geterr() == err_before, f"{name} changed NumPy's error policy"
+    assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.parametrize('name',NAMES)

@@ -1,0 +1,49 @@
+[project]
+name = "slimcv"
+root = "."
+
+[structural]
+lean_dir = "formal/lean"
+axioms_file = "SlimCVProofs/AxiomsCheck.lean"
+
+[[structural.pins]]
+path = "src/execution.cpp"
+start_marker = "const auto id = static_cast<std::size_t>(omp_get_thread_num());"
+end_marker = "fn(ctx, begin, begin + block + (id < extra), id);"
+sha256 = "bf46300db39b577d9d4ecca0524b1de88b674f160ebd74a36c3909d8a8053624"
+bytes = 569
+lean_module = "SlimCVProofs/PartitionOmp.lean"
+
+[[structural.pins]]
+path = "src/pixel_ops.cpp"
+start_marker = "void check_overlap("
+end_marker = "throw std::invalid_argument(\"pixel operation buffers overlap\");\n    }\n}"
+sha256 = "1a101f28c4d96cf3ea323165e3d5074dcba1099eaaedc1fa7c88064d9fec3311"
+bytes = 582
+lean_module = "SlimCVProofs/CheckOverlap.lean"
+
+[refinement]
+scripts = [
+  "formal/smt/verify_resize_cast.py",
+  "formal/smt/verify_fft_angle.py",
+  "formal/smt/verify_simd_equiv.py",
+]
+require_negative_controls = 3
+
+[boundary]
+commands = [
+  ["{python}", "-m", "pytest", "-q", "tests/test_repo_contracts.py", "tests/test_formal_runner.py", "tests/test_verify_tool.py"],
+]
+
+[boundary.sanitizer]
+command = ["bash", "-c", """
+cmake -S . -B "{tmpdir}/asan" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DSLIMCV_BUILD_PYTHON=OFF -DBUILD_TESTING=ON -DSLIMCV_INSTALL_SDK=OFF \
+  -DCMAKE_CXX_COMPILER=g++ -DCMAKE_C_COMPILER=gcc \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" && \
+cmake --build "{tmpdir}/asan" --parallel --target test_pixel_ops_native test_bezier_curve_native \
+  test_graph_algebra_proof test_profile_coordinates_native && \
+ctest --test-dir "{tmpdir}/asan" --output-on-failure \
+  -R "^(pixel_ops_native|bezier_curve_native|graph_algebra_proof|profile_coordinates_native)"
+"""]
+env = { ASAN_OPTIONS = "detect_leaks=0", UBSAN_OPTIONS = "print_stacktrace=1:halt_on_error=1" }
