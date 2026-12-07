@@ -1137,4 +1137,6 @@ NB_MODULE(_core, m) {
     });
 
     wrap_module_functions_as_builtins(m);
+
+    // Native nanobind API submodules (registered incrementally across Waves 1-3)
 }

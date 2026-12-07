@@ -289,7 +289,6 @@ from ._fisher_vector import fisher_vector, learn_gmm
 from ._gray_texture import graycomatrix, graycoprops
 from ._orb import ORB
 from ._peak_local_max import corner_peaks, corner_subpix, peak_local_max
-from ._plot_matched_features import plot_matched_features
 from ._sift import SIFT
 
 __all__ += [
@@ -298,5 +297,5 @@ __all__ += [
     'corner_orientations', 'corner_peaks', 'corner_subpix', 'daisy',
     'fisher_vector', 'graycomatrix', 'graycoprops', 'hog', 'learn_gmm',
     'local_binary_pattern', 'match_template', 'multiblock_lbp',
-    'multiscale_basic_features', 'peak_local_max', 'plot_matched_features',
+    'multiscale_basic_features', 'peak_local_max',
 ]

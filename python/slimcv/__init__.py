@@ -1,10 +1,19 @@
-"""Native kernels and explicit scikit-image compatibility dispatch."""
+"""Native C++ image processing kernels with thin nanobind API bindings."""
 from importlib import import_module as _import_module
+import sys as _sys
 
 from ._core import set_num_threads, get_num_threads, has_avx2
+from . import _core
 from ._compat import set_fallback_enabled, FallbackWarning
 from ._namespace import install as _install_namespaces
 _install_namespaces()
+
+_NATIVE_SUBMODULES = ()
+for _subname in _NATIVE_SUBMODULES:
+    _submod = getattr(_core, _subname)
+    globals()[_subname] = _submod
+    _sys.modules[f'{__name__}.{_subname}'] = _submod
+
 from . import filters, color, util
 # Export native convenience aliases from the same lists used by the modules.
 # This prevents new native entries from becoming unresolved wildcard exports.
@@ -16,7 +25,7 @@ __all__ = filters.__all__ + color.__all__ + util.__all__ + [
     'filters', 'color', 'util', 'set_num_threads', 'get_num_threads', 'has_avx2',
     'set_fallback_enabled', 'FallbackWarning', '__version__']
 
-_COMPAT_MODULES = ('data', 'draw', 'exposure', 'feature', 'future', 'graph', 'io', 'measure',
+_COMPAT_MODULES = ('data', 'draw', 'exposure', 'feature', 'graph', 'measure',
                    'metrics', 'morphology', 'registration', 'restoration', 'segmentation', 'transform')
 __all__ += list(_COMPAT_MODULES)
 

@@ -11,13 +11,11 @@ NATIVE_FUNCTIONS = {
     'filters.rank': ('minimum','maximum','mean','sum','pop','gradient','median','modal','entropy','autolevel','equalize','enhance_contrast','threshold','geometric_mean','noise_filter','subtract_mean','windowed_histogram','autolevel_percentile','enhance_contrast_percentile','gradient_percentile','mean_percentile','pop_percentile','subtract_mean_percentile','threshold_percentile','sum_percentile','percentile','mean_bilateral','pop_bilateral','sum_bilateral','otsu','majority'),
     'filters.rank.bilateral': ('mean_bilateral','pop_bilateral','sum_bilateral'),
     'filters.rank.generic': ('minimum','maximum','mean','sum','pop','gradient','median','modal','entropy','autolevel','equalize','enhance_contrast','threshold','geometric_mean','noise_filter','subtract_mean','windowed_histogram','otsu','majority'),
-    'future': ('fit_segmenter', 'manual_lasso_segmentation', 'manual_polygon_segmentation', 'predict_segmenter'),
-    'graph': ('central_pixel', 'cut_normalized', 'cut_threshold', 'merge_hierarchical', 'pixel_graph', 'rag_boundary', 'rag_mean_color', 'route_through_array', 'shortest_path', 'show_rag'),
-    'io': ('concatenate_images', 'imread', 'imread_collection', 'imread_collection_wrapper', 'imsave', 'load_sift', 'load_surf', 'pop', 'push'),
+    'graph': ('central_pixel', 'cut_normalized', 'cut_threshold', 'merge_hierarchical', 'pixel_graph', 'rag_boundary', 'rag_mean_color', 'route_through_array', 'shortest_path'),
     'measure': ('regionprops','regionprops_table','subdivide_polygon','approximate_polygon','blur_effect','profile_line','mesh_surface_area','points_in_poly','grid_points_in_poly','euler_number','perimeter','perimeter_crofton','block_reduce','shannon_entropy','moments_coords','moments_coords_central','moments','moments_central','centroid','inertia_tensor','inertia_tensor_eigvals','moments_normalized','moments_hu','label','intersection_coeff','manders_coloc_coeff','manders_overlap_coeff','pearson_corr_coeff','find_contours','marching_cubes','ransac'),
     'metrics': ('mean_squared_error','normalized_root_mse','peak_signal_noise_ratio','normalized_mutual_information','adapted_rand_error','contingency_table','variation_of_information','structural_similarity','hausdorff_distance','hausdorff_pair'),
     'feature': ('hessian_matrix_eigvals','structure_tensor_eigenvalues','structure_tensor','corner_harris','corner_shi_tomasi','corner_foerstner','corner_kitchen_rosenfeld','corner_moravec','hessian_matrix','shape_index','hessian_matrix_det','draw_multiblock_lbp','draw_haar_like_feature','haar_like_feature','haar_like_feature_coord','match_descriptors',
-                'corner_fast','corner_orientations','graycomatrix','graycoprops','canny','peak_local_max','corner_peaks','corner_subpix','blob_dog','blob_log','blob_doh','hog','daisy','local_binary_pattern','multiblock_lbp','match_template','multiscale_basic_features','plot_matched_features','fisher_vector','learn_gmm'),
+                'corner_fast','corner_orientations','graycomatrix','graycoprops','canny','peak_local_max','corner_peaks','corner_subpix','blob_dog','blob_log','blob_doh','hog','daisy','local_binary_pattern','multiblock_lbp','match_template','multiscale_basic_features','fisher_vector','learn_gmm'),
     'transform': ('frt2','ifrt2','integral_image','integrate','downscale_local_mean','resize','rescale','matrix_transform','order_angles_golden_ratio','pyramid_reduce','pyramid_expand','pyramid_gaussian','pyramid_laplacian','hough_circle','hough_line','hough_line_peaks','hough_circle_peaks','hough_ellipse','probabilistic_hough_line',
                   'resize_local_mean','warp','warp_coords','rotate','swirl','warp_polar','estimate_transform','radon','iradon','iradon_sart'),
     'morphology': ('label','remove_small_objects','remove_small_holes','remove_objects_by_distance','footprint_rectangle','diamond','disk','ball','mirror_footprint','pad_footprint',
@@ -39,9 +37,9 @@ NATIVE_FUNCTIONS = {
     'filters': ('window','filter_forward','filter_inverse','wiener','butterworth','frangi','hessian','meijering','sato','gabor','gabor_kernel','gaussian', 'difference_of_gaussians', 'unsharp_mask', 'sobel', 'sobel_h', 'sobel_v', 'prewitt', 'prewitt_h',
                 'prewitt_v', 'scharr', 'scharr_h', 'scharr_v', 'threshold_mean', 'threshold_otsu',
                 'threshold_yen', 'threshold_triangle', 'threshold_isodata', 'threshold_minimum', 'threshold_li', 'threshold_multiotsu',
-                'threshold_niblack','threshold_sauvola','threshold_local','rank_order','apply_hysteresis_threshold','correlate_sparse','median','farid','farid_h','farid_v','laplace','roberts','roberts_pos_diag','roberts_neg_diag','try_all_threshold'),
+                'threshold_niblack','threshold_sauvola','threshold_local','rank_order','apply_hysteresis_threshold','correlate_sparse','median','farid','farid_h','farid_v','laplace','roberts','roberts_pos_diag','roberts_neg_diag'),
     'util': ('slice_along_axes','view_as_blocks','view_as_windows','crop','regular_grid','montage', 'regular_seeds', 'unique_rows', 'label_points', 'map_array', 'compare_images', 'invert', 'img_as_float', 'img_as_float32', 'img_as_float64', 'img_as_ubyte',
-             'img_as_uint', 'img_as_int', 'img_as_bool', 'dtype_limits','random_noise','apply_parallel','lookfor'),
+             'img_as_uint', 'img_as_int', 'img_as_bool', 'dtype_limits','random_noise'),
 }
 
 

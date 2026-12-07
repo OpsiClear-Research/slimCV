@@ -48,7 +48,7 @@ class _UpstreamNamespaces(MetaPathFinder, Loader):
 
 
 _PUBLIC_MODULES = frozenset(('color', 'data', 'draw', 'exposure', 'feature', 'filters',
-    'future', 'graph', 'io', 'measure', 'metrics', 'morphology', 'registration',
+    'graph', 'measure', 'metrics', 'morphology', 'registration',
     'restoration', 'segmentation', 'transform', 'util'))
 
 

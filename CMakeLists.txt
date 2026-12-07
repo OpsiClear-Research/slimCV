@@ -416,7 +416,7 @@ if(SLIMCV_BUILD_PYTHON)
     target_sources(_core PRIVATE src/bind_window.cpp src/bind_color_status.cpp)
     target_sources(_core PRIVATE src/bind_moments.cpp src/bind_moments_derived.cpp)
     if(MSVC)
-        target_compile_options(_core PRIVATE /Zc:inline /Gy /Gw $<$<NOT:$<CONFIG:Debug>>:/O1>)
+        target_compile_options(_core PRIVATE /bigobj /Zc:inline /Gy /Gw $<$<NOT:$<CONFIG:Debug>>:/O1>)
         set_property(SOURCE src/bindings.cpp src/bind_li.cpp src/bind_graph_paths.cpp src/bind_graph_rag.cpp
             src/bind_draw_multiblock_lbp.cpp
             APPEND PROPERTY COMPILE_OPTIONS $<$<NOT:$<CONFIG:Debug>>:/O2;/Ot>)

@@ -7,7 +7,7 @@ from ._graph_paths import (
 
 _RAG_EXPORTS = (
     'RAG', 'central_pixel', 'cut_normalized', 'cut_threshold',
-    'merge_hierarchical', 'rag_boundary', 'rag_mean_color', 'show_rag',
+    'merge_hierarchical', 'rag_boundary', 'rag_mean_color',
 )
 
 # Public compatibility submodules are resolved by the policy-aware importer.
@@ -17,7 +17,7 @@ __all__ = [
     'MCP', 'MCP_Connect', 'MCP_Flexible', 'MCP_Geometric', 'RAG',
     'central_pixel', 'cut_normalized', 'cut_threshold', 'merge_hierarchical',
     'pixel_graph', 'rag_boundary', 'rag_mean_color', 'route_through_array',
-    'shortest_path', 'show_rag',
+    'shortest_path',
 ]
 
 
