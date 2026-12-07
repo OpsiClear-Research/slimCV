@@ -110,3 +110,47 @@ def benchmark_cases():
                'extreme-float16', 'extreme-float32', 'integer-inexact-uint64',
                'constant-(2, 3)', 'one-constant', 'custom-bins-edges'}
     return [case for case in cases() if case['timed'] or case['id'] in adverse]
+
+
+def test_public_nmi_corpus():
+    import warnings
+    import numpy as np
+    from slimcv.metrics import normalized_mutual_information
+    try:
+        from skimage.metrics import normalized_mutual_information as stock
+    except ModuleNotFoundError:
+        stock = None
+
+    def oracle(a, b, bins):
+        if a.ndim != b.ndim:
+            raise ValueError("different ranks")
+        shape = np.maximum(a.shape, b.shape)
+        def pad(x):
+            return np.pad(x, [(0,int(s-d)) for s,d in zip(shape,x.shape)]).ravel() if x.shape != tuple(shape) else x.ravel()
+        h, _ = np.histogramdd([pad(a),pad(b)], bins=bins, density=True)
+        def entropy(p):
+            p = p / p.sum()
+            return -np.sum(p*np.log(np.where(p > 0,p,1)))
+        return (entropy(h.sum(axis=0))+entropy(h.sum(axis=1)))/entropy(h.ravel())
+
+    import pytest
+    for case in cases():
+        a,b = map(np.asarray, (case['image0'],case['image1']))
+        bins = case['bins']
+        with np.errstate(all='ignore'), warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            if a.dtype.kind in 'cO':
+                with pytest.raises((TypeError,ValueError)):
+                    normalized_mutual_information(a,b,bins=bins)
+                continue
+            try:
+                expected = (stock or oracle)(a,b,bins=bins)
+            except (TypeError, ValueError, IndexError):
+                if case['id'] == 'index-protocol':
+                    expected = oracle(a,b,7)
+                else:
+                    with pytest.raises((ValueError,TypeError,IndexError)):
+                        normalized_mutual_information(a,b,bins=bins)
+                    continue
+            actual = normalized_mutual_information(a,b,bins=bins)
+            np.testing.assert_allclose(actual,expected,rtol=2e-12,atol=2e-12,err_msg=case['id'])

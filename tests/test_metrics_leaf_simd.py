@@ -1,8 +1,4 @@
-"""Exact speculative leaf equivalence to the frozen pre-optimization core.
-
-The private adapter uses unchanged Python wrappers; no operation is timed.
-Production proof must separately validate the actual complete module.
-"""
+"""Compare reduction stages with a frozen core or the native capture path."""
 import importlib.util
 import os
 from pathlib import Path
@@ -22,10 +18,10 @@ if os.environ.get('SLIMCV_METRICS_PROVEN_BASELINE'):
 
 @pytest.fixture(autouse=True,params=[1,4])
 def workers(request):
-    previous=helpers.native._core.get_num_threads()
-    helpers.native._core.set_num_threads(request.param)
+    previous=helpers.xx._core.get_num_threads()
+    helpers.xx._core.set_num_threads(request.param)
     yield
-    helpers.native._core.set_num_threads(previous)
+    helpers.xx._core.set_num_threads(previous)
 
 def bits(value):
     if isinstance(value,tuple):return tuple(bits(item) for item in value)
@@ -36,10 +32,8 @@ def bits(value):
 @pytest.mark.parametrize('layout',['C','step','reverse'])
 @pytest.mark.parametrize('pattern',['finite','zero-ties','nonfinite'])
 def test_exact_leaf_tree_buffer_equivalence(dtype,layout,pattern):
-    # Baseline module is the previously sealed complete product. Its metrics
-    # sources precede this optimization; private and baseline worker states
-    # are independent, so the baseline is held at one worker explicitly.
-    if baseline is not helpers.native._core:baseline.set_num_threads(1)
+    # A separately loaded core has its own worker budget.
+    if baseline is not helpers.xx._core:baseline.set_num_threads(1)
     for size in (1,3,4,7,8,9,15,16,17,31,32,33,63,64,65,127,128,129,255,257,8193):
         rng=np.random.default_rng(319+size)
         if dtype is np.bool_:
@@ -62,9 +56,9 @@ def test_exact_leaf_tree_buffer_equivalence(dtype,layout,pattern):
                 # After integration, the ordinary installed module may be
                 # the candidate itself. Its flagged scalar replay then serves
                 # as the oracle instead of comparing the fast path to itself.
-                oracle_capture=True if baseline is helpers.native._core else capture
+                oracle_capture=True if baseline is helpers.xx._core else capture
                 expected=baseline.metrics_reduce(a,b,dtype is np.float32,mode,oracle_capture,False)
-                actual=helpers.native._core.metrics_reduce(a,b,dtype is np.float32,mode,capture,False)
+                actual=helpers.xx._core.metrics_reduce(a,b,dtype is np.float32,mode,capture,False)
                 assert actual.keys()==expected.keys()
                 assert {k:bits(v) for k,v in actual.items()}=={k:bits(v) for k,v in expected.items()}
         assert before==(a.tobytes(),b.tobytes())

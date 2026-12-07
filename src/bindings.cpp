@@ -1146,4 +1146,6 @@ NB_MODULE(_core, m) {
     bind_api_registration(m);
     bind_api_draw(m);
     bind_api_data(m);
+    bind_api_metrics(m);
+    bind_api_color(m);
 }

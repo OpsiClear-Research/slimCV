@@ -8,7 +8,7 @@ from ._compat import set_fallback_enabled, FallbackWarning
 from ._namespace import install as _install_namespaces
 _install_namespaces()
 
-_NATIVE_SUBMODULES = ('util', 'exposure', 'registration', 'draw', 'data')
+_NATIVE_SUBMODULES = ('color', 'data', 'draw', 'exposure', 'metrics', 'registration', 'util')
 for _subname in _NATIVE_SUBMODULES:
     _submod = getattr(_core, _subname)
     globals()[_subname] = _submod
@@ -22,11 +22,11 @@ globals().update({name: getattr(module, name)
 
 __version__ = "0.1.0"
 __all__ = list(filters.__all__) + list(color.__all__) + list(util.__all__) + [
-    'filters', 'color', 'set_num_threads', 'get_num_threads', 'has_avx2',
+    'filters', 'set_num_threads', 'get_num_threads', 'has_avx2',
     'set_fallback_enabled', 'FallbackWarning', '__version__']
 
 _COMPAT_MODULES = ('feature', 'graph', 'measure',
-                   'metrics', 'morphology', 'restoration', 'segmentation', 'transform')
+                   'morphology', 'restoration', 'segmentation', 'transform')
 __all__ += list(_NATIVE_SUBMODULES) + list(_COMPAT_MODULES)
 
 

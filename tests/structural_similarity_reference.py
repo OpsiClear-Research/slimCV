@@ -8,9 +8,6 @@ from pathlib import Path
 import platform
 
 import numpy as np
-import scipy
-import skimage
-from skimage.metrics import structural_similarity
 
 # The uniform passes, products and moment/map arithmetic keep the upstream
 # working dtype. The final mean sums in float64 in a different order. Allow
@@ -49,6 +46,9 @@ def sha256(path):
 
 
 def main():
+    import scipy
+    import skimage
+    from skimage.metrics import structural_similarity
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()

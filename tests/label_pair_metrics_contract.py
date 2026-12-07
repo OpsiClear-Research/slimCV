@@ -52,7 +52,7 @@ def cases():
     return rows
 
 
-def fixture(spec,np):
+def fixture(spec,np,*,native=False):
     assert spec in cases()
     def image(values,shape):
         value=np.array(values,dtype=spec['dtype']).reshape(shape)
@@ -66,15 +66,22 @@ def fixture(spec,np):
     buffers={'truth':truth,'test':test};options={}
     name=spec['api'].split('.')[1]
     if name=='contingency_table':
-        options=dict(ignore_labels=spec.get('ignore'),normalize=spec.get('normalize',False),sparse_type=spec.get('sparse_type','matrix'))
+        options=dict(ignore_labels=spec.get('ignore'),normalize=spec.get('normalize',False))
+        if native:
+            options['sparse'] = True
+        else:
+            options['sparse_type'] = spec.get('sparse_type','matrix')
     else:
         options['ignore_labels']=tuple(spec.get('ignore',[0]if name=='adapted_rand_error'else[]))
         if name=='adapted_rand_error':options['alpha']=spec.get('alpha',.5)
     if 'table'in spec:
-        import scipy.sparse as sparse
         data=np.array([1.,2.,3.,0.]);indices=np.array([1,0,1,2],dtype=np.int32);indptr=np.array([0,2,4],dtype=np.int32)
         if spec['table']=='normalized-array':data=np.array([.125,.25,.625,0.])
-        constructor=sparse.csr_matrix if spec['table']=='counts-matrix'else sparse.csr_array
-        table=constructor((data,indices,indptr),shape=(2,3),copy=False)
+        if native:
+            table = (data, indices, indptr, (2,3))
+        else:
+            import scipy.sparse as sparse
+            constructor=sparse.csr_matrix if spec['table']=='counts-matrix'else sparse.csr_array
+            table=constructor((data,indices,indptr),shape=(2,3),copy=False)
         options['table']=table;buffers.update(table_data=data,table_indices=indices,table_indptr=indptr)
     return ((None,None)if spec.get('images_none')else(truth,test)),options,buffers

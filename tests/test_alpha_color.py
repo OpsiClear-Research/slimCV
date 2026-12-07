@@ -2,17 +2,54 @@
 import warnings
 import numpy as np
 import pytest
-from skimage import color as original
+from test_color_transforms import float_image
 import slimcv as xx
+
+class AlphaReference:
+    @staticmethod
+    def rgba2rgb(image, background=(1,1,1), *, channel_axis=-1):
+        if not isinstance(channel_axis, int):
+            raise TypeError("channel_axis must be an integer")
+        a = np.moveaxis(float_image(image), channel_axis, -1)
+        bg = np.asarray(background, dtype=a.dtype).ravel()
+        if bg.size != 3 or np.any((bg < 0) | (bg > 1)):
+            raise ValueError("invalid background")
+        result = np.clip((1-a[...,3:]) * bg + a[...,3:] * a[...,:3], 0, 1)
+        return np.moveaxis(result, -1, channel_axis)
+
+    @staticmethod
+    def gray2rgb(image, *, channel_axis=-1):
+        return np.stack([image]*3, axis=channel_axis)
+
+    @staticmethod
+    def gray2rgba(image, alpha=None, *, channel_axis=-1):
+        a = np.asarray(image)
+        if alpha is None:
+            alpha = np.iinfo(a.dtype).max if a.dtype.kind in 'iu' else 1
+        with np.errstate(over='ignore', under='ignore'):
+            opacity = np.asarray(alpha).astype(a.dtype)
+        if not np.array_equal(opacity, alpha):
+            warnings.warn(f'alpha cannot be safely cast to image dtype {a.dtype.name}')
+        try:
+            opacity = np.broadcast_to(opacity, a.shape)
+        except ValueError as e:
+            raise ValueError('alpha.shape must match image.shape') from e
+        return np.stack([a,a,a,opacity], axis=channel_axis)
+
+
+try:
+    from skimage import color as original
+except ModuleNotFoundError:
+    original = AlphaReference()
 
 REAL=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float32,np.float64)
 COPY=REAL+(np.float16,np.complex64,np.complex128)
 
 @pytest.fixture(autouse=True,params=[1,4])
 def native(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous);xx.set_num_threads(1)
+    xx.set_num_threads(1)
 
 
 def check(name,image,*args,**kwargs):
@@ -149,7 +186,7 @@ def test_alpha_missing_values_warn(dtype):
     if kind=='c':a=np.ones((5,7),dtype=dtype);alpha=a.copy();alpha[2,3]=np.nan+1j
     else:
         a=np.arange(35,dtype=np.int64).reshape(5,7).astype(dtype)
-        alpha=a.copy();alpha[2,3]=np.datetime64('NaT') if kind=='M' else np.timedelta64('NaT')
+        alpha=a.copy();alpha[2,3]=np.datetime64('NaT','ns') if kind=='M' else np.timedelta64('NaT','ns')
     check('gray2rgba',a,alpha)
 
 @pytest.mark.parametrize('name',['gray2rgb','gray2rgba','rgba2rgb'])
@@ -168,28 +205,24 @@ def test_rgba_genuine_planar_storage(dtype):
     check('rgba2rgb',planar,channel_axis=0)
 
 @pytest.mark.parametrize('name',['gray2rgb','gray2rgba','rgba2rgb'])
-def test_unsupported_classes_are_explicit(name):
-    a=np.ma.array(np.ones((5,7,4) if name=='rgba2rgb' else (5,7),dtype=np.float32))
-    with pytest.raises(NotImplementedError):getattr(xx.color,name)(a)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):actual=getattr(xx.color,name)(a)
-    expected=getattr(original,name)(a)
-    assert type(actual) is type(expected)
+def test_array_subclasses(name):
+    a = np.ma.array(np.ones((5,7,4) if name == 'rgba2rgb' else (5,7), dtype=np.float32))
+    actual = getattr(xx.color,name)(a)
+    expected = getattr(original,name)(np.asarray(a))
     np.testing.assert_array_equal(actual,expected)
+
 
 @pytest.mark.parametrize('dtype',[np.uint8,np.float32,np.float64])
 def test_alpha_broadcast_shape_error_preserves_prior_warning(dtype):
     a=np.ones((5,7),dtype=dtype);alpha=np.full((3,4),.3)
-    xx.set_fallback_enabled(True)
-    # A differently typed non-scalar alpha is outside the native casting path.
-    # Its upstream warning and shape error remain visible through fallback.
+    # Casting precedes the shape check for a broadcast alpha.
     with warnings.catch_warnings(record=True) as notices:
         warnings.simplefilter('always')
         with pytest.raises(ValueError,match='alpha.shape must match image.shape'):xx.color.gray2rgba(a,alpha)
     with warnings.catch_warnings(record=True) as expected_notices:
         warnings.simplefilter('always')
         with pytest.raises(ValueError,match='alpha.shape must match image.shape'):original.gray2rgba(a,alpha)
-    actual=[(type(w.message),str(w.message)) for w in notices if not isinstance(w.message,xx.FallbackWarning)]
+    actual=[(type(w.message),str(w.message)) for w in notices]
     assert actual==[(type(w.message),str(w.message)) for w in expected_notices]
 
 

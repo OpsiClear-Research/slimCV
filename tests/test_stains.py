@@ -2,21 +2,53 @@
 import warnings
 import numpy as np
 import pytest
-from skimage import color as original
+from test_color_transforms import float_image
 import slimcv as xx
-from slimcv.coverage import parity_tolerance
+
 
 NAMES=('separate_stains','combine_stains','rgb2hed','hed2rgb')
 DTYPES=('bool','uint8','int8','uint16','int16','uint32','int32','uint64','int64','float32','float64')
 FAMILIES=('hed','hdx','fgx','bex','rbd','gdx','hax','bro','bpx','ahx','hpx')
 
 
+class StainReference:
+    def __getattr__(self, name):
+        return getattr(xx.color, name)
+
+    @staticmethod
+    def separate_stains(image, matrix, *, channel_axis=-1):
+        axis = -1 if channel_axis is None else channel_axis
+        axis = axis[0] if isinstance(axis, tuple) else axis
+        a = float_image(np.moveaxis(image, axis, -1))
+        result = np.maximum((np.log(np.maximum(a,1e-6)) / np.log(1e-6)) @ matrix, 0)
+        return np.moveaxis(result, -1, axis)
+
+    @staticmethod
+    def combine_stains(image, matrix, *, channel_axis=-1):
+        axis = -1 if channel_axis is None else channel_axis
+        axis = axis[0] if isinstance(axis, tuple) else axis
+        a = float_image(np.moveaxis(image, axis, -1))
+        result = np.clip(np.exp(-(a * -np.log(1e-6) @ matrix)), 0, 1)
+        return np.moveaxis(result, -1, axis)
+
+    def rgb2hed(self, a, **kwargs):
+        return self.separate_stains(a, self.hed_from_rgb, **kwargs)
+
+    def hed2rgb(self, a, **kwargs):
+        return self.combine_stains(a, self.rgb_from_hed, **kwargs)
+
+
+try:
+    from skimage import color as original
+except ModuleNotFoundError:
+    original = StainReference()
+
+
 @pytest.fixture(autouse=True,params=[1,4])
 def configure(request):
-    previous=xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(1); xx.set_fallback_enabled(previous)
+    xx.set_num_threads(1)
 
 
 def compare(name,image,matrix=None,**kwargs):
@@ -27,8 +59,11 @@ def compare(name,image,matrix=None,**kwargs):
         actual=getattr(xx.color,name)(*args,**kwargs)
     assert actual.dtype==expected.dtype
     assert actual.shape==expected.shape
-    rtol,atol=parity_tolerance('color.'+name,np.asarray(image).dtype)
-    scale=1 if matrix is None or not np.size(matrix) else max(1,float(np.max(np.sum(np.abs(matrix),axis=0))))
+    rtol = atol = 2e-6 if np.asarray(image).dtype.char in 'ef' else 2e-13
+    scale = 1.
+    if matrix is not None and np.size(matrix):
+        finite = np.where(np.isfinite(matrix), np.abs(matrix), 0)
+        scale = max(scale, finite.sum(axis=-2,dtype=np.float64).max())
     np.testing.assert_allclose(actual,expected,rtol=rtol,atol=atol*scale)
     assert not np.shares_memory(image,actual)
 
@@ -122,19 +157,11 @@ def test_matrix_metadata_and_mutable_aliases():
 
 
 @pytest.mark.parametrize('name',NAMES)
-def test_half_fallback_and_root_aliases(name):
-    a=np.zeros((7,3),dtype='float16')
-    matrix=original.hed_from_rgb if name=='separate_stains' else original.rgb_from_hed
-    args=(a,matrix) if name in NAMES[:2] else (a,)
-    if name=='combine_stains':
-        actual=xx.color.combine_stains(*args)
-        assert actual.dtype==np.float64
-        np.testing.assert_array_equal(actual,np.ones((7,3),dtype=np.float64))
-    else:
-        with pytest.raises(NotImplementedError): getattr(xx.color,name)(*args)
-        xx.set_fallback_enabled(True)
-        with pytest.warns(xx.FallbackWarning): actual=getattr(xx.color,name)(*args)
-        np.testing.assert_array_equal(actual,getattr(original,name)(*args))
+def test_half_and_root_aliases(name):
+    a = np.zeros((7,3),dtype='float16')
+    matrix = original.hed_from_rgb if name == 'separate_stains' else original.rgb_from_hed
+    args = (a,matrix) if name in NAMES[:2] else (a,)
+    np.testing.assert_allclose(getattr(xx.color,name)(*args),getattr(original,name)(*args),rtol=2e-6)
     assert getattr(xx,name) is getattr(xx.color,name)
 
 
@@ -157,10 +184,8 @@ def test_logarithm_dynamic_range(dtype):
 
 
 @pytest.mark.parametrize('name',NAMES[:2])
-def test_batched_matrix_explicit_fallback(name):
-    image=np.ones((2,3))*.25
-    matrix=np.broadcast_to(np.eye(3),(2,3,3))
-    with pytest.raises(NotImplementedError): getattr(xx.color,name)(image,matrix)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning): actual=getattr(xx.color,name)(image,matrix)
-    np.testing.assert_array_equal(actual,getattr(original,name)(image,matrix))
+@pytest.mark.parametrize('dtype',[np.float32,np.float64])
+def test_batched_matrix(name,dtype):
+    image = np.full((2,3),.25,dtype=dtype)
+    matrix = np.broadcast_to(np.eye(3,dtype=dtype),(2,3,3))
+    compare(name, image, matrix)
