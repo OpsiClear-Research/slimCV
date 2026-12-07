@@ -9,16 +9,23 @@ import json
 from pathlib import Path
 import platform
 import warnings
+import sys
+from pathlib import Path
+
+_TESTS_DIR = str(Path(__file__).resolve().parents[1] / 'tests')
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
 import numpy as np
 import skimage
 import slimcv as xx
-from slimcv.coverage import euler_default_error, polygon_default_error, mesh_default_error, profile_default_error, blur_default_error, compare_default_error, level_set_default_error, map_array_default_error, label_points_default_error, unique_rows_default_error, regular_seeds_default_error, LEVEL_SET_FUNCTIONS
-from slimcv.coverage import native_functions, native_dtypes, execution_kind, needs_color_input, default_call, parity_tolerance, MOMENTS_FUNCTIONS, DERIVED_MOMENTS_FUNCTIONS, COORDS_MOMENTS_FUNCTIONS, moments_default_error, shannon_default_error, block_default_error, crofton_default_error, perimeter_default_error
-from slimcv.coverage import montage_default_error, DRAW_COORDINATE_FUNCTIONS, draw_default_error, draw_polygon_default_error
-from slimcv.coverage import PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS, assert_default_parity, util_metadata_default_error
-from slimcv.coverage import HOUGH_FUNCTIONS, ISOTROPIC_FUNCTIONS, MEDIAL_FUNCTIONS
-from slimcv.coverage import set_color_default_result, set_color_default_error, label_pair_default_error, find_boundaries_default_error
-from slimcv.coverage import ROLLING_KERNEL_FUNCTIONS, rolling_kernel_default_error, approximate_polygon_default_error, subdivide_polygon_default_error, regionprops_default_error, line_nd_default_error, ellipsoid_default_error
+from _coverage_catalog import euler_default_error, polygon_default_error, mesh_default_error, profile_default_error, blur_default_error, compare_default_error, level_set_default_error, map_array_default_error, label_points_default_error, unique_rows_default_error, regular_seeds_default_error, LEVEL_SET_FUNCTIONS
+from _coverage_catalog import native_functions, native_dtypes, execution_kind, needs_color_input, default_call, parity_tolerance, MOMENTS_FUNCTIONS, DERIVED_MOMENTS_FUNCTIONS, COORDS_MOMENTS_FUNCTIONS, moments_default_error, shannon_default_error, block_default_error, crofton_default_error, perimeter_default_error
+from _coverage_catalog import montage_default_error, DRAW_COORDINATE_FUNCTIONS, draw_default_error, draw_polygon_default_error
+from _coverage_catalog import PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS, assert_default_parity, util_metadata_default_error
+from _coverage_catalog import HOUGH_FUNCTIONS, ISOTROPIC_FUNCTIONS, MEDIAL_FUNCTIONS
+from _coverage_catalog import set_color_default_result, set_color_default_error, label_pair_default_error, find_boundaries_default_error
+from _coverage_catalog import ROLLING_KERNEL_FUNCTIONS, rolling_kernel_default_error, approximate_polygon_default_error, subdivide_polygon_default_error, regionprops_default_error, line_nd_default_error, ellipsoid_default_error
 
 
 def select_apis(apis, modules=None, patterns=None):
@@ -108,7 +115,6 @@ def main():
     args = parser.parse_args()
     if min(args.sizes+args.threads+[args.repeat]) < 1:
         parser.error('sizes, threads, and repeat must be positive')
-    xx.set_fallback_enabled(False)
     # Binary morphology deprecation text is tested separately before timing.
     warnings.filterwarnings('ignore',message=r'`binary_.*` is deprecated since version 0.26',category=FutureWarning)
     try:

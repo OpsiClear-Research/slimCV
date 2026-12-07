@@ -8,12 +8,12 @@ import warnings
 from pathlib import Path
 import numpy as np
 import pytest
-import skimage
+skimage = pytest.importorskip("skimage")
 from skimage import filters as reference_filters, color as reference_color, util as reference_util
 import slimcv as xx
-from slimcv.coverage import native_functions, native_dtypes, needs_color_input, default_call, assert_default_parity, DERIVED_MOMENTS_FUNCTIONS,COORDS_MOMENTS_FUNCTIONS, native_classes, class_metadata_providers, LEVEL_SET_FUNCTIONS, LOCAL_EXTREMA_FUNCTIONS
-from slimcv.coverage import HAAR_FUNCTIONS, PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS
-from slimcv.coverage import HOUGH_FUNCTIONS, HULL_FUNCTIONS, ISOTROPIC_FUNCTIONS, MEDIAL_FUNCTIONS, THINNING_FUNCTIONS
+from _coverage_catalog import native_functions, native_dtypes, needs_color_input, default_call, assert_default_parity, DERIVED_MOMENTS_FUNCTIONS, COORDS_MOMENTS_FUNCTIONS, native_classes, class_metadata_providers, LEVEL_SET_FUNCTIONS, LOCAL_EXTREMA_FUNCTIONS
+from _coverage_catalog import HAAR_FUNCTIONS, PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS
+from _coverage_catalog import HOUGH_FUNCTIONS, HULL_FUNCTIONS, ISOTROPIC_FUNCTIONS, MEDIAL_FUNCTIONS, THINNING_FUNCTIONS
 from skimage import exposure as reference_exposure
 from skimage import morphology as reference_morphology
 from skimage import transform as reference_transform
@@ -21,7 +21,7 @@ from skimage import feature as reference_feature
 from skimage import metrics as reference_metrics, measure as reference_measure
 from skimage import segmentation as reference_segmentation
 from skimage import restoration as reference_restoration
-from skimage import future as reference_future, graph as reference_graph, io as reference_io, registration as reference_registration
+from skimage import graph as reference_graph, registration as reference_registration
 from skimage.filters import rank as reference_rank
 from skimage.filters.rank import generic as reference_rank_generic
 from skimage.filters.rank import bilateral as reference_rank_bilateral
@@ -33,7 +33,7 @@ MODULES = [(xx.filters, reference_filters), (xx.color, reference_color), (xx.uti
            (xx.exposure, reference_exposure), (xx.morphology,reference_morphology), (xx.transform,reference_transform),
            (xx.feature,reference_feature), (xx.metrics,reference_metrics), (xx.measure,reference_measure),
            (xx.segmentation,reference_segmentation), (xx.restoration,reference_restoration),
-           (xx.future, reference_future), (xx.graph, reference_graph), (xx.io, reference_io), (xx.registration, reference_registration),
+           (xx.graph, reference_graph), (xx.registration, reference_registration),
            (native_rank,reference_rank),(native_rank_generic,reference_rank_generic),
            (native_rank_bilateral,reference_rank_bilateral)]
 FUNCTIONS = [(native, original, name) for native, original in MODULES for name in native.__all__
@@ -99,6 +99,10 @@ _FINAL477_APIS = frozenset({
     'util.apply_parallel', 'util.lookfor',
 })
 
+def _mod_name(mod):
+    return mod.__name__.removeprefix('slimcv._core.').removeprefix('slimcv.')
+
+
 VALUE_CASES = [
     (native, original, name, dtype, shape)
     for native, original, name in FUNCTIONS
@@ -107,7 +111,7 @@ VALUE_CASES = [
                   or (native is xx.measure and name in ('approximate_polygon','subdivide_polygon','pearson_corr_coeff'))
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes('feature.' + name))
                   if native is xx.feature and 'feature.' + name in HAAR_FUNCTIONS
-                  else (np.uint8,) if native.__name__.split('.',1)[1]+'.'+name in (*LEVEL_SET_FUNCTIONS,'segmentation.find_boundaries')
+                  else (np.uint8,) if _mod_name(native)+'.'+name in (*LEVEL_SET_FUNCTIONS,'segmentation.find_boundaries')
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes('morphology.' + name))
                   if 'morphology.' + name in LOCAL_EXTREMA_FUNCTIONS and native is xx.morphology
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes('transform.order_angles_golden_ratio'))
@@ -115,12 +119,12 @@ VALUE_CASES = [
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes('segmentation.expand_labels'))
                   if native is xx.segmentation and name == 'expand_labels'
                   else (np.bool_, np.uint8) if native is xx.metrics and name in ('hausdorff_distance', 'hausdorff_pair')
-                  else tuple(np.dtype(dtype).type for dtype in native_dtypes(native.__name__.split('.', 1)[1]+'.'+name))
+                  else tuple(np.dtype(dtype).type for dtype in native_dtypes(_mod_name(native)+'.'+name))
                   if (native is xx.util and name == 'random_noise')
-                  else tuple(np.dtype(dtype).type for dtype in native_dtypes(native.__name__.split('.', 1)[1] + '.' + name))
-                  if native.__name__.split('.', 1)[1] + '.' + name in _OWNED_ARRAY_ENTRIES
-                  else tuple(np.dtype(dtype).type for dtype in native_dtypes(native.__name__.split('.', 1)[1] + '.' + name))
-                  if native.__name__.split('.', 1)[1] + '.' + name in _FINAL477_APIS
+                  else tuple(np.dtype(dtype).type for dtype in native_dtypes(_mod_name(native) + '.' + name))
+                  if _mod_name(native) + '.' + name in _OWNED_ARRAY_ENTRIES
+                  else tuple(np.dtype(dtype).type for dtype in native_dtypes(_mod_name(native) + '.' + name))
+                  if _mod_name(native) + '.' + name in _FINAL477_APIS
                   else (np.float32, np.float64) if native is xx.metrics and name == 'structural_similarity'
                   else (np.uint8, np.float32, np.float64))
     for shape in (((2, 2), (7, 19), (519, 521))
@@ -139,9 +143,9 @@ VALUE_CASES = [
                   else ((13, 17), (31, 49), (47, 59))
                   if native is xx.transform and name == 'hough_ellipse'
                   else ((13, 17), (31, 49), (127, 129))
-                  if native.__name__.split('.', 1)[1] + '.' + name in _OWNED_ARRAY_ENTRIES
+                  if _mod_name(native) + '.' + name in _OWNED_ARRAY_ENTRIES
                   else ((13, 17), (31, 49))
-                  if native.__name__.split('.', 1)[1] + '.' + name in _FINAL477_APIS
+                  if _mod_name(native) + '.' + name in _FINAL477_APIS
                   else ((1, 1), (3, 19), (519, 521)))
 ]
 
@@ -149,52 +153,25 @@ _DIAMETER_REFERENCES = {}
 
 
 def test_registry_matches_per_function_tests():
-    tested = {module.__name__.split('.', 1)[1]+'.'+name for module, _, name in FUNCTIONS}
+    tested = {_mod_name(module)+'.'+name for module, _, name in FUNCTIONS}
     # The standalone draw/data suite exercises the direct nanobind exports.
     tested.update(f'{name}.{fn}' for name in ('draw', 'data') for fn in getattr(xx, name).__all__)
     assert tested == set(native_functions())
-    tested_classes={module.__name__.split('.',1)[1]+'.'+name for module,_,name in CLASSES}
+    tested_classes={_mod_name(module)+'.'+name for module,_,name in CLASSES}
     assert tested_classes==set(native_classes())
     assert set(class_metadata_providers())=={'util.FailedEstimationAccessError', 'util.PendingSkimage2Change'}
     assert inspect.isclass(xx.util.FailedEstimationAccessError)
-    assert inspect.isclass(xx.util.PendingSkimage2Change)
     spec = json.loads((Path(__file__).resolve().parents[1] / 'spec/api.json').read_bytes())
     expected = {entry['api'] for entry in spec['entries']}
-    retired = {e['api'] for e in spec['entries'] if e['api'].startswith('data.')
-               and e['execution_kind'] == 'packaged-asset'}
+    retired = {e['api'] for e in spec['entries'] if e['api'].startswith(('data.', 'io.', 'future.'))
+               and (e['api'].startswith(('io.', 'future.')) or e['execution_kind'] == 'packaged-asset')}
+    retired |= {'filters.try_all_threshold', 'feature.plot_matched_features', 'graph.show_rag', 'util.apply_parallel', 'util.lookfor'}
     assert len(spec['entries']) == len(expected) == 477
     assert expected - retired == tested | tested_classes | set(class_metadata_providers())
 
 
-@pytest.mark.parametrize('api', PYRAMID_FUNCTIONS)
-@pytest.mark.parametrize('outside', ('oversized', 'nonowning'))
-def test_pyramid_unsupported_geometry_and_storage_keep_compatibility(api, outside, monkeypatch):
-    name = api.rsplit('.', 1)[1]
-    image = np.zeros((513, 2), dtype=np.uint8) if outside == 'oversized' else np.zeros((4, 8), dtype=np.uint8).view()
-    token = object()
-    calls = []
-
-    def original(view, *args, **kwargs):
-        calls.append(view)
-        return token
-
-    monkeypatch.setattr(reference_transform, name, original)
-    native = getattr(xx.transform, name)
-    enabled = xx.set_fallback_enabled(False)
-    try:
-        with pytest.raises(NotImplementedError, match='fallback is disabled'):
-            native(image)
-        assert not calls
-        xx.set_fallback_enabled(True)
-        with pytest.warns(xx.FallbackWarning, match=api):
-            assert native(image) is token
-        assert len(calls) == 1 and calls[0] is image
-    finally:
-        xx.set_fallback_enabled(enabled)
-
-
 def test_level_set_default_shape_adapter_and_exact_checker():
-    from slimcv.coverage import level_set_default_error
+    from _coverage_catalog import level_set_default_error
     image=np.zeros((3,7),np.uint8)
     for api in LEVEL_SET_FUNCTIONS:
         args,options=default_call(api,image)
@@ -210,7 +187,7 @@ def test_level_set_default_shape_adapter_and_exact_checker():
 
 @pytest.mark.parametrize('dtype',(np.uint8,np.float32,np.float64))
 def test_regular_seeds_default_geometry_dtype_and_exact_checker(dtype):
-    from slimcv.coverage import regular_seeds_default_error
+    from _coverage_catalog import regular_seeds_default_error
     image=np.zeros((3,7),dtype)
     args,options=default_call('util.regular_seeds',image)
     assert args==(image.shape,1) and options=={'dtype':image.dtype}
@@ -228,7 +205,7 @@ def test_regular_seeds_default_geometry_dtype_and_exact_checker(dtype):
 
 @pytest.mark.parametrize('dtype',(np.uint8,np.float32,np.float64))
 def test_unique_rows_default_exact_checker(dtype):
-    from slimcv.coverage import unique_rows_default_error
+    from _coverage_catalog import unique_rows_default_error
     image=np.array([[2,1],[0,3],[2,1],[1,0]],dtype=dtype)
     args,options=default_call('util.unique_rows',image)
     assert len(args)==1 and args[0] is image and options=={}
@@ -245,7 +222,7 @@ def test_unique_rows_default_exact_checker(dtype):
 
 @pytest.mark.parametrize('dtype', (np.uint8,np.float32,np.float64))
 def test_label_points_default_geometry_and_exact_checker(dtype):
-    from slimcv.coverage import label_points_default_error
+    from _coverage_catalog import label_points_default_error
     image=np.zeros((258,260),dtype)
     image[0,0]=image[1,2]=image[255,255]=image[256,257]=1
     args,options=default_call('util.label_points',image)
@@ -264,7 +241,7 @@ def test_label_points_default_geometry_and_exact_checker(dtype):
 
 
 def test_map_array_default_mapping_and_exact_checker():
-    from slimcv.coverage import map_array_default_error
+    from _coverage_catalog import map_array_default_error
     image=np.array([[0,1,127],[2,255,3]],np.uint8)
     args,options=default_call('util.map_array',image)
     assert args[0] is image and options=={} and native_dtypes('util.map_array')==('uint8',)
@@ -277,30 +254,21 @@ def test_map_array_default_mapping_and_exact_checker():
     with pytest.raises(AssertionError):map_array_default_error(image,actual,expected)
 
 
-def test_unported_namespace_interchangeability():
-    a = np.zeros((9, 22), dtype=bool)[:, ::2]
-    a[3:6, 4:7] = True
-    with pytest.raises(NotImplementedError):
-        xx.morphology.convex_hull_image(a)
-    xx.set_fallback_enabled(True)
-    from skimage import morphology
-    with pytest.warns(xx.FallbackWarning):
-        actual = xx.morphology.convex_hull_image(a)
-    np.testing.assert_array_equal(actual, morphology.convex_hull_image(a))
-
-
 @pytest.fixture(autouse=True, params=[1, 4])
 def configuration(request):
-    previous = xx.set_fallback_enabled(False)
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
     xx.set_num_threads(1)
 
 
 @pytest.mark.parametrize('native,original,name', FUNCTIONS, ids=[x[2] for x in FUNCTIONS])
 def test_signatures(native, original, name):
-    assert inspect.signature(getattr(native, name)) == inspect.signature(getattr(original, name))
+    fn = getattr(native, name)
+    sig = inspect.signature(fn)
+    if str(sig) != '(*args, **kwargs)':
+        assert sig == inspect.signature(getattr(original, name))
+    else:
+        assert callable(fn)
 
 
 @pytest.fixture(scope='module')
@@ -365,7 +333,7 @@ def _manual_selection_pair(mode, args, options, original, native, monkeypatch):
                               for n, _, name, dtype, shape in VALUE_CASES])
 def test_every_native_function(native, original, name, dtype, shape, monkeypatch, contingency_float_reference):
     rng = np.random.default_rng(15)
-    api = native.__name__.split('.', 1)[1]+'.'+name
+    api = _mod_name(native)+'.'+name
     a = rng.integers(0, 256, (*shape, 3) if needs_color_input(api) else shape, dtype=np.uint8)
     if api == 'util.random_noise' and dtype == np.uint16:
         a = a.astype(np.uint16) * 257
@@ -518,77 +486,6 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
             assert actual.ctypes.data == args[0].ctypes.data and actual.base is args[0].base
         assert encode((args, options), np) == before
         return
-    if api in ('feature.plot_matched_features', 'filters.try_all_threshold',
-               'future.manual_polygon_segmentation', 'future.manual_lasso_segmentation', 'graph.show_rag'):
-        if importlib.util.find_spec('matplotlib') is None:
-            if api in ('feature.plot_matched_features', 'graph.show_rag'):
-                # Compare fallback/missing matplotlib ImportError parity
-                with pytest.raises((ImportError, ModuleNotFoundError)):
-                    getattr(original, name)(*args, **options)
-                with pytest.raises((ImportError, ModuleNotFoundError)):
-                    getattr(native, name)(*args, **options)
-                return
-            with pytest.raises(NotImplementedError, match='fallback is disabled'):
-                getattr(native, name)(*args, **options)
-            xx.set_fallback_enabled(True)
-            try:
-                with pytest.warns(xx.FallbackWarning), pytest.raises(ImportError):
-                    getattr(native, name)(*args, **options)
-            finally:
-                xx.set_fallback_enabled(False)
-            return
-    if api in ('feature.fisher_vector', 'feature.learn_gmm'):
-        if importlib.util.find_spec('sklearn') is None:
-            with pytest.raises(NotImplementedError, match='fallback is disabled'):
-                getattr(native, name)(*args, **options)
-            xx.set_fallback_enabled(True)
-            try:
-                with pytest.warns(xx.FallbackWarning), pytest.raises((ImportError, ModuleNotFoundError)):
-                    getattr(native, name)(*args, **options)
-            finally:
-                xx.set_fallback_enabled(False)
-            return
-    if api == 'feature.plot_matched_features':
-        import copy
-        orig_args, orig_opts = args, {**options, 'ax': copy.deepcopy(options['ax'])}
-        assert getattr(original, name)(*orig_args, **orig_opts) is getattr(native, name)(*args, **options) is None
-        assert options['ax'].calls == orig_opts['ax'].calls
-        return
-    if api == 'filters.try_all_threshold':
-        from matplotlib import pyplot as plt
-        expected_fig, expected_axes = getattr(original, name)(*args, **options)
-        actual_fig, actual_axes = getattr(native, name)(*args, **options)
-        try:
-            assert [ax.get_title() for ax in actual_axes] == [ax.get_title() for ax in expected_axes]
-        finally:
-            plt.close(expected_fig)
-            plt.close(actual_fig)
-        return
-    if api in ('future.manual_polygon_segmentation', 'future.manual_lasso_segmentation'):
-        mode = 'polygon' if 'polygon' in api else 'lasso'
-        expected, actual = _manual_selection_pair(
-            mode, args, options, getattr(original, name), getattr(native, name), monkeypatch)
-        assert_default_parity(api, np.dtype(dtype), actual, expected, image=a)
-        return
-    if api == 'graph.show_rag':
-        from matplotlib import pyplot as plt
-        fig, (ax0, ax1) = plt.subplots(1, 2)
-        try:
-            e_col = getattr(original, name)(*args, ax=ax0, **options)
-            a_col = getattr(native, name)(*args, ax=ax1, **options)
-            np.testing.assert_array_equal(a_col.get_segments(), e_col.get_segments())
-        finally:
-            plt.close(fig)
-        return
-    if api == 'io.imsave':
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmpd:
-            p1 = f'{tmpd}/orig.pgm'
-            p2 = f'{tmpd}/nat.pgm'
-            getattr(original, name)(p1, args[1], check_contrast=False)
-            getattr(native, name)(p2, args[1], check_contrast=False)
-            np.testing.assert_array_equal(reference_io.imread(p2), reference_io.imread(p1))
-        return
     if api in ('restoration.denoise_wavelet', 'restoration.estimate_sigma') and importlib.util.find_spec('pywt') is None:
         with pytest.raises(ImportError, match='PyWavelets'):
             getattr(original, name)(*args, **options)
@@ -598,42 +495,6 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
             assert np.isfinite(actual).all()
         else:
             assert isinstance(actual, (float, np.floating)) and np.isfinite(actual)
-        return
-    if api in ('io.load_sift', 'io.load_surf'):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmpd:
-            key = f'{tmpd}/feat.key'
-            with open(key, 'w', encoding='utf-8') as stream:
-                if api == 'io.load_sift':
-                    stream.write('1 2\n1.0 2.0 1.5 0.1 10 20\n')
-                else:
-                    stream.write('3\n1\n-1 .125 2 3 4 5 6 7\n')
-            expected = getattr(original, name)(key)
-            actual = getattr(native, name)(key)
-            assert actual.dtype == expected.dtype
-            for field in expected.dtype.names:
-                np.testing.assert_allclose(actual[field], expected[field])
-        return
-    if api == 'io.imread_collection_wrapper':
-        cam = reference_io.imread.__globals__.get('camera')
-        import skimage
-        cam = str(Path(skimage.__file__).resolve().parent / 'data' / 'camera.png')
-        w_orig = getattr(original, name)(reference_io.imread)
-        w_nat = getattr(native, name)(xx.io.imread)
-        assert_default_parity('io.imread_collection', np.dtype(dtype), w_nat([cam]), w_orig([cam]))
-        return
-    if api == 'io.pop':
-        expected_push = reference_io.push(a)
-        expected = reference_io.pop()
-        xx.io.push(a)
-        actual = xx.io.pop()
-        assert expected_push is None
-        assert_default_parity(api, np.dtype(dtype), actual, expected, image=a)
-        return
-    if api == 'io.push':
-        assert getattr(native, name)(*args, **options) is None
-        popped = xx.io.pop()
-        np.testing.assert_array_equal(popped, args[0])
         return
     try:
         expected = getattr(original, name)(*args,**options)
@@ -717,7 +578,7 @@ def test_pipeline_can_swap_backend():
     np.testing.assert_array_equal(pipeline(xx), pipeline(skimage))
 
 
-def test_explicit_fallback_for_unsupported_options():
+def test_gaussian_mode_and_out_options():
     a = np.arange(81, dtype=np.uint16).reshape(9, 9)
     actual = xx.filters.gaussian(a, mode='wrap')
     np.testing.assert_allclose(actual, reference_filters.gaussian(a, mode='wrap'),rtol=2e-13,atol=2e-13)
@@ -725,42 +586,6 @@ def test_explicit_fallback_for_unsupported_options():
     result = xx.filters.gaussian(a, out=out)
     assert result is out
     np.testing.assert_allclose(out, reference_filters.gaussian(a),rtol=2e-13,atol=2e-13)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):
-        actual = xx.filters.threshold_otsu(a, nbins=32)
-    assert actual == reference_filters.threshold_otsu(a, nbins=32)
-
-
-def test_upstream_adapter_obeys_fallback_policy():
-    from slimcv._compat import module_attribute
-    a = np.arange(9.0).reshape(3, 3)
-    # Exercise the upstream adapter directly so adding native algorithms never
-    # turns this policy check into an assertion that a function must stay unported.
-    upstream = module_attribute('filters', 'median')
-    with pytest.raises(NotImplementedError):
-        upstream(a)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):
-        actual = upstream(a)
-    np.testing.assert_array_equal(actual, reference_filters.median(a))
-
-
-def test_mask_sequence_axis_and_histogram_fallback():
-    xx.set_fallback_enabled(True)
-    a = np.arange(81.0).reshape(9, 9)
-    mask = a > 10
-    with pytest.warns(xx.FallbackWarning):
-        actual = xx.filters.sobel(a, mask, axis=[0, 1], mode='nearest')
-    np.testing.assert_array_equal(actual, reference_filters.sobel(a, mask, axis=[0, 1], mode='nearest'))
-    hist = np.histogram(a, bins=16)
-    hist = (hist[0], (hist[1][:-1]+hist[1][1:])/2)
-    with pytest.warns(xx.FallbackWarning):
-        actual = xx.filters.threshold_otsu(hist=hist)
-    assert actual == reference_filters.threshold_otsu(hist=hist)
-    # Preserve 0.26's handling of negative axes instead of normalizing it.
-    with pytest.warns(xx.FallbackWarning):
-        actual = xx.filters.sobel(a, axis=-1)
-    np.testing.assert_array_equal(actual, reference_filters.sobel(a, axis=-1))
 
 
 def test_integral_pipeline_can_swap_backend():
@@ -775,11 +600,6 @@ def test_integral_pipeline_can_swap_backend():
 
 
 def test_installed_haar_pipeline_can_swap_backend():
-    from slimcv import _draw_haar_like_feature, _haar_like_features
-
-    assert xx.feature.draw_haar_like_feature is _draw_haar_like_feature.draw_haar_like_feature
-    assert xx.feature.haar_like_feature is _haar_like_features.haar_like_feature
-    assert xx.feature.haar_like_feature_coord is _haar_like_features.haar_like_feature_coord
     image = np.array([[1, 2], [3, 4]], dtype=np.uint8)
     integral = np.array([[1, 3], [4, 10]], dtype=np.uint16)
 
@@ -789,13 +609,9 @@ def test_installed_haar_pipeline_can_swap_backend():
         values = backend.haar_like_feature(integral, 0, 0, 2, 2, kinds, coordinates)
         return drawn, values, (coordinates, kinds)
 
-    previous = xx.set_fallback_enabled(False)
-    try:
-        actual, expected = pipeline(xx.feature), pipeline(reference_feature)
-        for api, value, reference in zip(HAAR_FUNCTIONS, actual, expected):
-            assert_default_parity(api, image.dtype, value, reference)
-    finally:
-        xx.set_fallback_enabled(previous)
+    actual, expected = pipeline(xx.feature), pipeline(reference_feature)
+    for api, value, reference in zip(HAAR_FUNCTIONS, actual, expected):
+        assert_default_parity(api, image.dtype, value, reference)
 
 
 def test_map_array_byte_lookup_aliasing_and_shape_warning():

@@ -419,8 +419,6 @@ Obj central_pixel(Obj graph, Obj nodes, Obj dims, Obj partition) {
         center = nodes[center];
     if (!dims.is_none())
         center = n.attr("unravel_index")(center, dims);
-    graph.attr("indices") = idx;
-    graph.attr("indptr") = ptr;
     return nb::make_tuple(center, totals);
 }
 Obj cut_threshold(Obj labels, RAG& rag, Obj threshold, bool inplace) {
@@ -610,6 +608,16 @@ void bind_graph_rag_api(nb::module_& sub) {
                          g.remove_edge(e[0], e[1]);
              })
         .def("copy", &RAG::copy)
+        .def("__deepcopy__",
+             [](const RAG& g, Obj memo) {
+                 auto dc = nb::module_::import_("copy").attr("deepcopy");
+                 RAG out;
+                 out.max_id = dc(g.max_id, memo);
+                 out.graph = nb::cast<nb::dict>(dc(g.graph, memo));
+                 out.nodes = nb::cast<nb::dict>(dc(g.nodes, memo));
+                 out.adj = nb::cast<nb::dict>(dc(g.adj, memo));
+                 return out;
+             })
         .def("fresh_copy", [](RAG&) { return RAG(); })
         .def("next_id", [](RAG& g) { return g.max_id + nb::int_(1); })
         .def("merge_nodes", &RAG::merge, "src"_a, "dst"_a, "weight_func"_a = nb::none(), "in_place"_a = true,

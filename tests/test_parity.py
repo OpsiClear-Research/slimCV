@@ -4,6 +4,7 @@ import subprocess
 import sys
 import numpy as np
 import pytest
+pytest.importorskip("skimage")
 from skimage import color, filters
 from slimcv import _core as xx
 

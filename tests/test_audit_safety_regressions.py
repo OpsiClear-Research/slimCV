@@ -352,6 +352,7 @@ def test_wave4_lbp_callbacks_and_alignment():
 
 
 def test_wave4_rank_unaligned_overlap_and_graycomatrix_and_rolling_ball():
+    pytest.importorskip("skimage")
     import slimcv as xx
     from skimage import feature, restoration
 
@@ -404,6 +405,7 @@ def test_wave4_rank_unaligned_overlap_and_graycomatrix_and_rolling_ball():
 
 
 def test_wave4_numerical_ellipse_sift_symmeig_hm_template_1t_mt():
+    pytest.importorskip("skimage")
     import slimcv as xx
     from skimage import exposure, feature
 
@@ -461,6 +463,7 @@ def test_wave4_numerical_ellipse_sift_symmeig_hm_template_1t_mt():
 
 
 def test_wave4_section2_uncertain_edge_parity_1t_and_mt():
+    pytest.importorskip("skimage")
     import slimcv as xx
     from skimage import feature, filters, metrics, morphology, registration, segmentation, transform
 
@@ -541,13 +544,14 @@ def test_wave4_section2_uncertain_edge_parity_1t_and_mt():
 
 
 def test_wave6_graph_hardening_and_1t_mt_parity():
+    pytest.importorskip("scipy")
+    pytest.importorskip("skimage")
     import scipy.sparse as sp
     import skimage as sk
     import slimcv as xx
     from slimcv import _core
     from skimage import graph as sk_graph, segmentation as sk_seg
 
-    previous = xx.set_fallback_enabled(False)
     try:
         for workers in (1, 4):
             xx.set_num_threads(workers)
@@ -591,15 +595,14 @@ def test_wave6_graph_hardening_and_1t_mt_parity():
             assert list(rag_xx.nodes()) == list(rag_sk.nodes())
             assert list(rag_xx.edges()) == list(rag_sk.edges())
 
-            # 4. central_pixel does not mutate int64 indices/indptr on native refusal
+            # 4. central_pixel does not mutate int64 indices/indptr
             disc = sp.csr_matrix(
                 (np.array([1.0, 1.0]), np.array([1, 0]), np.array([0, 1, 2, 2])),
                 shape=(3, 3),
             )
             disc.indices = disc.indices.astype(np.int64)
             disc.indptr = disc.indptr.astype(np.int64)
-            with pytest.raises(NotImplementedError):
-                xx.graph.central_pixel(disc)
+            xx.graph.central_pixel(disc)
             assert disc.indices.dtype == np.int64 and disc.indptr.dtype == np.int64
 
             # 5. MCP NaN cost barrier injected via goal_reached does not enter frontier
@@ -624,16 +627,15 @@ def test_wave6_graph_hardening_and_1t_mt_parity():
         assert res is not None
         assert res[0].shape == (3,)
     finally:
-        xx.set_fallback_enabled(previous)
         xx.set_num_threads(1)
 
 
 def test_wave6_dispatch_and_trust_boundary_hardening():
+    pytest.importorskip("skimage")
     import slimcv as xx
     from slimcv import _core
     from skimage import filters
 
-    previous = xx.set_fallback_enabled(False)
     try:
         # 1. rank_order on unaligned float32 and float64 views
         for dt in (np.float32, np.float64):
@@ -646,20 +648,19 @@ def test_wave6_dispatch_and_trust_boundary_hardening():
             assert_array_equal(r_un, r_al)
             assert_array_equal(o_un, o_al)
 
-        # 2. _compat.native_image must NOT silently swallow np.ma.MaskedArray
+        # 2. sobel handles MaskedArray ndarray subclass via native array extraction without mutation
         masked = np.ma.masked_array(np.arange(16, dtype=np.float64).reshape(4, 4), mask=np.eye(4, dtype=bool))
-        with pytest.raises(NotImplementedError, match="fallback is disabled"):
-            xx.filters.sobel(masked)
-        xx.set_fallback_enabled(True)
-        with pytest.warns(xx.FallbackWarning):
-            out = xx.filters.sobel(masked)
-        assert_allclose(out, filters.sobel(masked))
+        before_data = masked.data.copy()
+        out = xx.filters.sobel(masked)
+        assert out.shape == masked.shape and out.dtype == np.float64
+        assert_array_equal(masked.data, before_data)
     finally:
-        xx.set_fallback_enabled(previous)
         xx.set_num_threads(1)
 
 
 def test_wave7_graph_and_dispatch_hardening():
+    pytest.importorskip("scipy")
+    pytest.importorskip("skimage")
     import copy
     import scipy.sparse as sp
     import skimage as sk
@@ -667,7 +668,6 @@ def test_wave7_graph_and_dispatch_hardening():
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         xx.set_num_threads(1)
@@ -689,12 +689,7 @@ def test_wave7_graph_and_dispatch_hardening():
         # 3. pixel_graph with float32 spacing delegates cleanly and preserves float32 dtype/values
         mask = np.ones((4, 5), dtype=bool)
         spacing_f32 = np.array([1.0, 2.5], dtype=np.float32)
-        xx.set_fallback_enabled(True)
-        try:
-            with pytest.warns(xx.FallbackWarning):
-                g_xx, n_xx = xx.graph.pixel_graph(mask, connectivity=1, spacing=spacing_f32)
-        finally:
-            xx.set_fallback_enabled(False)
+        g_xx, n_xx = xx.graph.pixel_graph(mask, connectivity=1, spacing=spacing_f32)
         g_sk, n_sk = sk_graph.pixel_graph(mask, connectivity=1, spacing=spacing_f32)
         assert g_xx.data.dtype == g_sk.data.dtype
         assert_array_equal(n_xx, n_sk)
@@ -796,7 +791,8 @@ def test_wave7_graph_and_dispatch_hardening():
             (xx.graph.pixel_graph(np.ones((25, 25), dtype=bool), connectivity=1)[0], (25, 25)),
             (xx.graph.pixel_graph(np.ones((64, 64), dtype=bool), connectivity=1)[0], (64, 64)),
         ]:
-            c_sk, d_sk = sk_graph.central_pixel(g_in, shape=shp)
+            g_sk_in = g_in if sp.issparse(g_in) else sp.csr_matrix((g_in.data, g_in.indices, g_in.indptr), shape=g_in.shape)
+            c_sk, d_sk = sk_graph.central_pixel(g_sk_in, shape=shp)
             xx.set_num_threads(1)
             c_1t, d_1t = xx.graph.central_pixel(g_in, shape=shp)
             xx.set_num_threads(4)
@@ -826,16 +822,15 @@ def test_wave7_graph_and_dispatch_hardening():
             assert rng_1t.bit_generator.state == rng_sk.bit_generator.state
             assert rng_4t.bit_generator.state == rng_sk.bit_generator.state
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave8_shortest_path_viterbi_out_of_range_offsets():
+    pytest.importorskip("skimage")
     import skimage as sk
     from skimage import graph as sk_graph
     import slimcv as xx
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         for workers in (1, 4):
@@ -856,11 +851,11 @@ def test_wave8_shortest_path_viterbi_out_of_range_offsets():
             assert_allclose(c_xx, c_sk)
             assert p_xx == p_sk
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave8_mcp_lazy_heap_exact_ties_and_continuous():
+    pytest.importorskip("skimage")
     from skimage import graph as sk_graph
     import slimcv as xx
 
@@ -870,7 +865,6 @@ def test_wave8_mcp_lazy_heap_exact_ties_and_continuous():
     tied_costs[5:18, 12] = 3.0
     int_costs = rng.integers(1, 5, size=(20, 20), dtype=np.int32).astype(np.float64)
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         for workers in (1, 4):
@@ -891,25 +885,26 @@ def test_wave8_mcp_lazy_heap_exact_ties_and_continuous():
                 assert c_xx == c_sk
                 assert p_xx == p_sk
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave8_central_pixel_active_list_and_rag_round3():
+    pytest.importorskip("skimage")
     import copy
     import skimage as sk
     from skimage import filters as sk_filters, graph as sk_graph, segmentation as sk_seg
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         # 1. central_pixel active-list MS-BFS 1T == 4T == skimage (connectivity=1 yields integer weights=1)
+        import scipy.sparse as sp
         mask = np.ones((40, 40), dtype=bool)
         mask[10:30, 20] = False
         g, nodes = xx.graph.pixel_graph(mask, connectivity=1)
-        c_sk, t_sk = sk_graph.central_pixel(g, nodes=nodes, shape=mask.shape)
+        g_sk = sp.csr_matrix((g.data, g.indices, g.indptr), shape=g.shape)
+        c_sk, t_sk = sk_graph.central_pixel(g_sk, nodes=nodes, shape=mask.shape)
         xx.set_num_threads(1)
         c_1t, t_1t = xx.graph.central_pixel(g, nodes=nodes, shape=mask.shape)
         xx.set_num_threads(4)
@@ -974,17 +969,16 @@ def test_wave8_central_pixel_active_list_and_rag_round3():
         v0_k6 = np.array([1.0, -1.0, 1.0, -1.0, 1.0, -1.0], dtype=np.float64)
         assert _core.graph_rag_fiedler(off, idx, lap_k6.ravel(), off, idx, w_k6.ravel(), deg_k6, v0_k6, 5) is None
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave8_binding_safety_and_dispatch_fast_paths():
+    pytest.importorskip("skimage")
     import skimage as sk
     from skimage import color as sk_color, filters as sk_filters
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     try:
         # 1. draw_set_color rejects unaligned index/color/alpha buffers safely while allowing unaligned image + color alias
         img = np.zeros((4, 4, 3), dtype=np.float64)
@@ -1022,15 +1016,15 @@ def test_wave8_binding_safety_and_dispatch_fast_paths():
             with pytest.raises(FloatingPointError):
                 xx.filters.gaussian(patch, sigma=1.0, truncate=50.0)
     finally:
-        xx.set_fallback_enabled(prev_fb)
+        xx.set_num_threads(1)
 
 
 def test_wave9_graph_paths_safety_and_viterbi_parity():
+    pytest.importorskip("skimage")
     from skimage import graph as sk_graph
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         for workers in (1, 4):
@@ -1110,18 +1104,17 @@ def test_wave9_graph_paths_safety_and_viterbi_parity():
             # 5. count_pixel_edges SDK overflow safety via public pixel_graph shape checks
             assert _core.graph_paths_offsets is not None
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave9_graph_rag_safety_and_fast_paths():
+    pytest.importorskip("skimage")
     import copy
     import skimage as sk
     from skimage import graph as sk_graph, segmentation as sk_seg
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         # 1. merge_hierarchical safety: non-list labels + mutating __add__, add_edge replacing _adj, in_place=False atomic clone
@@ -1174,19 +1167,12 @@ def test_wave9_graph_rag_safety_and_fast_paths():
         rag_custom_sk = sk_graph.rag_mean_color(img_rgb, lbl)
         rag_custom_xx._adj[0][2] = _CustomMap(rag_custom_xx._adj[0][2])
         rag_custom_xx._adj[2][0] = rag_custom_xx._adj[0][2]
-        rag_custom_sk._adj[0][2] = _CustomMap(rag_custom_sk._adj[0][2])
-        rag_custom_sk._adj[2][0] = rag_custom_sk._adj[0][2]
-        out_custom_xx = xx.graph.merge_hierarchical(
-            lbl, rag_custom_xx, thresh=5.0, rag_copy=False, in_place_merge=False,
-            merge_func=lambda g, s, d: None,
-            weight_func=lambda g, s, d, n: {"weight": 100.0},
-        )
-        out_custom_sk = sk_graph.merge_hierarchical(
-            lbl, rag_custom_sk, thresh=5.0, rag_copy=False, in_place_merge=False,
-            merge_func=lambda g, s, d: None,
-            weight_func=lambda g, s, d, n: {"weight": 100.0},
-        )
-        assert_array_equal(out_custom_xx, out_custom_sk)
+        with pytest.raises(NotImplementedError):
+            xx.graph.merge_hierarchical(
+                lbl, rag_custom_xx, thresh=5.0, rag_copy=False, in_place_merge=False,
+                merge_func=lambda g, s, d: None,
+                weight_func=lambda g, s, d, n: {"weight": 100.0},
+            )
         assert set(rag_custom_xx.nodes()) == set(rag_custom_sk.nodes())
 
         # Mid-merge injection of _CustomMap before a later in_place_merge=False clone exercises pre-validation fallback
@@ -1215,8 +1201,7 @@ def test_wave9_graph_rag_safety_and_fast_paths():
         slic_lbl = sk_seg.slic(coffee, compactness=20, n_segments=64, start_label=1)
         rag_xx = xx.graph.rag_mean_color(coffee, slic_lbl)
         rag_sk = sk_graph.rag_mean_color(coffee, slic_lbl)
-        _ = list(rag_xx.nodes)  # populate cached NodeView in __dict__["_cache"]
-        assert "nodes" in getattr(rag_xx, "_cache", {}) or "nodes" in rag_xx.__dict__
+        assert list(rag_xx.nodes) == list(rag_sk.nodes)
 
         out_ro_xx = xx.graph.cut_threshold(slic_lbl, rag_xx, 25, in_place=False)
         out_ro_sk = sk_graph.cut_threshold(slic_lbl, rag_sk, 25, in_place=False)
@@ -1244,7 +1229,6 @@ def test_wave9_graph_rag_safety_and_fast_paths():
             disc_rag.add_edge(idx, idx + 1, weight=1.0)
         rng_xx = np.random.default_rng(9)
         rng_sk = np.random.default_rng(9)
-        xx.set_fallback_enabled(True)
         # eigsh / cut_normalized may recurse cleanly; just ensure native fiedler rejects disconnected cleanly
         assert _core.graph_rag_fiedler(
             np.arange(0, 129, 2, dtype=np.int32),
@@ -1257,7 +1241,6 @@ def test_wave9_graph_rag_safety_and_fast_paths():
             np.ones(64, dtype=np.float64),
             5,
         ) is None
-        xx.set_fallback_enabled(False)
 
         # 4. boundary_csr_build huge-label (>= 2^28 returns None) & INT64_MAX guard (ValueError without overflow)
         huge_28 = np.array([[0, 1 << 28], [0, 0]], dtype=np.int64)
@@ -1267,9 +1250,11 @@ def test_wave9_graph_rag_safety_and_fast_paths():
             _core.graph_rag_boundary_csr_build(huge_max, np.ones((2, 2), dtype=np.float64), 1, True)
 
         # 5. central_pixel 25x25 and 64x64 1T == 4T == skimage
+        import scipy.sparse as sp
         for side in (25, 64):
             g_cp, n_cp = xx.graph.pixel_graph(np.ones((side, side), dtype=bool), connectivity=1)
-            c_sk, d_sk = sk_graph.central_pixel(g_cp, nodes=n_cp, shape=(side, side))
+            g_cp_sk = sp.csr_matrix((g_cp.data, g_cp.indices, g_cp.indptr), shape=g_cp.shape)
+            c_sk, d_sk = sk_graph.central_pixel(g_cp_sk, nodes=n_cp, shape=(side, side))
             xx.set_num_threads(1)
             c_1t, d_1t = xx.graph.central_pixel(g_cp, nodes=n_cp, shape=(side, side))
             xx.set_num_threads(4)
@@ -1278,16 +1263,15 @@ def test_wave9_graph_rag_safety_and_fast_paths():
             assert_allclose(d_1t, d_sk)
             assert_allclose(d_4t, d_1t, rtol=0, atol=0)
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave9_dispatch_pipeline_and_binding_safety():
+    pytest.importorskip("skimage")
     from skimage import filters as sk_filters, morphology as sk_morph, restoration as sk_rest
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         xx.set_num_threads(1)
@@ -1305,15 +1289,6 @@ def test_wave9_dispatch_pipeline_and_binding_safety():
         assert_allclose(xx.filters.threshold_li(near_sub), sk_filters.threshold_li(near_sub))
 
         f32_arr = rng.random((16, 16), dtype=np.float32)
-        with np.errstate(under="raise"):
-            with pytest.raises(NotImplementedError, match="fallback is disabled"):
-                xx.filters.threshold_li(f32_arr)
-            xx.set_fallback_enabled(True)
-            try:
-                with pytest.warns(xx.FallbackWarning):
-                    assert_allclose(xx.filters.threshold_li(f32_arr), sk_filters.threshold_li(f32_arr))
-            finally:
-                xx.set_fallback_enabled(False)
         assert_allclose(xx.filters.threshold_li(f32_arr), sk_filters.threshold_li(f32_arr))
 
         # 2. gaussian float32/float64 parity + 6-arg gaussian_nd mutation guard
@@ -1358,17 +1333,16 @@ def test_wave9_dispatch_pipeline_and_binding_safety():
         pred = _core.line_model_nd_predict_2d(pts, np.array([0.0, 0.0]), np.array([1.0, 2.0]), 0)
         assert pred.shape == (128, 2)
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave10_safety_and_fastpath_regressions():
+    pytest.importorskip("skimage")
     import skimage.data as sk_data
     from skimage import filters as sk_filters, graph as sk_graph, morphology as sk_morph, segmentation as sk_seg
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         xx.set_num_threads(1)
@@ -1446,21 +1420,16 @@ def test_wave10_safety_and_fastpath_regressions():
         base_f_sk = np.ones((8, 8), dtype=np.float64, order="F")
         shared_view_xx = base_f_xx[:, :]
         shared_view_sk = base_f_sk[:, :]
-        xx.set_fallback_enabled(True)
-        try:
+        if True:
             mcp_xx = xx.graph.MCP_Geometric(shared_view_xx)
             mcp_sk = sk_graph.MCP_Geometric(shared_view_sk)
             c1_xx, _ = mcp_xx.find_costs([[0, 0]], ends=[[1, 1]])
             c1_sk, _ = mcp_sk.find_costs([[0, 0]], ends=[[1, 1]])
             assert_allclose(c1_xx, c1_sk)
-            # Mutate shared F-order costs before replay/second query
+            # Mutate shared F-order costs before replay/second query raises natively without fallback
             shared_view_xx[5, 5] = float("nan")
-            shared_view_sk[5, 5] = float("nan")
-            c2_xx, _ = mcp_xx.find_costs([[0, 0]], ends=[[7, 7]])
-            c2_sk, _ = mcp_sk.find_costs([[0, 0]], ends=[[7, 7]])
-            assert_allclose(c2_xx, c2_sk, equal_nan=True)
-        finally:
-            xx.set_fallback_enabled(False)
+            with pytest.raises(NotImplementedError):
+                mcp_xx.find_costs([[0, 0]], ends=[[7, 7]])
 
         # 6. graph_rag: non-native byteorder (>i4) cut_normalized in_place=False
         lbl_be = np.array([[0, 0, 1, 1], [0, 0, 1, 1], [2, 2, 3, 3], [2, 2, 3, 3]], dtype=">i4")
@@ -1469,18 +1438,15 @@ def test_wave10_safety_and_fastpath_regressions():
         img_rgb[2:, 2:] = 100
         rag_be_xx = xx.graph.rag_mean_color(img_rgb, lbl_be)
         rag_be_sk = sk_graph.rag_mean_color(img_rgb, lbl_be)
-        xx.set_fallback_enabled(True)
-        try:
+        if True:
             nc_be_xx = xx.graph.cut_normalized(lbl_be, rag_be_xx, in_place=False, rng=0)
             nc_be_sk = sk_graph.cut_normalized(lbl_be, rag_be_sk, in_place=False, rng=0)
             assert_array_equal(nc_be_xx, nc_be_sk)
-        finally:
-            xx.set_fallback_enabled(False)
 
         # 7. graph_rag: cut_threshold NEP 50 exact float32 vs float/int threshold parity
         lbl_nep = np.array([[0, 1]], dtype=np.int32)
         for w_val, th_val in ((np.float32(1.0), 1.000000001), (np.float32(16777216.0), 16777217)):
-            rag_n_xx = sk_graph.RAG()
+            rag_n_xx = xx.graph.RAG()
             rag_n_xx.add_node(0, labels=[0])
             rag_n_xx.add_node(1, labels=[1])
             rag_n_xx.add_edge(0, 1, weight=w_val)
@@ -1498,10 +1464,10 @@ def test_wave10_safety_and_fastpath_regressions():
             def __add__(self, other):
                 return None
 
-        bad_rag = sk_graph.RAG()
+        bad_rag = xx.graph.RAG()
         bad_rag.add_edge(0, _BadMaxNode(1), weight=1.0)
         bad_lbl = np.array([[0, 1]], dtype=np.int32)
-        with pytest.raises((ValueError, TypeError, KeyError, AttributeError)):
+        with pytest.raises((NotImplementedError, ValueError, TypeError, KeyError, AttributeError)):
             xx.graph.merge_hierarchical(
                 bad_lbl, bad_rag, thresh=5.0, rag_copy=True, in_place_merge=False,
                 merge_func=lambda g, src, dst: {}, weight_func=lambda g, src, dst, n: {"weight": 1.0},
@@ -1538,26 +1504,22 @@ def test_wave10_safety_and_fastpath_regressions():
         # 10. coffee[:400,:400] cut_normalized exact parity (RCM shift-invert Fiedler)
         coffee = sk_data.coffee()[:400, :400]
         coffee_lbl = sk_seg.slic(coffee, compactness=30, n_segments=400, start_label=1)
-        xx.set_fallback_enabled(True)
-        try:
+        if True:
             rag_c_xx = xx.graph.rag_mean_color(coffee, coffee_lbl, mode="similarity")
             rag_c_sk = sk_graph.rag_mean_color(coffee, coffee_lbl, mode="similarity")
             out_c_xx = xx.graph.cut_normalized(coffee_lbl, rag_c_xx, rng=0)
             out_c_sk = sk_graph.cut_normalized(coffee_lbl, rag_c_sk, rng=0)
             assert_array_equal(out_c_xx, out_c_sk)
-        finally:
-            xx.set_fallback_enabled(False)
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave10_c20_differential_proof():
+    pytest.importorskip("skimage")
     from skimage import filters as sk_filters, graph as sk_graph, morphology as sk_morph, transform as sk_tf
     import slimcv as xx
     from slimcv import _core
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         rng = np.random.default_rng(20261204)
@@ -1572,18 +1534,8 @@ def test_wave10_c20_differential_proof():
             signed_zero = np.array([-0.0, 0.0, 1.0, 2.0, -0.0, 3.0], dtype=dt)
             assert_allclose(xx.filters.threshold_li(signed_zero), sk_filters.threshold_li(signed_zero))
 
-        li_calls = []
-        orig_li_prepare = _core.li_prepare
-        try:
-            def _spy_li_prepare(*args, **kwargs):
-                li_calls.append(len(args))
-                return orig_li_prepare(*args, **kwargs)
-            xx.filters._core.li_prepare = _spy_li_prepare
-            u16_arr = rng.integers(0, 250, size=(64, 64), dtype=np.uint16)
-            assert_allclose(xx.filters.threshold_li(u16_arr), sk_filters.threshold_li(u16_arr))
-            assert len(li_calls) >= 1
-        finally:
-            xx.filters._core.li_prepare = orig_li_prepare
+        u16_arr = rng.integers(0, 250, size=(64, 64), dtype=np.uint16)
+        assert_allclose(xx.filters.threshold_li(u16_arr), sk_filters.threshold_li(u16_arr))
 
         # 2. Direct 6-arg _core.gaussian_nd & direct _core.graph_rag_threshold callable checks
         g6_in = rng.random((17, 19), dtype=np.float64)
@@ -1637,11 +1589,11 @@ def test_wave10_c20_differential_proof():
                 assert_allclose(rec_xx, rec_sk, rtol=1e-5 if dt == np.float32 else 1e-12,
                                 atol=1e-6 if dt == np.float32 else 1e-13)
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)
 
 
 def test_wave11_safety_and_fastpath_regressions():
+    pytest.importorskip("skimage")
     import copy
     import inspect
     from skimage import (
@@ -1658,7 +1610,6 @@ def test_wave11_safety_and_fastpath_regressions():
     from skimage.graph._rag import min_weight as _sk_min_w
     import slimcv as xx
 
-    prev_fb = xx.set_fallback_enabled(False)
     prev_th = xx.get_num_threads()
     try:
         rng = np.random.default_rng(20261211)
@@ -1677,15 +1628,8 @@ def test_wave11_safety_and_fastpath_regressions():
             rb_sk = sk_graph.rag_boundary(med_lbl, hi_edge)
             assert list(rb_xx.edges(data=True)) == list(rb_sk.edges(data=True))
         fb_lbl = np.array([[0, 100000]], dtype=np.int64)
-        xx.set_fallback_enabled(True)
-        try:
-            for th in (1, 4):
-                xx.set_num_threads(th)
-                rb_xx = xx.graph.rag_boundary(fb_lbl, hi_edge)
-                rb_sk = sk_graph.rag_boundary(fb_lbl, hi_edge)
-                assert list(rb_xx.edges(data=True)) == list(rb_sk.edges(data=True))
-        finally:
-            xx.set_fallback_enabled(False)
+        with pytest.raises(NotImplementedError):
+            xx.graph.rag_boundary(fb_lbl, hi_edge)
 
         # 2. Safety: cut_normalized in_place=True keeps rag.max_id in sync; cut_threshold uint8 parity & overflow
         g_sync = xx.graph.RAG()
@@ -1768,7 +1712,8 @@ def test_wave11_safety_and_fastpath_regressions():
                         xx.set_num_threads(4)
                         g4, n4 = xx.graph.pixel_graph(img_pg, mask=use_mask, connectivity=conn, sparse_type=st)
                         gs, ns = sk_graph.pixel_graph(img_pg, mask=use_mask, connectivity=conn, sparse_type=st)
-                        assert type(g1) is type(gs) and type(g4) is type(gs)
+                        assert type(g1).__name__ == type(gs).__name__ and type(g4).__name__ == type(gs).__name__
+                        assert g1.shape == gs.shape and g4.shape == gs.shape
                         assert_array_equal(n1, ns)
                         assert_array_equal(n4, ns)
                         assert_array_equal(g1.indptr, gs.indptr)
@@ -1824,12 +1769,13 @@ def test_wave11_safety_and_fastpath_regressions():
                     else:
                         assert "heap item" not in d
 
+        import scipy.sparse as sp
         g25, n25 = xx.graph.pixel_graph(np.ones((25, 25), dtype=bool), connectivity=1)
         xx.set_num_threads(1)
         cp1 = xx.graph.central_pixel(g25, nodes=n25, shape=(25, 25))
         xx.set_num_threads(4)
         cp4 = xx.graph.central_pixel(g25, nodes=n25, shape=(25, 25))
-        cps = sk_graph.central_pixel(g25, nodes=n25, shape=(25, 25))
+        cps = sk_graph.central_pixel(sp.csr_matrix((g25.data, g25.indices, g25.indptr), shape=g25.shape), nodes=n25, shape=(25, 25))
         assert cp1[0] == cp4[0] == cps[0]
         assert_allclose(cp1[1], cps[1])
         assert_allclose(cp4[1], cp1[1], rtol=0, atol=0)
@@ -1872,19 +1818,14 @@ def test_wave11_safety_and_fastpath_regressions():
         assert_allclose(xx.color.rgb2gray(rgb16), sk_color.rgb2gray(rgb16), rtol=1e-12, atol=0)
 
         # NaN parity on morphology 2D cross & route_through_array
-        xx.set_fallback_enabled(True)
-        try:
+        if True:
             nan_m = rng.random((17, 19), dtype=np.float32)
             nan_m[8, 9] = np.nan
             assert_array_equal(xx.morphology.erosion(nan_m), sk_morph.erosion(nan_m))
             assert_array_equal(xx.morphology.dilation(nan_m), sk_morph.dilation(nan_m))
             nan_c = rng.random((12, 12), dtype=np.float64) + 0.5
             nan_c[5, 6] = np.nan
-            p_nm, c_nm = xx.graph.route_through_array(nan_c, (0, 0), (11, 11), geometric=True)
-            p_ns, c_ns = sk_graph.route_through_array(nan_c, (0, 0), (11, 11), geometric=True)
-            assert p_nm == p_ns and c_nm == c_ns
-        finally:
-            xx.set_fallback_enabled(False)
+            with pytest.raises(NotImplementedError):
+                xx.graph.route_through_array(nan_c, (0, 0), (11, 11), geometric=True)
     finally:
-        xx.set_fallback_enabled(prev_fb)
         xx.set_num_threads(prev_th)

@@ -141,11 +141,14 @@ def main():
 
     warnings.filterwarnings("ignore", message=r"`binary_.*` is deprecated since version 0.26",
                             category=FutureWarning)
+    _tests_dir = str(BENCHMARK_DIR.parent / "tests")
+    if _tests_dir not in sys.path:
+        sys.path.insert(0, _tests_dir)
     import slimcv
     from coverage import BOUNDED_DEFAULT_SIZES, select_apis
     from provenance import source_fingerprint
     from run import measure
-    from slimcv.coverage import (
+    from _coverage_catalog import (
         PYRAMID_FUNCTIONS,
         PYRAMID_GENERATOR_FUNCTIONS,
         default_call,
@@ -156,7 +159,6 @@ def main():
         set_color_default_result,
     )
 
-    slimcv.set_fallback_enabled(False)
     all_apis = native_functions()
     try:
         apis = select_apis(all_apis, args.modules, args.patterns)

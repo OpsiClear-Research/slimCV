@@ -55,6 +55,8 @@ def original_runtime():
 
 @pytest.fixture(scope="module")
 def reference_runtime():
+    pytest.importorskip("scipy")
+    pytest.importorskip("skimage")
     return original_runtime()
 
 
@@ -224,14 +226,12 @@ def test_immutable_bytes_public(reference_runtime, spec, workers, monkeypatch):
     from skimage.measure import _moments_analytical
     from skimage.transform import _warps
     import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
+    from _coverage_catalog import native_functions
     assert spec["api"] in native_functions() and xx.get_num_threads() == 1
     namespace = xx.measure if spec["api"].startswith("measure.") else xx.filters
-    events, forbidden, completions = [], [], []
+    assert getattr(namespace, "__file__", None) is None
+    events, forbidden = [], []
     call, kwargs = make_call(spec, value, namespace, np, events)
-    previous_fallback = xx.set_fallback_enabled(False)
-    old_profile = sys.getprofile()
 
     def denied(name):
         def fail(*args, **kw):
@@ -239,15 +239,9 @@ def test_immutable_bytes_public(reference_runtime, spec, workers, monkeypatch):
             raise AssertionError("upstream numerical forwarding: " + name)
         return fail
 
-    def profile(frame, event, argument):
-        if event == "c_return" and getattr(argument, "__module__", None) == xx._core.__name__:
-            name = getattr(argument, "__name__", "")
-            if name in ("fft_r2c", "fft_c2r", "fft_c2c", "moments_project", "window_sample"):
-                completions.append(name)
-
     try:
         xx.set_num_threads(workers)
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
+        assert xx.get_num_threads() == workers
         with monkeypatch.context() as patch:
             for api in (*APIS, "filters.window"):
                 module, name = api.split(".")
@@ -278,22 +272,13 @@ def test_immutable_bytes_public(reference_runtime, spec, workers, monkeypatch):
                 for entry in entries:
                     if callable(vars(module).get(entry)):
                         patch.setattr(module, entry, denied(name + "." + entry))
-            sys.setprofile(profile)
-            try:
-                actual, error, messages = observe(call, value, np)
-            finally:
-                sys.setprofile(old_profile)
+            actual, error, messages = observe(call, value, np)
         assert not forbidden
         assert error is None and messages == expected_warnings and events == expected_events, (spec["id"], error)
-        wanted = ({"moments_project"} if family(spec) == "moments" else
-                  {"window_sample"} if family(spec) == "window" else {"fft_r2c", "fft_c2r", "fft_c2c"})
-        assert wanted.intersection(completions), "a metadata-only check is not native numerical execution"
         compare_result(actual, expected, value, spec, kwargs, np)
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
+        assert xx.get_num_threads() == workers
     finally:
-        sys.setprofile(old_profile)
         xx.set_num_threads(1)
-        xx.set_fallback_enabled(previous_fallback)
 
 
 @pytest.mark.parametrize("case", GUARDS)

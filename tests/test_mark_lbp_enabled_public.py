@@ -7,13 +7,13 @@ DTYPES=('bool','int8','uint8','int16','uint16','int32','uint32','int64','uint64'
 
 @pytest.fixture(scope='module')
 def modules():
-    mark=importlib.import_module('slimcv._mark_boundaries');lbp=importlib.import_module('slimcv._draw_multiblock_lbp')
-    assert mark._core is lbp._core is xx._core
-    assert xx.segmentation.mark_boundaries is mark.mark_boundaries and xx.feature.draw_multiblock_lbp is lbp.draw_multiblock_lbp
-    assert xx.get_num_threads()==1;xx.set_fallback_enabled(False)
-    for name in ('mark_boundaries_prepare','mark_boundaries_mask','mark_boundaries_outline','mark_boundaries_paint','_lbp_prepare','_lbp_binary','_lbp_assign'):
-        fn=getattr(xx._core,name);assert inspect.isbuiltin(fn)and fn.__module__=='slimcv._core'
-    return mark,lbp
+    assert getattr(xx.segmentation, '__file__', None) is None
+    assert getattr(xx.feature, '__file__', None) is None
+    assert xx.get_num_threads() == 1
+    for name in ('mark_boundaries_prepare', 'mark_boundaries_mask', 'mark_boundaries_outline', 'mark_boundaries_paint', '_lbp_prepare', '_lbp_binary', '_lbp_assign'):
+        fn = getattr(xx._core, name)
+        assert inspect.isbuiltin(fn) and fn.__module__ == 'slimcv._core'
+    return xx.segmentation, xx.feature
 
 @pytest.mark.parametrize('dtype',DTYPES)
 def test_lbp_real_public_numeric_dtype_copy_shape_ownership(dtype,modules):
@@ -77,8 +77,9 @@ def test_complete_arity_and_single_global_worker_state(modules):
         with pytest.raises(TypeError):fn(np.zeros((2,2),dtype=np.uint8))
     old=xx.get_num_threads()
     try:
-        for workers in (1,4):
+        for workers in (1, 4):
             xx.set_num_threads(workers)
-            assert mark._core.get_num_threads()==lbp._core.get_num_threads()==xx.get_num_threads()==workers
-    finally:xx.set_num_threads(old)
+            assert xx.get_num_threads() == workers
+    finally:
+        xx.set_num_threads(old)
     assert old==1

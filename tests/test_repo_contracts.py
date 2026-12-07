@@ -1,5 +1,7 @@
 """Executable repository, documentation, dispatch, and provenance contracts (W03/W06/W07/W09/W10)."""
+import ast
 import hashlib
+import importlib
 import json
 from pathlib import Path
 import re
@@ -155,3 +157,34 @@ def test_vendor_provenance_and_license_packaging():
     wasm_build = (ROOT / "wasm" / "scripts" / "build.sh").read_text(encoding="utf-8")
     assert "pocketfft/LICENSE.md" in wasm_build
     assert "-LICENSE.txt" in wasm_build
+
+
+def test_zero_python_logic_thin_nanobind_surface():
+    pkg_dir = ROOT / "python" / "slimcv"
+    py_files = sorted(p.relative_to(pkg_dir).as_posix() for p in pkg_dir.rglob("*.py"))
+    assert py_files == ["__init__.py"], py_files
+
+    init_src = (pkg_dir / "__init__.py").read_text(encoding="utf-8")
+    assert len(init_src.splitlines()) <= 55
+    tree = ast.parse(init_src)
+    defs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    assert defs == [], f"Unexpected defs/classes in __init__.py: {defs}"
+    for forbidden in ("skimage", "scipy", "matplotlib", "dask", "networkx", "sklearn", "PIL", "imageio"):
+        assert forbidden not in init_src, forbidden
+
+    assert (pkg_dir / "py.typed").is_file()
+    assert list(pkg_dir.rglob("*.pyi")), "Expected generated nanobind .pyi stubs under python/slimcv"
+
+    import slimcv
+    assert not hasattr(slimcv, "set_fallback_enabled")
+    assert not hasattr(slimcv, "FallbackWarning")
+    submodules = (
+        "color", "data", "draw", "exposure", "feature", "filters", "graph",
+        "measure", "metrics", "morphology", "registration", "restoration",
+        "segmentation", "transform", "util",
+        "filters.rank", "filters.rank.generic", "filters.rank.bilateral",
+    )
+    for sub in submodules:
+        mod = importlib.import_module(f"slimcv.{sub}")
+        assert getattr(mod, "__file__", None) is None, sub
+        assert len(getattr(mod, "__all__", ())) > 0, sub

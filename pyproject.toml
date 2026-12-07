@@ -22,7 +22,6 @@ license-files = [
 ]
 
 [project.optional-dependencies]
-compat = ["scikit-image==0.26.0"]
 test = ["pytest>=8", "scikit-image==0.26.0", "scipy>=1.11"]
 
 [tool.scikit-build]
