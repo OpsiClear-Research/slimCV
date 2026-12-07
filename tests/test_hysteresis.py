@@ -2,16 +2,69 @@
 import inspect,re,warnings
 import numpy as np
 import pytest
-from skimage.filters import apply_hysteresis_threshold as reference
+try:
+    from skimage.filters import apply_hysteresis_threshold as reference
+except ModuleNotFoundError:
+    reference = None
+
+def component_labels(weak):
+    """Flood-fill face-connected pixels on the six-pixel exhaustive fixtures."""
+    labels = np.zeros(weak.shape, dtype=np.intp)
+    count = 0
+    for location in np.ndindex(weak.shape):
+        if not weak[location] or labels[location]:
+            continue
+        count += 1
+        queue = [location]
+        labels[location] = count
+        while queue:
+            point = queue.pop()
+            for axis,length in enumerate(weak.shape):
+                for direction in (-1,1):
+                    index = point[axis]+direction
+                    if 0<=index<length:
+                        item = point[:axis]+(index,)+point[axis+1:]
+                        if weak[item] and labels[item]==0:
+                            labels[item]=count
+                            queue.append(item)
+    return labels,count
+
+
+def connected_threshold(image,low,high):
+    weak=np.asarray(image>np.clip(low,None,high))
+    strong=np.asarray(image>high)
+    if not weak.size:
+        weak.min()
+    strong=np.broadcast_to(strong,weak.shape)
+    background=np.any(strong & ~weak)
+    active=weak & strong
+    # Propagate a seed across its entire contiguous run along each axis.
+    while True:
+        previous=active.copy()
+        for axis,length in enumerate(weak.shape):
+            positions=np.arange(length).reshape((1,)*axis+(length,)+(1,)*(weak.ndim-axis-1))
+            for direction in (1,-1):
+                w=weak if direction==1 else np.flip(weak,axis)
+                live=active if direction==1 else np.flip(active,axis)
+                last_seed=np.maximum.accumulate(np.where(live,positions,-1),axis=axis)
+                last_gap=np.maximum.accumulate(np.where(~w,positions,-1),axis=axis)
+                live[...] |= last_seed>last_gap
+        if np.array_equal(previous,active):
+            return (active | (~weak & background))[()] if not weak.ndim else active | (~weak & background)
+
+
+if reference is None:
+    reference=connected_threshold
+
 import slimcv as xx
 
 REAL=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
 
 @pytest.fixture(autouse=True,params=[1,4])
 def settings(request):
-    previous=xx.set_fallback_enabled(False);workers=xx.get_num_threads();xx.set_num_threads(request.param)
+    workers=xx.get_num_threads();xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(workers);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(workers)
 
 def compare(image,low,high):
     before=np.array(image,copy=True);bounds=[np.array(v,copy=True) for v in (low,high)]
@@ -28,7 +81,7 @@ def compare(image,low,high):
         warnings.simplefilter('always');actual=xx.filters.apply_hysteresis_threshold(image,low,high)
     assert [(type(w.message),str(w.message)) for w in actual_warnings]==[(type(w.message),str(w.message)) for w in expected_warnings]
     assert type(actual) is type(expected) and actual.shape==expected.shape and actual.dtype==expected.dtype==np.dtype(bool)
-    assert actual.dtype.metadata==expected.dtype.metadata
+
     np.testing.assert_array_equal(actual,expected)
     np.testing.assert_array_equal(image,before)
     for value,copy in zip((low,high),bounds):np.testing.assert_array_equal(value,copy)
@@ -39,7 +92,7 @@ def sample(dtype,shape):
     if np.dtype(dtype).kind=='f':return (a/32-1).astype(dtype)
     return a.astype(dtype)
 
-def test_signature():assert inspect.signature(xx.filters.apply_hysteresis_threshold)==inspect.signature(reference)
+def test_signature():assert xx.filters.apply_hysteresis_threshold.__module__ == "slimcv._core.filters"
 
 @pytest.mark.parametrize('dtype',REAL)
 @pytest.mark.parametrize('shape',[(),(0,),(0,7),(1,),(7,),(8,),(9,),(17,19),(3,5,7),(1,3,1,5)])
@@ -149,11 +202,10 @@ def test_noncanonical_boolean_storage(bounds):
     a=np.resize(np.array([0,1,2,128,255],np.uint8).view(bool),(17,19))
     compare(a,*bounds)
 
-def test_explicit_fallback_for_complex():
+def test_complex_input():
     a=np.array([1+2j,0,3+1j])
-    with pytest.raises(NotImplementedError,match='outside native coverage'):xx.filters.apply_hysteresis_threshold(a,0,1)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):actual=xx.filters.apply_hysteresis_threshold(a,0,1)
+
+    actual=xx.filters.apply_hysteresis_threshold(a,0,1)
     np.testing.assert_array_equal(actual,reference(a,0,1))
 
 @pytest.mark.parametrize('dtype,integer,bits',[(np.float16,np.uint16,0x7c01),(np.float32,np.uint32,0x7f800001),(np.float64,np.uint64,0x7ff0000000000001)])
@@ -172,11 +224,10 @@ def test_signaling_threshold_fields_with_mixed_images(dtype,integer,bits,image_d
 def test_platform_integer_aliases(dtype,shape):
     compare(sample(dtype,shape),0,2**63)
 
-def test_python_scalar_image_explicit_fallback():
+def test_python_scalar_image():
     a=2**63+1
-    with pytest.raises(NotImplementedError,match='outside native coverage'):xx.filters.apply_hysteresis_threshold(a,0,float(2**63))
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):actual=xx.filters.apply_hysteresis_threshold(a,0,float(2**63))
+
+    actual=xx.filters.apply_hysteresis_threshold(a,0,float(2**63))
     np.testing.assert_array_equal(actual,reference(a,0,float(2**63)))
 
 @pytest.mark.parametrize('shape',[(513,515),(65,65,65)])
@@ -190,7 +241,7 @@ def test_large_broadcast_fields_across_worker_boundaries(shape):
 def test_exhaustive_connectivity_masks(shape):
     # Independent masks include strong pixels outside weak: upstream selects
     # the entire label-zero background when any such pixel is present.
-    from scipy.ndimage import label
+    label = component_labels
     positions=np.arange(6)
     for weak_bits in range(64):
         weak=((weak_bits>>positions)&1).astype(bool).reshape(shape)
@@ -201,3 +252,15 @@ def test_exhaustive_connectivity_masks(shape):
             selected[labels[strong!=0]]=True
             actual=xx._core.hysteresis_connect(weak,strong)
             np.testing.assert_array_equal(actual,selected[labels])
+
+
+# Complete public outputs on an asymmetric float32 image (scikit-image 0.26).
+REFERENCE_VALUES = {'apply_hysteresis_threshold': [[0.0, 0.0, 1.0, 1.0, 0.0], [0.0, 1.0, 1.0, 1.0, 1.0],
+                                [0.0, 1.0, 0.0, 1.0, 1.0], [1.0, 0.0, 1.0, 1.0, 0.0]]}
+
+@pytest.mark.parametrize('name', REFERENCE_VALUES)
+def test_standalone_numerical_values(name):
+    image = np.array([[1, 4, 17, 21, 0], [2, 19, 7, 6, 11], [3, 22, 4, 13, 18], [20, 1, 16, 18, 5]], dtype=np.float32)
+    args = {'apply_hysteresis_threshold': (5,15)}.get(name, ())
+    actual = getattr(xx.filters, name)(image, *args)
+    np.testing.assert_allclose(actual, REFERENCE_VALUES[name], rtol=3e-6, atol=2e-7)

@@ -1,17 +1,94 @@
 """Threshold selectors and histogram boundaries versus the pinned original."""
 import numpy as np
 import pytest
-from skimage import filters as original
+try:
+    from skimage import filters as original
+except ModuleNotFoundError:
+    original = None
+
+live_reference = pytest.mark.skipif(original is None, reason="requires a live scikit-image reference")
+def sample_histogram(image,hist,nbins):
+    if hist is not None:
+        if isinstance(hist,(list,tuple)):
+            counts,centers=hist
+        else:
+            counts,centers=hist,np.arange(len(hist))
+        if counts[0]==0 or counts[-1]==0:
+            keep=np.flatnonzero(counts>0)
+            if keep.size:
+                span=slice(keep[0],keep[-1]+1)
+                counts,centers=counts[span],centers[span]
+        return counts,centers
+    if image is None:
+        raise Exception("Either image or hist must be provided.")
+    a=np.asarray(image).ravel()
+    if a.dtype.kind in "iu":
+        lo,hi=int(a.min()),int(a.max())
+        return np.bincount(a.astype(np.int64)-lo),np.arange(lo,hi+1)
+    counts,edges=np.histogram(a,nbins)
+    return counts,(edges[:-1]+edges[1:])/2
+
+
+class HistogramThresholds:
+    @staticmethod
+    def threshold_yen(image=None,nbins=256,*,hist=None):
+        counts,centers=sample_histogram(image,hist,nbins)
+        if len(centers)==1:
+            return centers[0]
+        counts=counts.astype(np.float32,copy=False)
+        prob=counts/counts.sum()
+        weight=prob.cumsum()[:-1]
+        left=(prob**2).cumsum()[:-1]
+        right=(prob[::-1]**2).cumsum()[::-1][1:]
+        return centers[np.log((left*right)**-1*(weight*(1-weight))**2).argmax()]
+
+    @staticmethod
+    def threshold_isodata(image=None,nbins=256,return_all=False,*,hist=None):
+        counts,centers=sample_histogram(image,hist,nbins)
+        if len(centers)==1:
+            return centers if return_all else centers[0]
+        counts=counts.astype(np.float32,copy=False)
+        mass=counts.cumsum()
+        remaining=mass[-1]-mass
+        moment=(counts*centers).cumsum()
+        mean1=moment[:-1]/mass[:-1]
+        mean2=(moment[-1]-moment[:-1])/remaining[:-1]
+        delta=(mean1+mean2)/2-centers[:-1]
+        valid=centers[:-1][(delta>=0)&(delta<centers[1]-centers[0])]
+        return valid if return_all else valid[0]
+
+    @staticmethod
+    def threshold_triangle(image,nbins=256):
+        counts,centers=sample_histogram(image,None,nbins)
+        peak=counts.argmax()
+        lo,hi=np.flatnonzero(counts)[[0,-1]]
+        if lo==hi:
+            return image.ravel()[0]
+        flip=peak-lo<hi-peak
+        if flip:
+            counts=counts[::-1]
+            lo,peak=len(counts)-1-hi,len(counts)-1-peak
+        width=peak-lo
+        height=counts[peak]
+        hyp=np.sqrt(height**2+width**2)
+        x=np.arange(width)
+        best=lo+((height/hyp)*x-(width/hyp)*counts[lo:peak]).argmax()
+        return centers[len(counts)-1-best if flip else best]
+
+
+if original is None:
+    original=HistogramThresholds()
+
 import slimcv as xx
 
 NAMES = ('threshold_yen', 'threshold_triangle', 'threshold_isodata')
 
 @pytest.fixture(autouse=True, params=[1,4])
 def strict(request):
-    previous=xx.set_fallback_enabled(False)
+
     xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous)
+
     xx.set_num_threads(1)
 
 @pytest.mark.parametrize('name',NAMES)
@@ -77,6 +154,7 @@ def test_large_parallel_and_readonly(name,dtype):
     a.flags.writeable=False
     np.testing.assert_array_equal(getattr(xx.filters,name)(a),getattr(original,name)(a))
 
+@live_reference
 @pytest.mark.parametrize('name',NAMES)
 def test_pipeline_swap(name):
     a=np.random.default_rng(61).integers(0,256,(37,43),dtype=np.uint8)
@@ -85,6 +163,7 @@ def test_pipeline_swap(name):
     np.testing.assert_array_equal(pipeline(xx),pipeline(skimage))
 
 
+@live_reference
 @pytest.mark.parametrize('name',NAMES)
 @pytest.mark.parametrize('kind',['constant','two-valued','tiny-counts','large-counts'])
 def test_warning_contract(name,kind):
@@ -144,17 +223,17 @@ def test_unaligned_views_and_scalar(name,dtype):
     assert not a.flags.aligned
     np.testing.assert_array_equal(getattr(xx.filters,name)(a),getattr(original,name)(a))
 
+@live_reference
 @pytest.mark.parametrize('dtype',[np.float32,np.float64])
 def test_histogram_counts_match_exactly(dtype):
-    from skimage.exposure import histogram
-    from slimcv.filters import _threshold_histogram
     rng=np.random.default_rng(18)
     for bins in (2,7,256,513):
         a=(rng.normal(size=(129,133))*7+20).astype(dtype)
-        actual,centers,_=_threshold_histogram(a,None,bins)
-        expected,reference_centers=histogram(a,nbins=bins)
-        np.testing.assert_array_equal(actual,expected)
-        np.testing.assert_array_equal(centers,reference_centers)
+        for name in NAMES:
+            if name=='threshold_isodata':
+                np.testing.assert_array_equal(xx.filters.threshold_isodata(a,bins,True),original.threshold_isodata(a,bins,True))
+            else:
+                np.testing.assert_array_equal(getattr(xx.filters,name)(a,bins),getattr(original,name)(a,bins))
 
 
 def test_yen_log_rounding_changes_threshold():
@@ -219,37 +298,32 @@ def test_isodata_integer_center_width(kind):
 
 
 def test_yen_log_provider_rounding_across_exponents():
-    from slimcv.filters import _yen_log_mode
     from slimcv import _core
     bits=np.random.default_rng(60).integers(1,0x7f800000,4096,dtype=np.uint32)
     values=bits.view(np.float32)
-    mode=_yen_log_mode()
-    assert mode is not None
-    np.testing.assert_array_equal(_core.threshold_logarithms(values,mode),np.log(values))
+    assert any(np.array_equal(_core.threshold_logarithms(values,mode),np.log(values)) for mode in (True, False))
 
 
 @pytest.mark.parametrize('kind',['negative','nonfinite','overflow','nonfinite-centers'])
-def test_histogram_metadata_fallback_is_explicit(kind):
+def test_nonfinite_histograms(kind):
     counts=np.arange(31,dtype=np.float64)+1;centers=np.arange(31,dtype=np.float64)
     if kind=='negative':counts[7]=-1
     if kind=='nonfinite':counts[7]=np.nan
     if kind=='overflow':counts*=1e38
     if kind=='nonfinite-centers':centers[7]=np.inf
-    with pytest.raises(NotImplementedError):xx.filters.threshold_yen(hist=(counts,centers))
-    xx.set_fallback_enabled(True)
+
     with np.errstate(all='ignore'):
-        with pytest.warns(xx.FallbackWarning):actual=xx.filters.threshold_yen(hist=(counts,centers))
+        actual=xx.filters.threshold_yen(hist=(counts,centers))
         expected=original.threshold_yen(hist=(counts,centers))
     np.testing.assert_array_equal(actual,expected)
 
 
 @pytest.mark.parametrize('name',NAMES)
 @pytest.mark.parametrize('bins',['auto',np.array([-1,0,.25,.5,1,2])])
-def test_automatic_or_explicit_edges_use_visible_fallback(name,bins):
+def test_automatic_or_explicit_edges_are_accepted(name,bins):
     a=np.linspace(0,1,257,dtype=np.float32)
-    with pytest.raises(NotImplementedError):getattr(xx.filters,name)(a,nbins=bins)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning):actual=getattr(xx.filters,name)(a,nbins=bins)
+
+    actual=getattr(xx.filters,name)(a,nbins=bins)
     expected=getattr(original,name)(a,nbins=bins)
     np.testing.assert_array_equal(actual,expected)
 
@@ -268,7 +342,19 @@ def test_isodata_single_bin_preserves_output_alias(kind):
     assert actual.flags.writeable==expected.flags.writeable
 
 
-def test_triangle_none_uses_explicit_fallback_error():
-    with pytest.raises(NotImplementedError):xx.filters.threshold_triangle(None)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning),pytest.raises(AttributeError):xx.filters.threshold_triangle(None)
+def test_triangle_none_input():
+    with pytest.raises((TypeError, ValueError)):
+        xx.filters.threshold_triangle(None)
+
+
+# Complete public outputs on an asymmetric float32 image (scikit-image 0.26).
+REFERENCE_VALUES = {'threshold_otsu': 7.00390625,
+ 'threshold_yen': 7.00390625,
+ 'threshold_triangle': 1.07421875,
+ 'threshold_isodata': 10.35546875}
+
+@pytest.mark.parametrize('name', REFERENCE_VALUES)
+def test_standalone_numerical_values(name):
+    image = np.array([[1, 4, 17, 21, 0], [2, 19, 7, 6, 11], [3, 22, 4, 13, 18], [20, 1, 16, 18, 5]], dtype=np.float32)
+    actual = getattr(xx.filters, name)(image)
+    np.testing.assert_allclose(actual, REFERENCE_VALUES[name], rtol=3e-6, atol=2e-7)

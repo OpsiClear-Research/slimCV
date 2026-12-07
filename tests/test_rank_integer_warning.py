@@ -1,18 +1,17 @@
 """Integer _scale decides before warning, then casts its same ndarray after hooks."""
-import importlib
-import importlib.util
-import os
-from pathlib import Path
 import warnings
 import numpy as np
 import pytest
-from skimage.filters import rank as reference
+try:
+    from skimage.filters import rank as reference
+except ModuleNotFoundError:
+    reference = None
+
+live_reference = pytest.mark.skipif(reference is None, reason="requires a live scikit-image reference")
 import slimcv as xx
 
-if os.environ.get('SLIMCV_RANK_CANDIDATE'):
-    spec=importlib.util.spec_from_file_location('slimcv._rank_integer_candidate',os.environ['SLIMCV_RANK_CANDIDATE'])
-    native=importlib.util.module_from_spec(spec);spec.loader.exec_module(native)
-else:native=importlib.import_module('slimcv._rank')
+from slimcv.filters import rank as native
+from slimcv import _core
 
 NAMES=('minimum','maximum','mean','sum','pop','gradient','median','modal','entropy')
 VALUE_CASES=[('image',np.int16,2),('image',np.int32,3),('image',np.int64,2),('image',np.uint32,3),('image',np.uint64,2),('mask',np.uint16,3)]
@@ -109,13 +108,14 @@ def observe(provider,name,stage,dtype,ndim,hook,action,subclass=False):
 
 @pytest.fixture(autouse=True,params=[1,4])
 def workers(request):
-    previous=xx.set_fallback_enabled(False);threads=xx.get_num_threads()
-    assert native._core is xx._core
+    threads=xx.get_num_threads()
+    assert _core is xx._core
     xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(threads);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(threads)
 
 
+@live_reference
 @pytest.mark.parametrize('name',NAMES)
 @pytest.mark.parametrize('stage,dtype,ndim',VALUE_CASES)
 @pytest.mark.parametrize('hook',['showwarning','implementation','stream'])
@@ -130,6 +130,7 @@ META_CASES=[(np.int16,'shape',False),(np.int16,'shape',True),
     (np.int64,'nan-handler-error',False),(np.uint64,'method',False)]
 
 
+@live_reference
 @pytest.mark.parametrize('name',NAMES)
 @pytest.mark.parametrize('stage',['image','mask'])
 @pytest.mark.parametrize('hook',['showwarning','implementation','stream'])
@@ -139,6 +140,7 @@ def test_shape_dtype_method_capture_and_reentrant_fp_policy(name,stage,hook,dtyp
     assert observe(native,name,stage,dtype,ndim,hook,action,subclass)==observe(reference,name,stage,dtype,ndim,hook,action,subclass)
 
 
+@live_reference
 @pytest.mark.parametrize('name',NAMES)
 @pytest.mark.parametrize('stage',['image','mask'])
 @pytest.mark.parametrize('hook',['showwarning','implementation','stream'])
@@ -147,6 +149,7 @@ def test_warning_error_precedes_cast_and_output_writes(name,stage,hook,action):
     assert observe(native,name,stage,np.int16,2,hook,action)==observe(reference,name,stage,np.int16,2,hook,action)
 
 
+@live_reference
 @pytest.mark.parametrize('name',NAMES)
 def test_integer_warning_provider_does_not_forward_rank_algorithms(name,monkeypatch):
     expected=observe(reference,name,'image',np.int16,2,'implementation','high')

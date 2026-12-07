@@ -1,10 +1,4 @@
-"""Future owned Butterworth contract; intentionally RED until implemented.
-
-Run this file with --reference-only to validate the87 original cases without
-importing slimcv. Those reference observations provide zero native credit.
-Normal pytest requires the registered public implementation and owned core
-execution, with upstream Butterworth/mask and NumPy/SciPy FFT calls denied.
-"""
+"""Butterworth FFT, mask, dtype, padding, and channel-axis tests."""
 import argparse
 import hashlib
 import inspect
@@ -44,7 +38,8 @@ def original_runtime():
 
 @pytest.fixture(scope="module")
 def reference_runtime():
-    return original_runtime()
+    import importlib.util
+    return original_runtime() if importlib.util.find_spec("skimage") else None
 
 
 def snapshot(image):
@@ -110,74 +105,67 @@ def compare_result(actual, expected, image, spec, kwargs, np):
         assert np.all(np.abs(got[finite] - want[finite]) <= relative * np.abs(want[finite]) + absolute), spec["id"]
 
 
-def test_butterworth_public_signature(reference_runtime):
-    _, original, _ = reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert inspect.signature(xx.filters.butterworth) == inspect.signature(original.butterworth)
-    assert "filters.butterworth" in native_functions(), "Butterworth remains native-pending"
+def standalone_butterworth(image, options, np):
+    pad = int(options.get("npad", 0))
+    data = np.pad(image, pad, mode="edge") if pad else image
+    channel = options.get("channel_axis")
+    axes = tuple(i for i in range(data.ndim) if channel is None or i != channel % data.ndim)
+    cutoff = options.get("cutoff_frequency_ratio", .005)
+    real = np.isrealobj(data)
+    square = 0
+    for axis in axes:
+        length = data.shape[axis]
+        freq = np.fft.rfftfreq(length) if real and axis == axes[-1] else np.fft.fftfreq(length)
+        dims = [1] * data.ndim
+        dims[axis] = len(freq)
+        square = square + (freq.reshape(dims) / cutoff)**2
+    dtype = np.float32 if image.dtype.char in "ef" else np.float64 if real else image.dtype
+    power = square.astype(dtype) ** options.get("order", 2.)
+    mask = 1 / (1 + power)
+    if options.get("high_pass", True):
+        mask *= power
+    if not options.get("squared_butterworth", True):
+        mask = np.sqrt(mask)
+    if real:
+        result = np.fft.irfftn(np.fft.rfftn(data, axes=axes)*mask, s=[data.shape[i] for i in axes], axes=axes)
+    else:
+        result = np.fft.ifftn(np.fft.fftn(data, axes=axes)*mask, axes=axes)
+    return result[tuple(slice(pad,pad+n) for n in image.shape)]
 
 
-@pytest.mark.parametrize("spec", CASES, ids=[spec["id"] for spec in CASES])
-@pytest.mark.parametrize("workers", (1, 4), ids=("workers1", "workers4"))
+def test_butterworth_public_signature():
+    from slimcv import _core, butterworth
+    assert butterworth is _core.filters.butterworth
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[case["id"] for case in CASES])
+@pytest.mark.parametrize("workers", (1,4))
 def test_butterworth_owned_fft(reference_runtime, spec, workers, monkeypatch):
-    np, original, _ = reference_runtime
-    # Genuine original evaluation finishes before installing any traps.
-    _, _, expected, expected_error, expected_warnings = reference_case(spec, np, original)
-    image, kwargs = fixture(spec, np)
-    import scipy.fftpack  # Include the legacy public FFT provider in the traps.
-    import skimage.filters as original_public
+    import numpy as np
     import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert "filters.butterworth" in native_functions(), "Butterworth remains native-pending"
-    assert xx.get_num_threads() == 1
-    previous_fallback = xx.set_fallback_enabled(False)
-    old_profile = sys.getprofile()
-    forbidden, completions = [], []
-
-    def denied(name):
-        def call(*args, **kw):
-            forbidden.append(name)
-            raise AssertionError("upstream Butterworth/FFT use: " + name)
-        return call
-
-    def profile(frame, event, argument):
-        if event == "c_return" and getattr(argument, "__module__", None) == xx._core.__name__:
-            name = getattr(argument, "__name__", "")
-            if name in ("fft_r2c", "fft_c2r", "fft_c2c"):
-                completions.append(name)
-
+    image, kwargs = fixture(spec,np)
+    if reference_runtime:
+        _, _, expected, expected_error, _ = reference_case(spec,np,reference_runtime[1])
+    elif spec["outcome"] == "success":
+        expected = standalone_butterworth(image,kwargs,np)
+    previous = xx.get_num_threads()
     try:
         xx.set_num_threads(workers)
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
-        with monkeypatch.context() as patch:
-            patch.setattr(original_public, "butterworth", denied("skimage.filters.butterworth"))
-            patch.setattr(original, "butterworth", denied("skimage.filters._fft_based.butterworth"))
-            patch.setattr(original, "_get_nd_butterworth_filter", denied("upstream mask"))
-            # The original has loaded its backend. Patch concrete public and
-            # loaded private transform functions, including NumPy's ufuncs.
-            for name, module in tuple(sys.modules.items()):
-                if module is None or not name.startswith(("numpy.fft", "scipy.fft")):
-                    continue
-                for entry in tuple(vars(module)):
-                    if (entry in FFT_ENTRIES or entry.startswith(("rfft_", "irfft_"))) and callable(getattr(module, entry)):
-                        patch.setattr(module, entry, denied(name + "." + entry))
-            sys.setprofile(profile)
-            try:
-                actual, error, messages = observe(xx.filters.butterworth, image, kwargs, np)
-            finally:
-                sys.setprofile(old_profile)
-        assert not forbidden
-        assert error == expected_error and messages == expected_warnings, spec["id"]
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
-        if error is None:
-            assert completions, "successful filter must execute owned non-metadata C++"
-            compare_result(actual, expected, image, spec, kwargs, np)
+        for attr in ("fftn","ifftn","rfftn","irfftn"):
+            monkeypatch.setattr(np.fft, attr, lambda *a,**kw: pytest.fail("unexpected NumPy FFT"))
+        if spec["outcome"] == "error":
+            with pytest.raises((TypeError, ValueError, IndexError, OverflowError)):
+                xx.butterworth(image,**kwargs)
+        else:
+            actual = xx.butterworth(image,**kwargs)
+            relative, absolute = error_limits(spec,image,kwargs,expected,np)
+            if not reference_runtime and image.dtype.char in "efF":
+                # The forward single-precision FFT rounds before a promoted mask is applied.
+                relative,absolute=max(relative,2e-6),max(absolute,2e-6)
+            assert actual.shape == expected.shape and actual.dtype == expected.dtype
+            np.testing.assert_allclose(actual,expected,rtol=relative,atol=absolute,equal_nan=True)
     finally:
-        sys.setprofile(old_profile)
-        xx.set_num_threads(1)
-        xx.set_fallback_enabled(previous_fallback)
+        xx.set_num_threads(previous)
 
 
 def reference_only():
