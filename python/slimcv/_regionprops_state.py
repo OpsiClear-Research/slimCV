@@ -5,10 +5,11 @@ not claimed. Original scaffolding attribution: third_party/scikit-image-LICENSE.
 """
 import numpy as np
 from . import _core
+from ._compat import fallback
 
 
 def __getattr__(name):
-    if name in ('RegionProperties', '_Provider', '_cached', '_provider_regionprops'):
+    if name in ('RegionProperties', '_Provider', '_cached'):
         from . import _regionprops_state_class
         value = getattr(_regionprops_state_class, name)
         globals()[name] = value
@@ -16,12 +17,12 @@ def __getattr__(name):
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
+def _provider_regionprops(label_image, intensity_image, cache, *, extra_properties, spacing, offset):
+    return fallback('measure', 'regionprops', label_image, intensity_image=intensity_image,
+                    cache=cache, extra_properties=extra_properties, spacing=spacing, offset=offset)
+
+
 def regionprops(label_image, intensity_image=None, cache=True, *, extra_properties=None, spacing=None, offset=None):
-    # Resolve the provider subclass only when this API is actually called.
-    # Module attributes retain the existing monkeypatch/provider-denial boundary.
-    from ._regionprops_state import RegionProperties, _provider_regionprops
-    # Explicit bounded route. Unknown protocols/intensity/callback semantics are
-    # still literal providers, never credited to the returned-state native leaf.
     if type(label_image) is not np.ndarray or intensity_image is not None or extra_properties is not None:
         return _provider_regionprops(label_image, intensity_image, cache, extra_properties=extra_properties, spacing=spacing, offset=offset)
     if label_image.ndim not in (2, 3):
@@ -43,6 +44,8 @@ def regionprops(label_image, intensity_image=None, cache=True, *, extra_properti
     native_result = _core.regionprops_state_prepare(label_image, as_slices=True)
     if native_result is None:
         return _provider_regionprops(label_image, intensity_image, cache, extra_properties=extra_properties, spacing=spacing, offset=offset)
+    from ._regionprops_state import RegionProperties
+
     prepared, geometry = native_result
     result = []
     for index, (label, slices) in enumerate(geometry):

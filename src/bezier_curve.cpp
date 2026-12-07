@@ -24,8 +24,8 @@ constexpr Int coordinate_limit=Int(1)<<21;
 constexpr std::size_t point_limit=1000000;
 struct Environment {
     std::fenv_t saved;
-    Environment() {std::feholdexcept(&saved);}
-    ~Environment() {std::fesetenv(&saved);}
+    const bool active = (std::feholdexcept(&saved) == 0);
+    ~Environment() { if (active) std::fesetenv(&saved); }
 };
 // Cython int casts truncate, including floor(+.5) results. Bound before cast.
 bool cast_coordinate(double value,Int& output) {
@@ -170,7 +170,8 @@ bool prepare_bezier_curve(const BezierCurveRequest& q,BezierCurve& output) {
     for(auto v:{q.r0,q.c0,q.r1,q.c1,q.r2,q.c2})if(v < -(Int(1)<<20)||v > (Int(1)<<20))return false;
     if(!std::isfinite(q.weight)||q.weight<0||q.weight>16)return false;
     if(q.clipped && (!std::isfinite(q.height)||!std::isfinite(q.width)||std::abs(q.height)>0x1p52||std::abs(q.width)>0x1p52))return false;
-    Environment environment;
+    Environment env;
+    if (!env.active) return false;
     BezierCurve p;p.request=q;Builder builder{p};
     if(!builder.curve() || std::fetestexcept(FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW))return false;
     BEZIER_TRACE("complete visited=%zu emitted=%zu\n",builder.visited,p.rows.size());

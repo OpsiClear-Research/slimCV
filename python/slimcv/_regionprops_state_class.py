@@ -1,9 +1,12 @@
-"""Lazy provider subclass for the bounded returned-region state bridge."""
-import numpy as np
+"""Region geometry shared by standalone and provider-backed region objects."""
 import warnings
+from functools import wraps
+from numbers import Real
 from threading import RLock
 
-from . import _core
+import numpy as np
+
+from . import _compat, _core
 
 
 def _extent(first,denominator):
@@ -30,10 +33,121 @@ def _extent(first,denominator):
 _provider_lock = RLock()
 
 
+def _standalone_cached(getter):
+    @wraps(getter)
+    def cached(region):
+        if not region._cache_active:
+            return getter(region)
+        name = getter.__name__
+        if name not in region._cache:
+            region._cache[name] = getter(region)
+        return region._cache[name]
+    return cached
+
+
+class _StandaloneGeometry:
+    """NumPy descriptor tails for a region prepared without scikit-image."""
+
+    _properties = ('area', 'area_bbox', 'bbox', 'centroid', 'centroid_local', 'coords',
+                   'coords_scaled', 'extent', 'image', 'label', 'num_pixels', 'slice')
+    _aliases = {
+        'Area': 'area', 'BoundingBox': 'bbox', 'BoundingBoxArea': 'area_bbox',
+        'bbox_area': 'area_bbox', 'Centroid': 'centroid', 'Coordinates': 'coords',
+        'Extent': 'extent', 'Image': 'image', 'Label': 'label', 'LocalCentroid': 'centroid_local',
+        'local_centroid': 'centroid_local', 'Slice': 'slice',
+    }
+    _upstream_only = frozenset({
+        'area_convex', 'area_filled', 'axis_major_length', 'axis_minor_length',
+        'centroid_weighted', 'centroid_weighted_local', 'eccentricity', 'equivalent_diameter_area',
+        'euler_number', 'feret_diameter_max', 'image_convex', 'image_filled', 'image_intensity',
+        'inertia_tensor', 'inertia_tensor_eigvals', 'intensity_max', 'intensity_mean',
+        'intensity_median', 'intensity_min', 'intensity_std', 'moments', 'moments_central',
+        'moments_hu', 'moments_normalized', 'moments_weighted', 'moments_weighted_central',
+        'moments_weighted_hu', 'moments_weighted_normalized', 'orientation', 'perimeter',
+        'perimeter_crofton', 'solidity',
+    })
+
+    def __init__(self, slices, label, label_image, intensity_image, cache_active, *, spacing, offset):
+        self.label = label
+        self.slice = self._slice = slices
+        self._label_image = label_image
+        self._intensity_image = intensity_image
+        self._cache_active = cache_active
+        self._cache = {}
+        self._ndim = label_image.ndim
+        self._offset = np.array(offset)
+        spacing = np.ones(self._ndim) if spacing is None else np.array(spacing)
+        if spacing.ndim == 0:
+            spacing = np.broadcast_to(spacing, (self._ndim,))
+        elif spacing.shape != (self._ndim,):
+            raise ValueError('spacing must have one value per image dimension')
+        if not all(isinstance(value, Real) for value in spacing):
+            raise TypeError('spacing must contain real numbers')
+        self._spacing = spacing
+        self._pixel_area = np.prod(spacing)
+
+    @property
+    def bbox(self):
+        return tuple(s.start for s in self.slice) + tuple(s.stop for s in self.slice)
+
+    @property
+    def image(self):
+        return self._label_image[self.slice] == self.label
+
+    @property
+    def area(self):
+        return np.sum(self.image) * self._pixel_area
+
+    @property
+    def area_bbox(self):
+        return self.image.size * self._pixel_area
+
+    @property
+    def extent(self):
+        return self.area / self.area_bbox
+
+    @property
+    def coords(self):
+        origin = [s.start for s in self.slice]
+        return origin + np.argwhere(self.image) + self._offset
+
+    @property
+    def centroid(self):
+        return tuple(self.coords_scaled.mean(axis=0))
+
+    @property
+    def centroid_local(self):
+        return np.argwhere(self.image).mean(axis=0) * self._spacing
+
+    def __getitem__(self, key):
+        return getattr(self, self._aliases.get(key, key))
+
+    def __iter__(self):
+        return iter(self._properties)
+
+    def __eq__(self, other):
+        if not isinstance(other, _StandaloneGeometry):
+            return NotImplemented
+        return (self.label == other.label and self.slice == other.slice
+                and np.array_equal(self.image, other.image)
+                and np.array_equal(self._spacing, other._spacing)
+                and np.array_equal(self._offset, other._offset))
+
+    def __getattr__(self, name):
+        if name in self._upstream_only:
+            if not _compat._fallback_enabled:
+                raise NotImplementedError(f'RegionProperties.{name} requires scikit-image; fallback is disabled')
+            raise ImportError(f'Install scikit-image==0.26.0 for RegionProperties.{name}')
+        raise AttributeError(name)
+
+
 def _load_provider():
-    from skimage.measure._regionprops import RegionProperties as _Provider
-    from skimage.measure._regionprops import _cached
-    from skimage.measure._regionprops import regionprops as _provider_regionprops
+    try:
+        from skimage.measure._regionprops import RegionProperties as _Provider, _cached
+    except ModuleNotFoundError as error:
+        if error.name not in ('skimage', None):
+            raise
+        _Provider, _cached = _StandaloneGeometry, _standalone_cached
 
     class RegionProperties(_Provider):
         __module__ = 'slimcv._regionprops_state'
@@ -145,11 +259,11 @@ def _load_provider():
             return output + self._offset
 
     RegionProperties.__qualname__ = "RegionProperties"
-    globals().update(RegionProperties=RegionProperties, _Provider=_Provider, _cached=_cached, _provider_regionprops=_provider_regionprops)
+    globals().update(RegionProperties=RegionProperties, _Provider=_Provider, _cached=_cached)
 
 
 def __getattr__(name):
-    if name in ("RegionProperties", "_Provider", "_cached", "_provider_regionprops"):
+    if name in ("RegionProperties", "_Provider", "_cached"):
         with _provider_lock:
             if name not in globals():
                 _load_provider()
