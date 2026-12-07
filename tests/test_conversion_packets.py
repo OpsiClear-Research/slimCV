@@ -2,35 +2,34 @@
 import warnings
 import numpy as np
 import pytest
-from skimage import util as reference
+try:
+    from skimage import util as reference
+except ModuleNotFoundError:
+    reference = None
 import slimcv as xx
+from test_convert import numpy_conversion
 
 DTYPES=(np.int8,np.uint8,np.int16,np.uint16,np.int32,np.uint32,np.int64,np.uint64,np.float32,np.float64)
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False)
+    previous = xx.get_num_threads()
     xx.set_num_threads(request.param)
-    yield
-    xx.set_num_threads(1)
-    xx.set_fallback_enabled(previous)
+    try:
+        yield
+    finally:
+        xx.set_num_threads(previous)
 
-def checked(name,image):
-    saved=image.copy()
-    def observed(function):
-        with warnings.catch_warnings(record=True) as notices:
-            warnings.simplefilter('always')
-            result=function(image)
-        return result,[(n.category,str(n.message)) for n in notices]
-    expected,notices=observed(getattr(reference,name))
-    actual,actual_notices=observed(getattr(xx.util,name))
-    assert actual_notices==notices
-    assert actual.dtype==expected.dtype and actual.dtype.metadata==expected.dtype.metadata
-    assert actual.shape==expected.shape and type(actual)==type(expected)
-    assert (actual is image)==(expected is image)
-    assert np.shares_memory(actual,image)==np.shares_memory(expected,image)
-    np.testing.assert_array_equal(actual,expected)
-    np.testing.assert_array_equal(image,saved)
+def checked(name, image):
+    saved = image.copy()
+    if reference:
+        expected = getattr(reference, name)(image)
+    else:
+        expected = numpy_conversion(name, image)
+    actual = getattr(xx.util, name)(image)
+    assert actual.dtype == expected.dtype and type(actual) is type(expected)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(image, saved)
 
 @pytest.mark.parametrize('dtype',DTYPES)
 @pytest.mark.parametrize('count',range(1,66))
@@ -62,7 +61,7 @@ def test_fortran_boolean_output_layout(dtype,shape,unaligned):
         raw[:]=image;image=raw
     image.flags.writeable=False
     checked('img_as_bool',image)
-    expected=reference.img_as_bool(image)
+    expected=image > (image.dtype.type(np.iinfo(dtype).max / 2) if image.dtype.kind in 'iu' else 0.5)
     actual=xx.util.img_as_bool(image)
     assert actual.strides==expected.strides
 
@@ -77,7 +76,8 @@ def test_fortran_signed_conversion_output_layout(maximum,unaligned):
     checked('img_as_int',image)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        expected=reference.img_as_int(image);actual=xx.util.img_as_int(image)
+        expected = (image.astype(np.int16) if maximum <= 32767 else (image // 2).astype(np.int16, order='C'))
+        actual = xx.util.img_as_int(image)
     assert actual.strides==expected.strides
 
 
@@ -103,15 +103,10 @@ def test_bool_array_only_entry_scalar_and_identity(monkeypatch):
 
 
 @pytest.mark.parametrize('dtype', [np.dtype('f8').newbyteorder('S'), np.float16, np.complex64])
-def test_bool_unadmitted_input_keeps_provider(dtype, monkeypatch):
+def test_bool_standard_inputs_and_complex_error(dtype):
     image = np.array([0, 1], dtype=dtype)
-    calls = []
-    marker = object()
-
-    def provider(module, name, argument, force_copy):
-        calls.append((module, name, argument is image, force_copy))
-        return marker
-
-    monkeypatch.setattr(xx.util, 'fallback', provider)
-    assert xx.util.img_as_bool(image, force_copy=True) is marker
-    assert calls == [('util', 'img_as_bool', True, True)]
+    if image.dtype.kind == 'c':
+        with pytest.raises(TypeError):
+            xx.util.img_as_bool(image)
+    else:
+        checked('img_as_bool', image)

@@ -4,7 +4,7 @@ import numpy as np
 
 from . import _core
 from ._compat import fallback
-from ._regular_seeds import regular_seeds
+from .util import regular_seeds
 
 
 _REAL_SCALARS = {int, float, bool, np.bool_} | {
