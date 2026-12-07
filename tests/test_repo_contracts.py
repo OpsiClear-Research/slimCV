@@ -215,7 +215,7 @@ def test_docs_have_no_stale_wave4_references_or_missing_paths():
         "OPENCV_MATLAB_CANDIDATES.md",
     )
     for rel in rels:
-        if rel in ("docs/RELEASE_NOTES_v0.1.0.md", "third_party/pocketfft/LICENSE.md"):
+        if rel == "third_party/pocketfft/LICENSE.md":
             continue
         text = (ROOT / rel).read_text(encoding="utf-8")
         for token in forbidden:
@@ -234,3 +234,49 @@ def test_pyproject_lean_runtime_dependencies():
         low = dep.lower()
         for heavy in ("scikit-image", "scipy", "matplotlib", "networkx", "dask", "scikit-learn"):
             assert heavy not in low, f"Unexpected heavy runtime dependency: {dep}"
+
+
+def test_pruned_agent_docs_stay_pruned():
+    for rel in (
+        "AGENTS.md",
+        "docs/RELEASE_NOTES_v0.1.0.md",
+        "formal/README.md",
+        "docs/OPENCV_MATLAB_CANDIDATES.md",
+    ):
+        assert not (ROOT / rel).exists(), f"Pruned doc must not return: {rel}"
+
+    if (ROOT / ".git").exists():
+        tracked_md = [
+            line.strip()
+            for line in subprocess.check_output(["git", "ls-files", "*.md"], cwd=ROOT, text=True).splitlines()
+            if line.strip()
+        ]
+    else:
+        tracked_md = [
+            p.relative_to(ROOT).as_posix()
+            for p in ROOT.rglob("*.md")
+            if "build" not in p.relative_to(ROOT).parts
+        ]
+    assert tracked_md, "Expected tracked markdown files"
+    for rel in tracked_md:
+        if rel.endswith("LICENSE.md"):
+            continue
+        size = (ROOT / rel).stat().st_size
+        assert size <= 1024, f"Active tracked markdown {rel} exceeds 1024 B limit ({size} B)"
+
+
+def test_no_shadowed_top_level_definitions_in_tools_and_formal():
+    for folder in ("tools", "formal"):
+        base = ROOT / folder
+        if not base.exists():
+            continue
+        for py_path in sorted(base.rglob("*.py")):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            seen: dict[str, int] = {}
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    assert node.name not in seen, (
+                        f"Duplicate top-level definition {node.name!r} in {py_path.relative_to(ROOT)} "
+                        f"(lines {seen[node.name]} and {node.lineno})"
+                    )
+                    seen[node.name] = node.lineno

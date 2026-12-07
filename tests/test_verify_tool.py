@@ -109,3 +109,110 @@ def test_kernelverify_manifest_targets_exist():
         for tok in argv:
             if tok.endswith(".py"):
                 assert (ROOT / tok).is_file(), tok
+
+
+def test_live_formal_and_kernelverify_receipt_schemas():
+    import json
+
+    def _is_strict_int(val: object) -> bool:
+        return type(val) is int
+
+    def _assert_formal_receipt(data: dict) -> None:
+        assert _is_strict_int(data.get("schema_version")) and data["schema_version"] == 1
+        assert data.get("passed") is True
+        pins = data.get("source_pins")
+        assert isinstance(pins, dict) and pins.get("passed") is True
+        entries = pins.get("entries")
+        assert isinstance(entries, list) and len(entries) >= 1
+        for entry in entries:
+            assert isinstance(entry, dict)
+            assert isinstance(entry.get("path"), str) and entry["path"]
+            assert entry.get("matched") is True
+            assert isinstance(entry.get("expected_sha256"), str)
+            assert isinstance(entry.get("actual_sha256"), str)
+        suites = data.get("suites")
+        assert isinstance(suites, dict)
+        lean = suites.get("lean")
+        assert isinstance(lean, dict) and lean.get("passed") is True
+        assert _is_strict_int(lean.get("exit_code")) and lean["exit_code"] == 0
+        assert _is_strict_int(lean.get("axiom_reports")) and lean["axiom_reports"] >= 1
+        assert lean.get("errors") == []
+        smt = suites.get("smt")
+        assert isinstance(smt, dict) and smt.get("passed") is True
+        assert _is_strict_int(smt.get("caught_negative_controls")) and smt["caught_negative_controls"] >= 1
+        scripts = smt.get("scripts")
+        assert isinstance(scripts, list) and len(scripts) >= 1
+        for item in scripts:
+            assert isinstance(item, dict)
+            assert isinstance(item.get("script"), str) and item["script"]
+            assert _is_strict_int(item.get("exit_code")) and item["exit_code"] == 0
+            assert item.get("passed") is True
+
+    def _assert_kernelverify_receipt(data: dict) -> None:
+        assert _is_strict_int(data.get("schema_version")) and data["schema_version"] == 1
+        assert data.get("passed") is True
+        assert "structural" not in data, "kernelverify receipt must nest structural under layers"
+        layers = data.get("layers")
+        assert isinstance(layers, dict)
+
+        structural = layers.get("structural")
+        assert isinstance(structural, dict) and structural.get("passed") is True
+        pins = structural.get("pins")
+        assert isinstance(pins, dict) and pins.get("passed") is True
+        assert _is_strict_int(pins.get("checked")) and pins["checked"] >= 1
+        entries = pins.get("entries")
+        assert isinstance(entries, list) and len(entries) >= 1
+        for entry in entries:
+            assert isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry.get("matched") is True
+        lean = structural.get("lean")
+        assert isinstance(lean, dict) and lean.get("passed") is True
+        assert _is_strict_int(lean.get("exit_code")) and lean["exit_code"] == 0
+        assert lean.get("errors") == []
+
+        refinement = layers.get("refinement")
+        assert isinstance(refinement, dict) and refinement.get("passed") is True
+        assert _is_strict_int(refinement.get("caught_negative_controls")) and refinement["caught_negative_controls"] >= 1
+        scripts = refinement.get("scripts")
+        assert isinstance(scripts, list) and len(scripts) >= 1
+        for item in scripts:
+            assert isinstance(item, dict) and isinstance(item.get("script"), str)
+            assert _is_strict_int(item.get("exit_code")) and item["exit_code"] == 0
+            assert item.get("passed") is True
+
+        boundary = layers.get("boundary")
+        assert isinstance(boundary, dict) and boundary.get("passed") is True
+        b_cmds = boundary.get("commands")
+        assert isinstance(b_cmds, list) and len(b_cmds) >= 1
+        for cmd in b_cmds:
+            assert isinstance(cmd, dict)
+            assert _is_strict_int(cmd.get("exit_code")) and cmd["exit_code"] == 0
+            assert cmd.get("passed") is True
+        sanitizer = boundary.get("sanitizer")
+        assert isinstance(sanitizer, dict) and sanitizer.get("passed") is True
+        assert _is_strict_int(sanitizer.get("exit_code")) and sanitizer["exit_code"] == 0
+
+        performance = layers.get("performance")
+        assert isinstance(performance, dict) and performance.get("passed") is True
+        p_cmds = performance.get("commands")
+        assert isinstance(p_cmds, list) and len(p_cmds) >= 1
+        for cmd in p_cmds:
+            assert isinstance(cmd, dict) and isinstance(cmd.get("argv"), list)
+            assert _is_strict_int(cmd.get("exit_code")) and cmd["exit_code"] == 0
+            assert cmd.get("passed") is True
+
+    # Flat top-level structural key without layers must always be rejected.
+    rejected = False
+    try:
+        _assert_kernelverify_receipt({"schema_version": 1, "passed": True, "structural": {"passed": True}})
+    except AssertionError:
+        rejected = True
+    assert rejected, "Expected flat top-level structural schema to fail validation"
+
+    receipt_dir = ROOT / "build" / "verify-receipts"
+    formal_path = receipt_dir / "formal-verify.json"
+    if formal_path.is_file():
+        _assert_formal_receipt(json.loads(formal_path.read_text(encoding="utf-8")))
+
+    kv_path = receipt_dir / "kernelverify-slimcv.json"
+    if kv_path.is_file():
+        _assert_kernelverify_receipt(json.loads(kv_path.read_text(encoding="utf-8")))
