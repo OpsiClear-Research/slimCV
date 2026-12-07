@@ -32,7 +32,7 @@ def __getattr__(name):return module_attribute('feature',name)
 
 
 def _structure_tensor_impl(image,sigma,mode,cval,order,forwarded):
-    from .filters import _GAUSSIAN_TYPES,_GAUSSIAN_MODES,_gaussian_coefficients,_gaussian_cached_coefficients
+    from ._compat import _GAUSSIAN_TYPES,_GAUSSIAN_MODES,_gaussian_coefficients,_gaussian_cached_coefficients
     if type(image) not in (np.ndarray,np.memmap) or image.dtype.type not in _GAUSSIAN_TYPES:return forwarded()
     if type(order) is not str or order not in ('rc','xy') or order=='xy' and image.ndim>2:return forwarded()
     if np.geterr()['under']!='ignore':return forwarded()
@@ -76,7 +76,7 @@ def structure_tensor(image,sigma=1,mode='constant',cval=0,order='rc'):
 
 
 def _corner_response(image,sigma,method,parameter,forwarded):
-    from .filters import _GAUSSIAN_TYPES
+    from ._compat import _GAUSSIAN_TYPES
     if type(image) not in (np.ndarray,np.memmap) or image.dtype.type not in _GAUSSIAN_TYPES:return forwarded()
     single=image.dtype.type in (np.float16,np.float32);wide=False
     if method in (0,1):
@@ -124,7 +124,7 @@ __all__+=['structure_tensor','corner_harris','corner_shi_tomasi','corner_foerstn
 
 def corner_kitchen_rosenfeld(image,mode='constant',cval=0):
     forwarded=lambda:fallback('feature','corner_kitchen_rosenfeld',image,mode=mode,cval=cval)
-    from .filters import _GAUSSIAN_TYPES,_GAUSSIAN_MODES
+    from ._compat import _GAUSSIAN_TYPES,_GAUSSIAN_MODES
     if type(image) not in (np.ndarray,np.memmap) or image.dtype.type not in _GAUSSIAN_TYPES or image.ndim!=2:return forwarded()
     if np.geterr()['under']!='ignore':return forwarded()
     if type(mode) is str:modes=[mode,mode]
@@ -151,7 +151,7 @@ __all__+=['corner_kitchen_rosenfeld']
 
 def _hessian_coefficients(sigma,radius,derivative):
     # Only small kernel metadata uses NumPy; all image processing is C++.
-    from .filters import _gaussian_coefficients
+    from ._compat import _gaussian_coefficients
     if not derivative:return _gaussian_coefficients(sigma,radius)
     variance=sigma*sigma;positions=np.arange(-radius,radius+1)
     phi=np.exp(-.5/variance*positions**2);phi=phi/phi.sum()
@@ -167,7 +167,7 @@ _hessian_cached_coefficients=_hessian_lru_cache(maxsize=128,typed=True)(_hessian
 
 
 def _hessian_matrix_impl(image,sigma,mode,cval,order,use_gaussian_derivatives,forwarded):
-    from .filters import _GAUSSIAN_TYPES,_GAUSSIAN_MODES
+    from ._compat import _GAUSSIAN_TYPES,_GAUSSIAN_MODES
     if type(image) not in (np.ndarray,np.memmap) or image.dtype.type not in _GAUSSIAN_TYPES:return forwarded()
     if type(order) is not str or order not in ('rc','xy') or order=='xy' and image.ndim!=2:return forwarded()
     if type(use_gaussian_derivatives) not in (bool,type(None)):return forwarded()
@@ -238,7 +238,7 @@ def shape_index(image,sigma=1,mode='constant',cval=0):
 __all__+=['hessian_matrix','shape_index']
 
 
-from .filters import _GAUSSIAN_TYPES as _DET_TYPES
+from ._compat import _GAUSSIAN_TYPES as _DET_TYPES
 _DET_TRUTH_TYPES={bool,int,float,np.bool_,np.int8,np.uint8,np.int16,np.uint16,np.int32,np.uint32,np.int64,np.uint64,np.float16,np.float32,np.float64}
 _DET_SIGMA_TYPES={int,float,np.float64}
 

@@ -10,8 +10,7 @@ import operator
 import warnings
 import numpy as np
 from . import _core
-from ._compat import fallback
-from .filters import _gaussian_coefficients
+from ._compat import fallback, _gaussian_coefficients
 
 
 _BORDERS={'constant':1,'edge':2,'symmetric':0,'reflect':3,'wrap':4}

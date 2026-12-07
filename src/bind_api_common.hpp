@@ -125,3 +125,8 @@ void bind_api_draw(nanobind::module_& m);
 void bind_api_data(nanobind::module_& m);
 void bind_api_metrics(nanobind::module_& m);
 void bind_api_color(nanobind::module_& m);
+
+// Wave 2 native nanobind submodule registrars
+void bind_api_morphology(nanobind::module_& m);
+void bind_api_filters(nanobind::module_& m);
+void bind_api_measure(nanobind::module_& m);

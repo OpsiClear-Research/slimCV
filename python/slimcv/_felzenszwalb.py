@@ -38,7 +38,7 @@ def felzenszwalb(image, scale=1, sigma=0.8, min_size=20, *, channel_axis=-1):
             if image.dtype.char == 'B':
                 values *= 1 / 255
             if smooth:
-                from .filters import _gaussian_cached_coefficients, _gaussian_coefficients
+                from ._compat import _gaussian_cached_coefficients, _gaussian_coefficients
 
                 # Match SciPy's radius and axis order, including radii above
                 # the public Gaussian wrapper's compatibility cutoff.

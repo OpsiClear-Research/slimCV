@@ -5,10 +5,9 @@ import math
 import numpy as np
 
 from . import _core
-from ._compat import fallback
+from ._compat import fallback, _gaussian_cached_coefficients
 from ._expand_labels import _ordinary_storage
 from ._resize import _scipy_profile
-from .filters import _gaussian_cached_coefficients
 
 
 _NO_FEATURES = (

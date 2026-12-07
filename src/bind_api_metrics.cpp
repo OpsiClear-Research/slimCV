@@ -87,11 +87,13 @@ std::optional<MetricSums> finite_sums(const array& a, const array& b, bool singl
         std::reverse(bv.shape.begin(), bv.shape.end());
         std::reverse(bv.strides.begin(), bv.strides.end());
     }
+    const bool underflow_check = !nb::module_::import_("numpy").attr("geterr")()["under"].equal(nb::str("ignore"));
     optional_gil_release release(a.size() >= 16384);
-    auto sums = metric_sums(av, bv, single, mode, true);
-    if (sums.nonfinite || sums.cast0_flags || sums.cast1_flags || sums.subtract_flags ||
-        sums.square_flags || sums.error_reduce_flags || sums.energy_flags ||
-        sums.energy_reduce_flags || sums.mean_reduce_flags) return std::nullopt;
+    auto sums = metric_sums(av, bv, single, mode, underflow_check);
+    const unsigned bad = sums.cast0_flags | sums.cast1_flags | sums.subtract_flags |
+        sums.square_flags | sums.error_reduce_flags | sums.energy_flags |
+        sums.energy_reduce_flags | sums.mean_reduce_flags;
+    if (sums.nonfinite || (bad & (underflow_check ? ~0u : ~2u))) return std::nullopt;
     return sums;
 }
 

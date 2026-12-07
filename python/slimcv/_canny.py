@@ -5,8 +5,7 @@ from math import isfinite
 import numpy as np
 
 from . import _core
-from ._compat import fallback
-from .filters import _GAUSSIAN_MODES, _gaussian_cached_coefficients
+from ._compat import fallback, _GAUSSIAN_MODES, _gaussian_cached_coefficients
 
 
 _NO_KERNEL = np.empty(0, dtype=np.float64)

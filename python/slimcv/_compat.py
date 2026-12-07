@@ -117,3 +117,32 @@ def retain_dtype_metadata(result, image):
     if image.dtype.metadata is not None and result.dtype == image.dtype:
         return result.view(image.dtype)
     return result
+
+
+# Temporary Wave 3 transition helpers (moved from filters.py before Wave 2 deletes filters.py)
+_GAUSSIAN_TYPES = frozenset((
+    np.bool_, np.uint8, np.int8, np.uint16, np.int16,
+    np.uint32, np.int32, np.uint64, np.int64,
+    np.float16, np.float32, np.float64,
+))
+_GAUSSIAN_MODES = {
+    'reflect': 0, 'grid-mirror': 0,
+    'constant': 1, 'grid-constant': 1,
+    'nearest': 2, 'mirror': 3,
+    'wrap': 4, 'grid-wrap': 4,
+}
+
+
+def _gaussian_coefficients(sigma, radius):
+    variance = sigma * sigma
+    positions = np.arange(-radius, radius + 1)
+    weights = np.exp(-0.5 / variance * positions ** 2)
+    weights = weights / weights.sum()
+    result = np.ascontiguousarray(weights[::-1], dtype=np.float64)
+    result.flags.writeable = False
+    return result
+
+
+@functools.lru_cache(maxsize=64, typed=True)
+def _gaussian_cached_coefficients(sigma, radius):
+    return _gaussian_coefficients(sigma, radius)
