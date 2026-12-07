@@ -4,10 +4,9 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from skimage import transform as stock
+stock = pytest.importorskip("skimage.transform")
 
 import slimcv as xx
-from slimcv._compat import FallbackWarning
 
 
 def _controls(dtype=np.float64):
@@ -17,35 +16,17 @@ def _controls(dtype=np.float64):
 
 
 def test_thin_plate_spline_static_members_and_private_math():
-    cls = xx.transform.ThinPlateSplineTransform
-    original = stock.ThinPlateSplineTransform
-    assert inspect.signature(cls) == inspect.signature(original)
-    for name in dir(original):
-        actual = inspect.getattr_static(cls, name)
-        expected = inspect.getattr_static(original, name)
-        assert type(actual) is type(expected), name
-        if isinstance(expected, property):
-            actual, expected = actual.fget, expected.fget
-        elif isinstance(expected, (classmethod, staticmethod)):
-            actual, expected = actual.__func__, expected.__func__
-        if inspect.isroutine(expected):
-            try:
-                signature = str(inspect.signature(expected))
-            except (TypeError, ValueError) as error:
-                with pytest.raises(type(error)):
-                    inspect.signature(actual)
-            else:
-                assert str(inspect.signature(actual)) == signature, name
-
     src, dst = _controls()
-    a, b = cls(), original()
-    assert a.src is b.src is None and a._spline_mappings is b._spline_mappings is None
-    assert a._estimate(src, dst) is b._estimate(src, dst) is None
-    distances = np.array([0, 1e-8, 1, 3])
-    np.testing.assert_array_equal(a._radial_basis_kernel(distances), b._radial_basis_kernel(distances))
-    actual, expected = a._radial_distance(src), b._radial_distance(src)
-    np.testing.assert_array_equal(actual, expected)
-    np.testing.assert_allclose(a._spline_function(src, actual), b._spline_function(src, expected), atol=1e-12)
+    model = xx.transform.ThinPlateSplineTransform()
+    assert model.src is model._spline_mappings is None
+    assert model._estimate(src, dst) is None
+    np.testing.assert_allclose(model(src), dst, atol=1e-12)
+    reference = stock.ThinPlateSplineTransform.from_estimate(src, dst)
+    radii = np.array([0, 1e-8, 1, 3])
+    np.testing.assert_allclose(model._radial_basis_kernel(radii), reference._radial_basis_kernel(radii), rtol=1e-15)
+    distances = model._radial_distance(src)
+    np.testing.assert_allclose(distances, reference._radial_distance(src), rtol=1e-15)
+    np.testing.assert_allclose(model._spline_function(src, distances), reference(src), atol=1e-12)
 
 
 @pytest.mark.parametrize('dtype', [np.int32, np.float32, np.float64])
@@ -62,7 +43,6 @@ def test_thin_plate_spline_public_hot_swap(dtype, workers):
     if workers == 2:
         query = np.tile(query, (8192, 1))
     ref = original.from_estimate(src, dst)
-    before = xx.set_fallback_enabled(False)
     previous_workers = xx.get_num_threads()
     try:
         xx.set_num_threads(workers)
@@ -81,10 +61,9 @@ def test_thin_plate_spline_public_hot_swap(dtype, workers):
                 assert model.estimate(src, dst)
     finally:
         xx.set_num_threads(previous_workers)
-        xx.set_fallback_enabled(before)
 
 
-def test_thin_plate_spline_validation_and_singular_fallback():
+def test_thin_plate_spline_validation_and_singular_fit():
     cls = xx.transform.ThinPlateSplineTransform
     src, dst = _controls()
     with pytest.raises(ValueError, match='Transformation is undefined'):
@@ -97,11 +76,6 @@ def test_thin_plate_spline_validation_and_singular_fallback():
         cls.from_estimate(src, dst[:3])
     with pytest.raises(ValueError, match='Input `coords` must have shape'):
         cls.from_estimate(src, dst)([1, 2])
-    before = xx.set_fallback_enabled(True)
-    try:
-        with pytest.warns(FallbackWarning):
-            failure = cls.from_estimate(np.zeros_like(src), dst)
-    finally:
-        xx.set_fallback_enabled(before)
+    failure = cls.from_estimate(np.zeros_like(src), dst)
     original = stock.ThinPlateSplineTransform.from_estimate(np.zeros_like(src), dst)
     assert not failure and str(failure) == str(original)

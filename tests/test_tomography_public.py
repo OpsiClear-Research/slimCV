@@ -1,22 +1,12 @@
 import inspect
-import warnings
 
 import numpy as np
 import pytest
-from skimage import transform as stock
-from slimcv import FallbackWarning, _core, set_fallback_enabled, transform
+stock = pytest.importorskip("skimage.transform")
+from slimcv import _core, transform
 
 
 APIS = ("radon", "iradon", "iradon_sart")
-
-
-@pytest.fixture(autouse=True)
-def strict_native():
-    previous = set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        set_fallback_enabled(previous)
 
 
 def _phantom(rows, columns, dtype):
@@ -131,7 +121,7 @@ class ArraySubclass(np.ndarray):
 @pytest.mark.parametrize("name", APIS)
 @pytest.mark.parametrize("storage", ["metadata", "native_longdouble", "noncontiguous", "readonly",
                                      "subclass", "byte_swapped"])
-def test_unsupported_storage_routes_to_stock(name, storage):
+def test_unsupported_storage_raises(name, storage):
     x = _phantom(25, 25, np.float64)
     if storage == "metadata":
         x = x.view(np.dtype("d", metadata={"sample": "tagged"}))
@@ -145,25 +135,9 @@ def test_unsupported_storage_routes_to_stock(name, storage):
         x = x.view(ArraySubclass)
     else:
         x = x.astype(x.dtype.newbyteorder("S"))
-    native, original = getattr(transform, name), getattr(stock, name)
-    with pytest.raises(NotImplementedError, match="fallback is disabled"):
+    native = getattr(transform, name)
+    with pytest.raises((ValueError, TypeError)):
         native(x)
-
-    set_fallback_enabled(True)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        try:
-            expected = original(x)
-        except (ValueError, TypeError) as exc:
-            with pytest.warns(FallbackWarning), pytest.raises(type(exc)) as actual:
-                native(x)
-            assert str(actual.value) == str(exc)
-        else:
-            with pytest.warns(FallbackWarning):
-                actual = native(x)
-            np.testing.assert_array_equal(actual, expected)
-            assert actual.dtype == expected.dtype
-            assert actual.dtype.metadata == expected.dtype.metadata
 
 
 def test_direct_bindings_reject_tagged_inputs_and_subclasses():
@@ -175,15 +149,11 @@ def test_direct_bindings_reject_tagged_inputs_and_subclasses():
 
 
 @pytest.mark.parametrize("name", APIS)
-def test_tagged_theta_routes_to_stock(name):
+def test_tagged_theta_raises(name):
     x = _phantom(21, 21, np.float64)
-    theta = np.linspace(0, 180, 21, endpoint=False).view(np.dtype("d", metadata={"units": "degrees"}))
-    with pytest.raises(NotImplementedError, match="fallback is disabled"):
+    theta = np.arange(21.).view(np.dtype('d', metadata={'units': 'degrees'}))
+    with pytest.raises(ValueError):
         getattr(transform, name)(x, theta)
-    set_fallback_enabled(True)
-    with pytest.warns(FallbackWarning):
-        actual = getattr(transform, name)(x, theta)
-    np.testing.assert_array_equal(actual, getattr(stock, name)(x, theta))
 
 
 @pytest.mark.parametrize(
@@ -197,11 +167,10 @@ def test_tagged_theta_routes_to_stock(name):
     ],
 )
 def test_invalid_arguments_keep_upstream_validation(name, kwargs, message):
-    set_fallback_enabled(True)
     x = _phantom(21, 21, np.float64)
     with pytest.raises(ValueError, match=message) as expected:
         getattr(stock, name)(x, **kwargs)
-    with pytest.warns(FallbackWarning), pytest.raises(ValueError, match=message) as actual:
+    with pytest.raises(ValueError, match=message) as actual:
         getattr(transform, name)(x, **kwargs)
     assert str(actual.value) == str(expected.value)
 

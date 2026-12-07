@@ -1152,4 +1152,5 @@ NB_MODULE(_core, m) {
     bind_api_data(m);
     bind_api_metrics(m);
     bind_api_color(m);
+    bind_api_transform(m);
 }

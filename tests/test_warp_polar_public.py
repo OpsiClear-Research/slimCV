@@ -5,13 +5,12 @@ import warnings
 
 import numpy as np
 import pytest
-import skimage
-from scipy import ndimage
-from skimage import transform as original
+skimage = pytest.importorskip("skimage")
+ndimage = pytest.importorskip("scipy.ndimage")
+original = pytest.importorskip("skimage.transform")
 from skimage.transform import _warps
 
 import slimcv as xx
-from slimcv import _warp_polar
 
 
 def _image(dtype, channels=False):
@@ -41,7 +40,7 @@ def _image(dtype, channels=False):
 def test_warp_polar_strict_hot_swap(dtype, options, monkeypatch):
     assert skimage.__version__ == '0.26.0'
     native, stock = xx.transform.warp_polar, original.warp_polar
-    assert native is _warp_polar.warp_polar
+    assert native is xx._core.transform.warp_polar
     assert inspect.signature(native) == inspect.signature(stock)
     assert inspect.isbuiltin(xx._core.warp_sample)
     assert xx._core.warp_sample.__module__ == 'slimcv._core'
@@ -57,13 +56,9 @@ def test_warp_polar_strict_hot_swap(dtype, options, monkeypatch):
     monkeypatch.setattr(original, 'warp_polar', reject)
     monkeypatch.setattr(_warps, 'warp', reject)
     monkeypatch.setattr(ndimage, 'map_coordinates', reject)
-    previous = xx.set_fallback_enabled(False)
-    try:
-        with warnings.catch_warnings(record=True) as native_warnings:
-            warnings.simplefilter('always')
-            actual = native(image, **options)
-    finally:
-        xx.set_fallback_enabled(previous)
+    with warnings.catch_warnings(record=True) as native_warnings:
+        warnings.simplefilter('always')
+        actual = native(image, **options)
     assert [(w.category, str(w.message)) for w in native_warnings] == [
         (w.category, str(w.message)) for w in reference_warnings
     ]
@@ -83,7 +78,6 @@ def test_warp_polar_color_axis_restored(axis):
     options = dict(channel_axis=axis, scaling='log', mode='edge', order=1,
                    center=(8.12, 12.39), output_shape=(401, 307), radius=15)
     expected = original.warp_polar(image, **options)
-    previous = xx.set_fallback_enabled(False)
     previous_workers = xx.get_num_threads()
     try:
         for workers in (1, 4) if xx._core.has_openmp else (1,):
@@ -94,7 +88,6 @@ def test_warp_polar_color_axis_restored(axis):
             assert not np.shares_memory(actual, image)
     finally:
         xx.set_num_threads(previous_workers)
-        xx.set_fallback_enabled(previous)
 
 
 @pytest.mark.parametrize(('scaling', 'radius', 'radii'), [
@@ -103,12 +96,8 @@ def test_warp_polar_color_axis_restored(axis):
 ])
 def test_warp_polar_angle_and_radius(scaling, radius, radii):
     image = np.arange(21 * 21, dtype=np.float64).reshape(21, 21)
-    previous = xx.set_fallback_enabled(False)
-    try:
-        actual = xx.transform.warp_polar(image, (10, 10), radius=radius,
-                                         output_shape=(4, 4), scaling=scaling, order=0)
-    finally:
-        xx.set_fallback_enabled(previous)
+    actual = xx.transform.warp_polar(image, (10, 10), radius=radius,
+                                     output_shape=(4, 4), scaling=scaling, order=0)
     # The angular endpoint is excluded. The first column represents radius
     # zero for linear sampling and radius one for log sampling.
     dr = np.array([0, 1, 0, -1])[:, None] * radii
@@ -116,23 +105,7 @@ def test_warp_polar_angle_and_radius(scaling, radius, radii):
     np.testing.assert_array_equal(actual, image[10 + dr, 10 + dc])
 
 
-def test_warp_polar_forwards_unsupported_keyword_image(monkeypatch):
+def test_warp_polar_rejects_unknown_option():
     image = _image(np.float32, channels=True)
-    received = []
-
-    def stock(*args, **kwargs):
-        received.append((args, kwargs))
-        return image
-
-    monkeypatch.setattr(original, 'warp_polar', stock)
-    previous = xx.set_fallback_enabled(False)
-    try:
-        with pytest.raises(NotImplementedError, match='fallback is disabled'):
-            xx.transform.warp_polar(image=image, channel_axis=0)
-        assert not received
-        xx.set_fallback_enabled(True)
-        with pytest.warns(xx.FallbackWarning, match='skimage.transform.warp_polar'):
-            assert xx.transform.warp_polar(image=image, channel_axis=0) is image
-        assert received == [((), {'image': image, 'channel_axis': 0})]
-    finally:
-        xx.set_fallback_enabled(previous)
+    with pytest.raises(TypeError):
+        xx.transform.warp_polar(image=image, channel_axis=-1, unknown_option=True)

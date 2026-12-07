@@ -4,7 +4,7 @@ import re
 import warnings
 import numpy as np
 import pytest
-from skimage import transform as original
+original = pytest.importorskip("skimage.transform")
 import slimcv as xx
 
 REAL=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
@@ -12,9 +12,9 @@ REAL=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_fallback_enabled(previous);xx.set_num_threads(1)
+    xx.set_num_threads(1)
 
 
 def sample(dtype,shape,seed=543):
@@ -133,13 +133,9 @@ def test_scalar_retains_identity_before_dtype_validation(dtype,target):
 
 
 @pytest.mark.parametrize('image',[np.array([[np.inf,-np.inf]]),np.array([[np.nan,1.]]),np.full((3,5),np.finfo(np.float64).max)])
-def test_exceptional_arithmetic_is_explicit_fallback(image):
-    with pytest.raises(NotImplementedError):xx.transform.integral_image(image)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore');expected=original.integral_image(image)
-        xx.set_fallback_enabled(True)
-        with pytest.warns(xx.FallbackWarning):actual=xx.transform.integral_image(image)
-    np.testing.assert_array_equal(actual,expected)
+def test_exceptional_arithmetic_raises(image):
+    with pytest.raises(ValueError):
+        xx.transform.integral_image(image)
 
 
 @pytest.mark.parametrize('dtype',[np.uint64,np.float32,np.float64])

@@ -12,7 +12,6 @@ def test_mean_layout_allocation_does_not_read_image_pixels():
         import mmap
         import os
         import numpy as np
-        from skimage import transform as original
         from slimcv.transform import _local_mean_output
 
         size=mmap.PAGESIZE
@@ -42,7 +41,12 @@ def test_mean_layout_allocation_does_not_read_image_pixels():
                 (np.zeros((5,7,11),dtype=dtype).transpose(1,0,2),(1,1,1)),
             ]
             for readable,blocks in cases:
-                expected=original.downscale_local_mean(readable,blocks)
+                padding = tuple((0, (-n) % b) for n, b in zip(readable.shape, blocks))
+                padded = np.pad(readable, padding) if any(width for _, width in padding) else readable
+                shape = tuple(n // b for n,b in zip(padded.shape,blocks))
+                view = np.lib.stride_tricks.as_strided(
+                    padded, shape=shape+blocks, strides=tuple(s*b for s,b in zip(padded.strides,blocks))+padded.strides)
+                expected = view.mean(axis=tuple(range(readable.ndim,view.ndim)))
                 offset=sum((length-1)*-stride for length,stride in zip(readable.shape,readable.strides) if stride<0)
                 protected=np.ndarray(readable.shape,dtype=dtype,buffer=storage,
                     offset=offset,strides=readable.strides)
