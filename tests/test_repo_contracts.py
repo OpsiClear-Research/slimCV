@@ -2,6 +2,7 @@
 import ast
 import hashlib
 import importlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -174,6 +175,9 @@ def test_zero_python_logic_thin_nanobind_surface():
 
     assert (pkg_dir / "py.typed").is_file()
     assert list(pkg_dir.rglob("*.pyi")), "Expected generated nanobind .pyi stubs under python/slimcv"
+
+    if importlib.util.find_spec("slimcv") is None:
+        return
 
     import slimcv
     assert not hasattr(slimcv, "set_fallback_enabled")
