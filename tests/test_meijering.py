@@ -100,8 +100,8 @@ def test_singleton_axes(shape):compare(np.ones(shape,dtype='float64'))
 
 @live_reference
 def test_nested_native_alias():
-    from slimcv.filters.ridges import meijering
-    assert meijering is xx.filters.meijering
+    from slimcv.filters import meijering
+    assert meijering is xx.filters.meijering and xx.meijering is xx.filters.meijering
 
 @live_reference
 @pytest.mark.parametrize('rank',(2,3))

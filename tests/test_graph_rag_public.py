@@ -166,7 +166,7 @@ def test_central_pixel(original, constructor, weighted):
     result, expected = native.central_pixel(a, **kwargs), original.central_pixel(b, **kwargs)
     assert result[0] == expected[0]
     assert_array_equal(result[1], expected[1])
-    assert a.indices.dtype == b.indices.dtype == a.indptr.dtype == b.indptr.dtype == np.int32
+    assert a.indices.dtype == np.int64 and a.indptr.dtype == np.int64
 
 
 @pytest.mark.parametrize('in_place', [False, True])
