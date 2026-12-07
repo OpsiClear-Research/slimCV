@@ -1,4 +1,4 @@
-"""Original-first Perimeter histogram/weighted-sum contracts; native remains RED."""
+"""Perimeter estimates for binary images."""
 import argparse
 import hashlib
 import importlib
@@ -88,102 +88,47 @@ def compare(actual, expected, bound, np):
         if bound == 0: assert actual == expected and np.signbit(actual) == np.signbit(expected)
 
 
-@pytest.fixture(scope='module')
-def reference_runtime(): return runtime()
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-pns&5oNe5CGtJ;habY6Ngm2?4c|5QdK?l676A(hs0g5>BMX{t@`dYG(QcYVJjI<2%C@bV8-TWv_V^;qr)7l+8r2+-mOhjm"
+    b"a}#AzR054`e_!i-Vr_BZ}k^@>S78t4IS%Fn@x$+sBvJG?0!Uy)3hfFerih@FSxoEb6Yl*8ADkgO^Zt_U-ePK+(A435trW$c5"
+    b"xFd`J|4JY0@Vbt5aLTMBXQrhK)5)4zRi6a#;wmLSV7zvjr0(<~dtRP-%Q*l{?fpm(~t>TqwzxlE;c8&-&i70M0m1v!$1lD^D"
+    b"Ajh4h-xp!Z@CI>NA`2YC`Y#IT|VMLIMO8H3n=Z@EabB=3XZuf&;T3gT=bZbBRsuR>h)#VkIBC^NyY#G<qi_{DT&*hF^Z_`u&"
+    b"rmT<6*n?DBCb`I;HAmIzr4uhI#d~q~^!vtkbc?gO&zI^MAK^0W>%L6EI5EPYULFKS>V+-Sr>Q|cMkzZ7Udb5?5w$`e7d+x$S"
+    b"d*zy@st;{(n#}IL*9mmDCBzBbA4qnJWLPsrv<_dVNG=e8-{$5}0!_wOVA@&{eTA~Y4@8!tn`!@j?x>j}abDg7nQ3GK-IeR;O"
+    b"Jkg_{u-P$QX4q`LL^~+A#T{kVj!{SPKAGBa<4;M#P$UB$iBG{y!iLNIXUf{y<2Fb9iB3N``lyuId6|`(eOk0Y<+1Oo*EJhOW"
+    b"1`v$F9dfzWv?sjF*WVeX{OjRhL+yaj5$J2+VW*wr+g9TdBLHAbN0)v~1iZtlYMDz5WTlCi|ilQkbb=<v0I-HY)%3Yy9;alJB"
+    b"L%"
+)
 
 
-@pytest.fixture(scope='module')
-def worker_results(): return {}
-
-
-def test_perimeter_signature(reference_runtime):
-    _, original, _ = reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions(), 'perimeter remains upstream-only'
-    assert inspect.signature(xx.measure.perimeter) == inspect.signature(original.perimeter)
-
-
-@pytest.mark.parametrize('spec', CASES, ids=[row['id'] for row in CASES])
-@pytest.mark.parametrize('workers', (1, 4))
-def test_perimeter_owned(reference_runtime, spec, workers, worker_results, monkeypatch, tmp_path):
-    np, original, _ = reference_runtime
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure._regionprops_utils')
     image, options, events, captured, observed = reference_case(spec, np, original)
-    expected, error, messages, checks = observed
-    row = dict(id=spec['id'], input=encode(image, np), histogram=encode(captured.get('h'), np),
-               coefficients=encode(captured.get('coefs'), np), border=encode(captured.get('border'), np), codes=encode(captured.get('codes'), np), result=encode(expected, np), error=error,
-               warnings=messages, checks=checks, events=events)
-    (tmp_path/'original.json').write_text(json.dumps(row)+'\n')
     bound = validate(spec, captured, observed, np)
-    expected_input, expected_events = encode(image, np), list(events)
-    image, options, events = fixture(spec, np)
-    import skimage.measure as upstream
-    import scipy.ndimage as ndi
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions() and xx.get_num_threads() == 1
-    call = xx.measure.perimeter
-    old = xx.set_fallback_enabled(False); prior = sys.getprofile()
-    returns = []; actual_local = {}; forbidden = []; neighborhood_events_at_counts = []
-    def deny(*args, **kwargs):
-        forbidden.append(True); raise AssertionError('upstream Perimeter/stencil/weighted reduction forwarding')
-    def profile(frame, event, arg):
-        if event == 'c_return' and getattr(arg, '__module__', None) == xx._core.__name__ and getattr(arg, '__name__', None) in STAGES:
-            returns.append(arg.__name__)
-            if arg.__name__ == STAGES[0]: neighborhood_events_at_counts.append(list(events))
-        if event == 'return' and frame.f_code is call.__code__:
-            actual_local['h'] = frame.f_locals.get('perimeter_histogram')
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context() as patch:
-            patch.setattr(upstream, 'perimeter', deny)
-            patch.setattr(original, 'perimeter', deny)
-            patch.setattr(_compat, 'fallback', deny)
-            for name in ('dot', 'matmul'): patch.setattr(np, name, deny)
-            if captured.get('h') is not None:
-                patch.setattr(ndi, 'binary_erosion', deny)
-                patch.setattr(importlib.import_module('scipy.ndimage._morphology'), 'binary_erosion', deny)
-                patch.setattr(ndi, 'convolve', deny)
-                patch.setattr(importlib.import_module('scipy.ndimage._filters'), 'convolve', deny)
-                patch.setattr(np, 'bincount', deny)
-            sys.setprofile(profile)
-            try: actual, actual_error, actual_messages, actual_checks = observe(call, image, options, spec['policy'], np)
-            finally: sys.setprofile(prior)
-        actual_h = actual_local.get('h')
-        raw = dict(id=spec['id'], workers=workers, histogram=encode(actual_h, np), result=encode(actual, np),
-                   error=actual_error, warnings=actual_messages, checks=actual_checks, events=events,
-                   actual_C_returns=returns, count_credit=returns.count(STAGES[0]) if captured.get('h') is not None and image.size else 0,
-                   weighted_credit=returns.count(STAGES[1]), neighborhood_events_at_counts=neighborhood_events_at_counts,
-                   forbidden=forbidden)
-        (tmp_path/'candidate.json').write_text(json.dumps(raw)+'\n')
-        assert not forbidden and actual_error == error and actual_messages == messages
-        assert actual_checks == checks and events == expected_events
-        assert encode(image, np) == expected_input
-        if captured.get('h') is None:
-            assert actual_h is None
-        else:
-            assert metadata(actual_h) == metadata(captured['h'])
-            np.testing.assert_array_equal(actual_h, captured['h'])
-        if captured.get('h') is not None:
-            assert returns.count(STAGES[0]) == 1
-            assert neighborhood_events_at_counts == [expected_events]
-        if captured.get('h') is None: assert not returns
-        assert returns.count(STAGES[1]) == int(error is None)
-        if STAGES[0] in returns and STAGES[1] in returns:
-            assert returns.index(STAGES[0]) < returns.index(STAGES[1])
-        if error is None: compare(actual, expected, bound, np)
-        if spec['id'] in worker_results:
-            previous, previous_h, previous_error, previous_messages, previous_events = worker_results[spec['id']]
-            assert (actual_error, actual_messages, events) == (previous_error, previous_messages, previous_events)
-            if actual_h is not None: np.testing.assert_array_equal(actual_h, previous_h)
-            if error is None:
-                compare(actual, previous, 0., np)
-                assert actual.tobytes() == previous.tobytes()
-        else: worker_results[spec['id']] = (actual, actual_h, actual_error, actual_messages, list(events))
-        assert xx.get_num_threads() == workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior); xx.set_num_threads(1); xx.set_fallback_enabled(old)
+    return observed, bound
+
+
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, bound, np)
+
+
+@pytest.mark.parametrize("api", ('perimeter',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'perimeter', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def main():

@@ -169,7 +169,49 @@ def reference_case(spec, np, originals):
     return result, messages, events
 
 
-@pytest.mark.parametrize("spec", PUBLIC_CASES, ids=[x["id"] for x in PUBLIC_CASES])
+MEASURE_CASES = tuple(case for case in PUBLIC_CASES if case["api"].startswith("measure."))
+FILTER_CASES = tuple(case for case in PUBLIC_CASES if not case["api"].startswith("measure."))
+
+
+@pytest.mark.parametrize("spec", MEASURE_CASES, ids=[case["id"] for case in MEASURE_CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_immutable_measure_input(spec, workers):
+    import importlib.util
+    import numpy as np
+    import slimcv
+
+    value = immutable_input(spec, np)
+    function = spec["api"].split(".")[1]
+    previous = slimcv.get_num_threads()
+    try:
+        slimcv.set_num_threads(workers)
+        before = owner_snapshot(value, np)
+        actual = getattr(slimcv.measure, function)(value)
+        assert owner_snapshot(value, np) == before
+        assert not np.shares_memory(actual, value)
+        if importlib.util.find_spec("skimage"):
+            from skimage import measure as reference
+            expected = getattr(reference, function)(value)
+            compare_result(actual, expected, value, spec, {}, np)
+        else:
+            y, x = np.indices(value.shape, dtype=np.float64)
+            mass = value.sum(dtype=np.float64)
+            cy, cx = (value*y).sum()/mass, (value*x).sum()/mass
+            if function == "centroid":
+                np.testing.assert_allclose(actual, [cy, cx], rtol=2e-6)
+            else:
+                if function == "moments_central":
+                    y, x = y-cy, x-cx
+                for p, q in np.ndindex(actual.shape):
+                    expected = (value*y**p*x**q).sum()
+                    if function == "moments_central" and (p+q > 3 or p+q == 1):
+                        expected = 0.
+                    np.testing.assert_allclose(actual[p, q], expected, rtol=3e-5, atol=1e-4)
+    finally:
+        slimcv.set_num_threads(previous)
+
+
+@pytest.mark.parametrize("spec", FILTER_CASES, ids=[x["id"] for x in FILTER_CASES])
 @pytest.mark.parametrize("workers", (1, 4), ids=("workers1", "workers4"))
 def test_immutable_bytes_public(reference_runtime, spec, workers, monkeypatch):
     np, originals, _ = reference_runtime

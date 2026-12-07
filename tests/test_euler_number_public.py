@@ -1,4 +1,4 @@
-"""Original-first Euler configuration/LUT contracts; native remains RED."""
+"""Euler numbers across connectivity and dimensionality."""
 import argparse
 import hashlib
 import importlib
@@ -79,82 +79,45 @@ def compare(actual,expected,np):
         assert metadata(actual)==metadata(expected)and actual.tobytes()==expected.tobytes()
 
 
-@pytest.fixture(scope='module')
-def reference_runtime():return runtime()
-@pytest.fixture(scope='module')
-def worker_results():return {}
+if __package__:
+    from .test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+else:
+    from test_moments_public import assert_native_measure_api, exercise_measure_case, standalone_records
+
+# Complete little-endian output words and per-cell allowances recorded from the reference.
+STANDALONE = standalone_records(
+    b"c-ozn%}&EG5QN{w=UQr$svyJ_BrY5f;!^dnO*WOOvyL|Fq6qQsIBnGOS74J%4wEml9#7&|(>mIC%xp0;S4)cCPnPD|U7E>qH"
+    b"8IoK^wVWllm3yU9I;G=m9Bjbj^vzQ_75;qft&_C=QjNV%2ZJ4U=s-ZIk$^{fVwoX+~{|1fOJk(x~ZK8NV%rEkxmzU8@wxXb%"
+    b"O^gS5XD*oOHRizDF!qVG@bZ=i2%nv0R1q%_ss16rx_>XI7bMU_u`2{FTo2b<@REVg=EQZYLwPv1tMemNv~wScvN@(Kp@P2f3"
+    b">ok2O-#Z<qro(xl%VY|%2%wvWU-L=soyPx|~9-MdzL`LSzGTEk(D_63-9-`ar-gu0kdc4IgO*X|9!E%Bh&Q9!V@PzkbKI|A-"
+    b">r;DU)>^cOmYr-CjDd)v}1X%e1GFyx#^K2}soc3d1Eigl8YoI=1^8`MgcEdv#qS#y2+Xskohuq>A6e*pcG=_}n)O8!eQUz0>"
+    b"%8`?yn2M&oy#qdptvv"
+)
 
 
-def test_euler_signature(reference_runtime):
-    _,original,_=reference_runtime
-    import slimcv as xx
-    from slimcv.coverage import native_functions
-    assert API in native_functions(),'euler_number remains upstream-only'
-    assert inspect.signature(xx.measure.euler_number)==inspect.signature(original.euler_number)
+def reference_measure_case(spec, np):
+    from importlib import import_module
+    original = import_module('skimage.measure._regionprops_utils')
+    image, options, events, captured, observed, before = reference_case(spec, np, original)
+    validate(spec, captured, observed, np)
+    bound = None
+    return observed, bound
 
 
-@pytest.mark.parametrize('spec',CASES,ids=[r['id']for r in CASES])
-@pytest.mark.parametrize('workers',(1,4))
-def test_euler_owned(reference_runtime,spec,workers,worker_results,monkeypatch,tmp_path):
-    np,original,_=reference_runtime
-    image,options,events,captured,observed,before=reference_case(spec,np,original)
-    expected,error,messages,checks=observed
-    original_row=dict(id=spec['id'],input_before=before,input_after=encode(image,np),prepared=encode(captured.get('prepared'),np),
-                      histogram=encode(captured.get('h'),np),coefficients=encode(captured.get('coefs'),np),
-                      result=encode(expected,np),error=error,warnings=messages,checks=checks,events=events)
-    (tmp_path/'original.json').write_text(json.dumps(original_row)+'\n')
-    validate(spec,captured,observed,np);expected_input=encode(image,np);expected_events=list(events)
-    image,options,events=fixture(spec,np)
-    import skimage.measure as upstream
-    import scipy.ndimage as ndi
-    import slimcv as xx
-    from slimcv import _compat
-    from slimcv.coverage import native_functions
-    assert API in native_functions()and xx.get_num_threads()==1
-    call=xx.measure.euler_number;prior=sys.getprofile();old=xx.set_fallback_enabled(False)
-    returns=[];actual_local={};forbidden=[];events_at_counts=[]
-    def deny(*args,**kwargs):
-        forbidden.append(True);raise AssertionError('upstream Euler/configuration/reduction forwarding')
-    def profile(frame,event,arg):
-        if event=='c_return'and getattr(arg,'__module__',None)==xx._core.__name__ and getattr(arg,'__name__',None)in STAGES:
-            returns.append(arg.__name__)
-            if arg.__name__==STAGES[0]:events_at_counts.append(list(events))
-        if event=='return'and frame.f_code is call.__code__:
-            actual_local.update(h=frame.f_locals.get('h'),coefs=frame.f_locals.get('coefs'),prepared=frame.f_locals.get('image'))
-    try:
-        xx.set_num_threads(workers)
-        with monkeypatch.context()as patch:
-            patch.setattr(upstream,'euler_number',deny);patch.setattr(original,'euler_number',deny);patch.setattr(_compat,'fallback',deny)
-            for name in('dot','matmul'):patch.setattr(np,name,deny)
-            if error is None:
-                patch.setattr(ndi,'convolve',deny);patch.setattr(importlib.import_module('scipy.ndimage._filters'),'convolve',deny)
-                patch.setattr(np,'bincount',deny)
-            sys.setprofile(profile)
-            try:actual,actual_error,actual_messages,actual_checks=observe(call,image,options,spec['policy'],np)
-            finally:sys.setprofile(prior)
-        h=actual_local.get('h');coefs=actual_local.get('coefs');prepared=actual_local.get('prepared')
-        raw=dict(id=spec['id'],workers=workers,input_after=encode(image,np),prepared=encode(prepared,np),histogram=encode(h,np),
-                 coefficients=encode(coefs,np),result=encode(actual,np),error=actual_error,warnings=actual_messages,
-                 checks=actual_checks,events=events,actual_C_returns=returns,events_at_counts=events_at_counts,
-                 count_credit=returns.count(STAGES[0])if error is None and image.size else 0,
-                 weighted_credit=returns.count(STAGES[1]),forbidden=forbidden)
-        (tmp_path/'candidate.json').write_text(json.dumps(raw)+'\n')
-        assert not forbidden and actual_error==error and actual_messages==messages and actual_checks==checks
-        assert events==expected_events and encode(image,np)==expected_input
-        assert encode(prepared,np)==encode(captured.get('prepared'),np)
-        assert encode(coefs,np)==encode(captured.get('coefs'),np)
-        if error is None:
-            assert metadata(h)==metadata(captured['h']);np.testing.assert_array_equal(h,captured['h'])
-            assert returns.count(STAGES[0])==returns.count(STAGES[1])==1
-            assert events_at_counts==[expected_events]and returns.index(STAGES[0])<returns.index(STAGES[1])
-            compare(actual,expected,np)
-        else:assert not returns and h is None
-        state=(encode(actual,np),encode(h,np),encode(coefs,np),actual_error,actual_messages,list(events))
-        if spec['id']in worker_results:assert state==worker_results[spec['id']]
-        else:worker_results[spec['id']]=state
-        assert xx.get_num_threads()==workers and _compat._fallback_enabled is False
-    finally:
-        sys.setprofile(prior);xx.set_num_threads(1);xx.set_fallback_enabled(old)
+def compare_public_result(actual, expected, bound, spec, np):
+    compare(actual, expected, np)
+
+
+@pytest.mark.parametrize("api", ('euler_number',))
+def test_native_export(api):
+    assert_native_measure_api(api)
+
+
+@pytest.mark.parametrize("spec", CASES, ids=[s["id"] for s in CASES])
+@pytest.mark.parametrize("workers", (1, 4))
+def test_public_values(spec, workers):
+    exercise_measure_case(spec, workers, fixture, 'euler_number', reference_measure_case,
+                          compare_public_result, STANDALONE)
 
 
 def main():

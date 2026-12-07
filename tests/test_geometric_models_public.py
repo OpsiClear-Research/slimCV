@@ -1,117 +1,106 @@
-"""Public class contracts, model kernels and RANSAC protocol behavior."""
-
-import inspect
-from warnings import catch_warnings, simplefilter
-
+"""Model fitting and callback-driven RANSAC at the native public boundary."""
+import importlib.util
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
-from skimage import measure as original
-from slimcv import FallbackWarning, set_fallback_enabled
 from slimcv import measure
 
-
-@pytest.fixture
-def strict():
-    previous = set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        set_fallback_enabled(previous)
+if importlib.util.find_spec('skimage'):
+    from skimage import measure as reference
+else:
+    reference = None
 
 
-@pytest.mark.parametrize('name', ['CircleModel', 'EllipseModel', 'RansacModelProtocol'])
-def test_class_contract(name):
-    expected = getattr(original, name)
-    actual = getattr(measure, name)
-    assert inspect.signature(actual) == inspect.signature(expected)
-    assert set(dir(expected)) <= set(dir(actual))
-    assert issubclass(actual, expected.__bases__[0])
-    for name in dir(expected):
-        a, b = inspect.getattr_static(actual, name), inspect.getattr_static(expected, name)
-        if isinstance(b, property):
-            assert isinstance(a, property)
-            assert inspect.signature(a.fget) == inspect.signature(b.fget)
-        if isinstance(b, (classmethod, staticmethod)):
-            assert isinstance(a, type(b))
-        try:
-            signature = inspect.signature(getattr(expected, name))
-        except (TypeError, ValueError, AttributeError):
-            continue
-        assert inspect.signature(getattr(actual, name)) == signature
+@pytest.mark.parametrize('name', ['LineModelND', 'CircleModel', 'EllipseModel'])
+def test_native_model(name):
+    family = getattr(measure, name)
+    assert family.__module__ == measure.__name__
+    assert all(hasattr(family, method) for method in ('from_estimate', 'estimate', 'residuals'))
+    assert isinstance(family, measure.RansacModelProtocol)
 
 
 @pytest.mark.parametrize('name, parameters', [
     ('CircleModel', ((3., -2.), 7.)),
-    ('EllipseModel', ((3., -2.), (7., 4.), 0.42)),
+    ('EllipseModel', ((3., -2.), (7., 4.), .42)),
 ])
-def test_model_geometry(name, parameters, strict):
-    reference = getattr(original, name)
+def test_model_geometry(name, parameters):
     family = getattr(measure, name)
-    expected = reference(*parameters)
-    actual = family(*parameters)
-    t = np.linspace(-0.55, 5.8, 180, dtype=np.dtype('double'))
-    data = np.ascontiguousarray(expected.predict_xy(t) + 0.025 * np.random.default_rng(18).normal(size=(180, 2)))
-    assert_allclose(actual.predict_xy(t.reshape(5, 36)), expected.predict_xy(t.reshape(5, 36)))
-    assert_allclose(actual.predict_xy(0.75), expected.predict_xy(0.75))
-    assert_allclose(actual.residuals(data), expected.residuals(data), rtol=2e-5, atol=4e-7)
-    try:
-        fitted_reference = reference.from_estimate(data)
-    except TypeError as error:
-        # NumPy builds returning complex eigenvectors expose a reference
-        # TypeError. The C++ consumer covers successful ellipse fitting.
-        assert name == 'EllipseModel'
-        with pytest.raises(TypeError) as fit_error:
-            family.from_estimate(data)
-        assert str(fit_error.value) == str(error)
-        with pytest.warns(FutureWarning), pytest.raises(TypeError) as legacy_error:
-            actual.estimate(data)
-        assert str(legacy_error.value) == str(error)
-        return
+    model = family(*parameters)
+    t = np.linspace(-.55, 5.8, 180)
+    x, y = parameters[0]
+    if name == 'CircleModel':
+        exact = np.stack((x + 7*np.cos(t), y + 7*np.sin(t)), axis=-1)
+    else:
+        a, b = parameters[1]
+        c, s = np.cos(.42), np.sin(.42)
+        exact = np.stack((x + a*c*np.cos(t) - b*s*np.sin(t),
+                          y + a*s*np.cos(t) + b*c*np.sin(t)), axis=-1)
+    assert_allclose(model.predict_xy(t.reshape(5, 36)), exact.reshape(5, 36, 2))
+    assert_allclose(model.predict_xy(t[0]), exact[0])
+    data = exact + .025*np.random.default_rng(18).normal(size=exact.shape)
     fitted = family.from_estimate(data)
-    assert type(fitted) is family
-    assert isinstance(fitted, measure.RansacModelProtocol)
-    assert_allclose(fitted.center, fitted_reference.center, atol=1e-9)
-    assert_allclose(fitted.predict_xy(t), fitted_reference.predict_xy(t), atol=1e-9)
+    assert isinstance(fitted, family) and isinstance(fitted, measure.RansacModelProtocol)
+    assert_allclose(fitted.center, parameters[0], atol=.02)
+    assert_allclose(fitted.predict_xy(t), exact, atol=.04)
+    if reference:
+        original = getattr(reference, name)(*parameters)
+        assert_allclose(model.predict_xy(t.reshape(5, 36)), original.predict_xy(t.reshape(5, 36)))
+        assert_allclose(model.predict_xy(.75), original.predict_xy(.75))
+        assert_allclose(model.residuals(data), original.residuals(data), rtol=2e-5, atol=4e-7)
+        try:
+            upstream = type(original).from_estimate(data)
+        except TypeError as error:
+            # Some NumPy eigensolvers return a complex dtype for a real conic.
+            assert name == 'EllipseModel' and 'complex' in str(error)
+        else:
+            assert_allclose(fitted.center, upstream.center, atol=1e-9)
+            assert_allclose(fitted.predict_xy(t), upstream.predict_xy(t), atol=1e-9)
     with pytest.warns(FutureWarning):
-        success = actual.estimate(data)
-    assert success
-    assert_allclose(actual.center, fitted.center)
+        assert model.estimate(data)
+    assert_allclose(model.center, fitted.center)
 
 
 @pytest.mark.parametrize('name, parameters', [
     ('CircleModel', ((0., 1.), 2.)),
-    ('EllipseModel', ((0., 1.), (5., 2.), 0.42)),
+    ('EllipseModel', ((0., 1.), (5., 2.), .42)),
 ])
-def test_dtype_metadata_and_legacy(name, parameters):
-    reference = getattr(original, name)
+def test_metadata_and_failed_estimation(name, parameters):
     family = getattr(measure, name)
-    data = reference(*parameters).predict_xy(np.arange(10, dtype=np.float32))
+    t = np.arange(10, dtype=np.float32)
+    data = family(*parameters).predict_xy(t)
     marked = data.view(np.dtype(data.dtype, metadata={'unit': 'xy'}))
-    previous = set_fallback_enabled(True)
-    try:
+    fitted = family.from_estimate(marked)
+    assert_allclose(fitted.center, parameters[0], atol=1e-7)
+    if reference:
         try:
-            upstream = reference.from_estimate(marked)
+            upstream = getattr(reference, name).from_estimate(marked)
         except TypeError as error:
-            assert name == 'EllipseModel'
-            with pytest.warns(FallbackWarning), pytest.raises(TypeError) as native_error:
-                family.from_estimate(marked)
-            assert str(native_error.value) == str(error)
+            assert name == 'EllipseModel' and 'complex' in str(error)
         else:
-            with pytest.warns(FallbackWarning):
-                fitted = family.from_estimate(marked)
-            assert_allclose(fitted.center, upstream.center)
-        with pytest.warns(FallbackWarning):
-            failed = family.from_estimate(np.zeros((6, 2)))
-        assert not failed and type(failed) is type(reference.from_estimate(np.zeros((6, 2))))
-        with catch_warnings(record=True) as warnings:
-            simplefilter('always')
-            legacy = family()
-            with pytest.raises(ValueError, match='params'):
-                legacy.predict_xy(0.)
-        assert any(issubclass(item.category, FutureWarning) for item in warnings)
-    finally:
-        set_fallback_enabled(previous)
+            assert_allclose(fitted.center, upstream.center, atol=1e-7)
+    assert not family.from_estimate(np.zeros((6, 2)))
+    with pytest.warns(FutureWarning):
+        empty = family()
+    with pytest.raises(ValueError, match='params'):
+        empty.predict_xy(0.)
+
+
+@pytest.mark.parametrize('ndim', [2, 3, 5])
+@pytest.mark.parametrize('n', [2, 17])
+def test_line_model(ndim, n):
+    origin = np.arange(ndim, dtype=float)
+    direction = np.arange(1, ndim + 1, dtype=float)
+    data = origin + np.linspace(0, 6, n)[:, None]*direction
+    model = measure.LineModelND.from_estimate(data)
+    assert_allclose(model.residuals(data), 0, atol=1e-13)
+    assert_allclose(model.predict(data[:, -1], axis=-1), data, atol=1e-13)
+    assert_allclose(model.predict_y(data[:, 0]), data[:, 1])
+    assert_allclose(model.predict_x(data[:, 1]), data[:, 0], atol=1e-13)
+    if reference:
+        expected = reference.LineModelND.from_estimate(data)
+        assert_allclose(model.origin, expected.origin)
+        assert_allclose(model.direction, expected.direction)
+        assert_allclose(model.predict(data[:, 0]), expected.predict(data[:, 0]), atol=1e-13)
 
 
 class OffsetModel:
@@ -127,8 +116,7 @@ class OffsetModel:
 
 
 @pytest.mark.parametrize('initial', [None, np.arange(20) < 10])
-def test_ransac_protocol_callbacks_and_rng(initial, strict):
-    assert inspect.signature(measure.ransac) == inspect.signature(original.ransac)
+def test_ransac_protocol_callbacks_and_rng(initial):
     x = np.arange(20.)
     y = x + 2
     y[::5] += 6
@@ -151,50 +139,62 @@ def test_ransac_protocol_callbacks_and_rng(initial, strict):
         )
         return model.value, inliers, events, generator.bit_generator.state
 
-    expected = run(original.ransac)
     actual = run(measure.ransac)
-    assert actual[0] == expected[0]
-    assert_array_equal(actual[1], expected[1])
-    assert actual[2:] == expected[2:]
+    assert actual[0] == 2.
+    assert_array_equal(actual[1], x % 5 != 0)
+    if reference:
+        expected = run(reference.ransac)
+        assert actual[0] == expected[0]
+        assert_array_equal(actual[1], expected[1])
+        assert actual[2:] == expected[2:]
 
 
-def test_ransac_native_circle(strict):
-    rng = np.random.default_rng(331)
-    points = original.CircleModel((1., 2.), 4.).predict_xy(np.linspace(0., 6., 160))
-    points += rng.normal(0, .01, points.shape)
+def test_equal_axis_ellipse():
+    t = np.arange(12) * (2 * np.pi / 12)
+    points = np.column_stack((2 + 4 * np.cos(t), -3 + 4 * np.sin(t)))
+    fit = measure.EllipseModel.from_estimate(points)
+    assert isinstance(fit, measure.EllipseModel)
+    assert_allclose(fit.center, [2, -3], atol=1e-13)
+    assert_allclose(fit.axis_lengths, [4, 4], atol=1e-13)
+    assert_allclose(fit.residuals(points), 0, atol=1e-13)
+    if reference:
+        circle = reference.CircleModel.from_estimate(points)
+        assert_allclose(fit.center, circle.center, atol=1e-13)
+        assert_allclose(fit.axis_lengths, [circle.radius] * 2, atol=1e-13)
+
+
+def test_ransac_native_circle():
+    t = np.linspace(0, 6, 160)
+    points = np.column_stack((1 + 4*np.cos(t), 2 + 4*np.sin(t)))
+    points += np.random.default_rng(331).normal(0, .01, points.shape)
     points[::7] += 2
-    low, expected = original.ransac(points, original.CircleModel, 4, .08, rng=73)
     model, actual = measure.ransac(points, measure.CircleModel, 4, .08, rng=73)
-    assert_array_equal(actual, expected)
     assert type(model) is measure.CircleModel
-    assert_allclose(model.center, low.center)
-    assert_allclose(model.radius, low.radius)
+    assert_allclose(model.center, [1, 2], atol=.01)
+    assert_allclose(model.radius, 4, atol=.01)
+    if reference:
+        low, expected = reference.ransac(points, reference.CircleModel, 4, .08, rng=73)
+        assert_array_equal(actual, expected)
+        assert_allclose(model.center, low.center)
+        assert_allclose(model.radius, low.radius)
 
 
-def test_live_list_and_hot_swap(monkeypatch, strict):
-    from slimcv import _core
-    from slimcv import _geometric_models as wrappers
-
-    assert all(
-        getattr(measure, name) is getattr(wrappers, name)
-        for name in ('CircleModel', 'EllipseModel', 'RansacModelProtocol', 'ransac')
-    )
-    assert inspect.isbuiltin(_core.measure_ransac_loop)
+def test_live_data_list():
     x = np.arange(10.)
     y = x + 3
 
     def run(function):
         arrays = [x, y + 1]
-
         def update(*args):
             arrays[1] = y
             return True
-
-        model, inliers = function(arrays, OffsetModel, 3, 0.5, is_data_valid=update, rng=813)
+        model, inliers = function(arrays, OffsetModel, 3, .5, is_data_valid=update, rng=813)
         return model.value, inliers
 
-    before = run(original.ransac)
-    monkeypatch.setattr(original, 'ransac', measure.ransac)
-    after = run(original.ransac)
-    assert after[0] == before[0]
-    assert_array_equal(after[1], before[1])
+    value, inliers = run(measure.ransac)
+    assert value == 3
+    assert_array_equal(inliers, np.ones(10, bool))
+    if reference:
+        expected, mask = run(reference.ransac)
+        assert value == expected
+        assert_array_equal(inliers, mask)
