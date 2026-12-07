@@ -3,6 +3,7 @@ import inspect
 import warnings
 import numpy as np
 import pytest
+pytest.importorskip("skimage", reason="live differential reference")
 import skimage.feature as reference
 import slimcv as xx
 
@@ -11,9 +12,9 @@ APIS=('hessian_matrix_eigvals','structure_tensor_eigenvalues')
 
 @pytest.fixture(autouse=True,params=[1,4])
 def configuration(request):
-    previous=xx.set_fallback_enabled(False);xx.set_num_threads(request.param)
+    xx.set_num_threads(request.param)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(previous)
+    xx.set_num_threads(1)
 
 
 def fields(n,dtype,shape=None,pattern='random',scale=1):
@@ -140,15 +141,15 @@ def test_explicit_unsupported(api,kind):
     elif kind=='nonfinite':elements[0][0,0]=np.nan
     elif kind=='mixed':elements[1]=elements[1].astype(np.float64)
     elif kind=='opaque':elements=iter(elements)
-    with pytest.raises(NotImplementedError):getattr(xx.feature,api)(elements)
-    if kind=='opaque':return
-    xx.set_fallback_enabled(True)
+    if kind=='opaque':
+        with pytest.raises(TypeError): getattr(xx.feature,api)(elements)
+        return
     def outcome(function):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             try:value=function(elements)
             except Exception as error:value=error
-        return value,[(w.category,str(w.message)) for w in caught if w.category is not xx.FallbackWarning]
+        return value,[(w.category,str(w.message)) for w in caught]
     expected,ew=outcome(getattr(reference,api));actual,aw=outcome(getattr(xx.feature,api));assert aw==ew
     if isinstance(expected,Exception):assert (type(actual),str(actual))==(type(expected),str(expected))
     else:np.testing.assert_array_equal(actual,expected)
@@ -179,10 +180,8 @@ def test_signed_zero_eigenvalues(api,dtype,length):
 
 
 @pytest.mark.parametrize('api',APIS)
-def test_longdouble_falls_back(api):
+def test_longdouble_validation(api):
     elements=[np.ones((1,1,1),dtype=np.longdouble) for _ in range(6)]
-    with pytest.raises(NotImplementedError):getattr(xx.feature,api)(elements)
-    xx.set_fallback_enabled(True)
     with pytest.raises(TypeError):getattr(xx.feature,api)(elements)
 
 
@@ -239,7 +238,5 @@ def test_reference_rank_limit(api,n):
     else:pytest.skip('reference supports this intermediate rank')
     elements=[field]*(n*(n+1)//2)
     with pytest.raises(ValueError) as expected:getattr(reference,api)(elements)
-    with pytest.raises(NotImplementedError):getattr(xx.feature,api)(elements)
-    xx.set_fallback_enabled(True)
-    with pytest.warns(xx.FallbackWarning),pytest.raises(ValueError) as actual:getattr(xx.feature,api)(elements)
+    with pytest.raises(ValueError) as actual:getattr(xx.feature,api)(elements)
     assert str(actual.value)==str(expected.value)

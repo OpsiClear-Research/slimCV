@@ -148,7 +148,7 @@ def test_workers_no_upstream(dtype,approximate,monkeypatch):
 @live_reference
 @pytest.mark.parametrize('case',('nan','inf','extreme','complex','bad_sigma','typed_sigma','bool_sigma','bad_rank','underflow'))
 @pytest.mark.parametrize('approximate',(False,True))
-def test_fallback_once(case,approximate):
+def test_exceptional_inputs(case,approximate):
     a=image(np.float64);options={'approximate':approximate}
     if case=='nan':a[3,4]=np.nan
     elif case=='inf':a[3,4]=np.inf
@@ -156,10 +156,8 @@ def test_fallback_once(case,approximate):
     elif case=='complex':a=a.astype(complex)
     elif case=='bad_sigma':options['sigma']='invalid'
     elif case=='typed_sigma':
-        if not approximate:pytest.skip('typed scalar supported by exact path')
         options['sigma']=np.float32(1)
     elif case=='bool_sigma':
-        if not approximate:pytest.skip('boolean scalar supported by exact path')
         options['sigma']=True
     elif case=='bad_rank':a=a.reshape(-1)
     def capture(f):

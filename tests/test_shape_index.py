@@ -2,15 +2,15 @@ import inspect
 import warnings
 import numpy as np
 import pytest
+pytest.importorskip("skimage", reason="live differential reference")
 import slimcv as xx
 from skimage.feature import shape_index as reference
-from slimcv._compat import FallbackWarning
 TYPES=(np.bool_,np.uint8,np.int8,np.uint16,np.int16,np.uint32,np.int32,np.uint64,np.int64,np.float16,np.float32,np.float64)
 @pytest.fixture(autouse=True)
 def native():
-    xx.set_fallback_enabled(False);xx.set_num_threads(1)
+    xx.set_num_threads(1)
     yield
-    xx.set_num_threads(1);xx.set_fallback_enabled(True)
+    xx.set_num_threads(1)
 def image(dtype,shape=(17,19)):
     r=np.random.default_rng(8311)
     if np.dtype(dtype).kind=='f':return r.normal(size=shape).astype(dtype)
@@ -20,7 +20,7 @@ def compare(a,**kw):
     def capture(f):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always');value=f(a,**kw)
-        return value,[(type(w.message),str(w.message)) for w in caught if not isinstance(w.message,FallbackWarning)]
+        return value,[(type(w.message),str(w.message)) for w in caught]
     actual,aw=capture(xx.feature.shape_index);expected,ew=capture(reference)
     assert aw==ew
     assert type(actual) is type(expected) and actual.dtype==expected.dtype and actual.shape==expected.shape
@@ -70,8 +70,8 @@ def test_small_axis_errors(shape):
         return str(error.value)
     assert capture(xx.feature.shape_index)==capture(reference)
 @pytest.mark.parametrize('case',('nan','inf','extreme','complex','bad_sigma','bad_mode','3d','underflow'))
-def test_fallback_once(case):
-    xx.set_fallback_enabled(True);a=image(np.float64);kw={}
+def test_exceptional_inputs(case):
+    a=image(np.float64);kw={}
     if case=='nan':a[3,4]=np.nan
     elif case=='inf':a[3,4]=np.inf
     elif case=='extreme':a[3,4]=1e307
@@ -84,8 +84,7 @@ def test_fallback_once(case):
             warnings.simplefilter('always')
             try:result=f(a,**kw);error=None
             except Exception as e:result=None;error=(type(e),str(e))
-        if f is xx.feature.shape_index:assert sum(isinstance(w.message,FallbackWarning) for w in caught)==1
-        return result,error,[(type(w.message),str(w.message)) for w in caught if not isinstance(w.message,FallbackWarning)]
+        return result,error,[(type(w.message),str(w.message)) for w in caught]
     actual,error,aw=capture(xx.feature.shape_index);expected,expected_error,ew=capture(reference)
     assert error==expected_error and aw==ew
     if error is None:np.testing.assert_allclose(actual,expected,equal_nan=True)

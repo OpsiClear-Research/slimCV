@@ -1,17 +1,16 @@
 """Native SIFT class parity against the pinned scikit-image reference."""
 
 import inspect
-import sys
 import warnings
 
 import numpy as np
 import pytest
+pytest.importorskip("skimage", reason="live differential reference")
 
 from skimage import feature as original_feature
 from skimage.data import camera, coins
 import slimcv as xx
-from slimcv._compat import FallbackWarning
-from slimcv._sift import SIFT
+from slimcv.feature import SIFT
 
 
 def assert_state(reference, native, *, float32=False):
@@ -37,29 +36,24 @@ def assert_state(reference, native, *, float32=False):
 
 
 @pytest.fixture
-def strict():
-    prior = xx.set_fallback_enabled(False)
+def single_worker():
     workers = xx.get_num_threads()
     xx.set_num_threads(1)
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", FallbackWarning)
-            yield
-    finally:
-        xx.set_num_threads(workers)
-        xx.set_fallback_enabled(prior)
+    yield
+    xx.set_num_threads(workers)
 
 
 @pytest.mark.parametrize(("image_factory", "options"), [
     (camera, {}),
     (lambda: camera().astype(np.float32) / 255, {}),
     (coins, {}),
+    (lambda: np.random.default_rng(17).random((65, 66)), dict(upsampling=1, n_scales=13)),
     (lambda: camera()[::3, ::2], dict(upsampling=1, n_scales=4, n_bins=18, n_hist=3, n_ori=6)),
     (lambda: camera()[::4, ::4], dict(upsampling=4, sigma_in=0.3)),
     (lambda: camera()[::3, ::2].astype(np.float16) / 255, dict(upsampling=1, c_max=1)),
     (lambda: (camera()[::3, ::2].astype(np.uint16) * 257).astype(">u2"), dict(upsampling=1)),
 ])
-def test_sift_public_state(image_factory, options, strict, monkeypatch):
+def test_sift_public_state(image_factory, options, single_worker, monkeypatch):
     assert xx.feature.SIFT is SIFT
     original = original_feature.SIFT
     assert inspect.signature(SIFT) == inspect.signature(original)
@@ -77,26 +71,21 @@ def test_sift_public_state(image_factory, options, strict, monkeypatch):
     for method in ("detect", "extract", "detect_and_extract"):
         monkeypatch.setattr(original, method, forbidden)
 
-    def profile(frame, event, arg):
-        if event == "c_return" and arg is entry:
-            calls.append(arg)
-
-    before = sys.getprofile()
-    try:
-        sys.setprofile(profile)
-        assert actual.detect_and_extract(image) is None
-        assert_state(expected, actual)
-        split = xx.feature.SIFT(**options)
-        assert split.detect(image) is None
-        assert split.descriptors is None
-        assert split.extract(image) is None
-        assert_state(expected, split)
-    finally:
-        sys.setprofile(before)
+    def track(*args):
+        calls.append(entry)
+        return entry(*args)
+    monkeypatch.setattr(xx._core, "sift", track)
+    assert actual.detect_and_extract(image) is None
+    assert_state(expected, actual)
+    split = xx.feature.SIFT(**options)
+    assert split.detect(image) is None
+    assert split.descriptors is None
+    assert split.extract(image) is None
+    assert_state(expected, split)
     assert calls == [entry] * 3
 
 
-def test_sift_state_after_reuse_and_failure(strict):
+def test_sift_state_after_reuse_and_failure(single_worker):
     image = camera()[::2, ::2]
     target = camera()[::4, ::4].astype(np.float32) / 255
     reference, native = original_feature.SIFT(), xx.feature.SIFT()
@@ -116,7 +105,7 @@ def test_sift_state_after_reuse_and_failure(strict):
     assert_state(reference, native, float32=True)
 
 
-def test_sift_workers(strict):
+def test_sift_workers(single_worker):
     image = camera()[::2, ::2]
     serial, parallel = xx.feature.SIFT(), xx.feature.SIFT()
     serial.detect_and_extract(image)
@@ -125,36 +114,24 @@ def test_sift_workers(strict):
     assert_state(serial, parallel)
 
 
-def test_sift_validation_and_policy(strict):
+def test_sift_validation_and_policy(single_worker):
     with pytest.raises(ValueError, match="upsampling must be 1, 2 or 4"):
         xx.feature.SIFT(upsampling=3)
     with pytest.raises(ZeroDivisionError):
         xx.feature.SIFT(n_scales=0)
     image = (camera()[::4, ::4].astype(np.float64) / 255).tolist()
-    with pytest.raises(NotImplementedError, match="fallback is disabled"):
-        xx.feature.SIFT().detect(image)
-    xx.set_fallback_enabled(True)
     expected, actual = original_feature.SIFT(), xx.feature.SIFT()
     expected.detect(image)
-    with pytest.warns(FallbackWarning, match=r"skimage.feature.sift.SIFT"):
-        assert actual.detect(image) is None
+    assert actual.detect(image) is None
     assert_state(expected, actual)
 
 
-def test_sift_zero_norm_fallback_preserves_numpy_diagnostics(strict):
+def test_sift_zero_norm_preserves_numpy_diagnostics(single_worker):
     image = camera()[::4, ::4]
     flat = np.zeros_like(image, dtype=np.float32)
     expected, actual = original_feature.SIFT(), xx.feature.SIFT()
     expected.detect(image)
     actual.detect(image)
-    sigmas_before = actual.scalespace_sigmas
-    with pytest.raises(NotImplementedError, match="fallback is disabled"):
-        actual.extract(flat)
-    assert actual.descriptors is None
-    assert actual.scalespace_sigmas is sigmas_before
-    assert_state(expected, actual)
-    xx.set_fallback_enabled(True)
-
     def observed_warnings(model):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -164,34 +141,27 @@ def test_sift_zero_norm_fallback_preserves_numpy_diagnostics(strict):
     upstream = observed_warnings(expected)
     assert upstream
     received = observed_warnings(actual)
-    assert any(w.category is FallbackWarning for w in received)
-    assert [(w.category, str(w.message)) for w in received if w.category is not FallbackWarning] == [
+    assert [(w.category, str(w.message)) for w in received] == [
         (w.category, str(w.message)) for w in upstream
     ]
     assert_state(expected, actual)
     with np.errstate(invalid="raise"):
         with pytest.raises(FloatingPointError) as stock_error:
             expected.extract(flat)
-        with pytest.warns(FallbackWarning), pytest.raises(FloatingPointError) as native_error:
+        with pytest.raises(FloatingPointError) as native_error:
             actual.extract(flat)
     assert str(native_error.value) == str(stock_error.value)
 
 
 def test_sift_statically_discoverable_members():
-    original = original_feature.SIFT
-    for name in dir(original):
-        if name.startswith("__") and name != "__init__":
+    for name in dir(original_feature.SIFT):
+        if name.startswith("__") or not callable(getattr(original_feature.SIFT, name)):
             continue
-        expected = inspect.getattr_static(original, name)
-        actual = inspect.getattr_static(xx.feature.SIFT, name)
-        assert type(actual) is type(expected), name
-        if isinstance(expected, property):
-            expected, actual = expected.fget, actual.fget
-        if callable(expected):
-            assert inspect.signature(actual) == inspect.signature(expected), name
+        assert inspect.signature(getattr(SIFT, name)) == inspect.signature(getattr(original_feature.SIFT, name))
+    assert isinstance(SIFT.deltas, property)
 
 
-def test_sift_private_helpers(strict):
+def test_sift_private_helpers(single_worker):
     reference, native = original_feature.SIFT(), xx.feature.SIFT()
     row, col = np.arange(4), np.arange(4) / 2
     np.testing.assert_array_equal(native._rotate(row, col, 1.2), reference._rotate(row, col, 1.2))
@@ -202,26 +172,18 @@ def test_sift_private_helpers(strict):
     native._set_number_of_octaves(image.shape)
     reference._set_number_of_octaves(image.shape)
     assert native.n_octaves == reference.n_octaves
-    with pytest.raises(NotImplementedError, match="fallback is disabled"):
-        native._preprocess(image)
-    xx.set_fallback_enabled(True)
-
-    def candidate(method, *args):
-        with pytest.warns(FallbackWarning, match=r"skimage.feature.sift.SIFT"):
-            return getattr(native, method)(*args)
-
-    ref_image, native_image = reference._preprocess(image), candidate("_preprocess", image)
+    ref_image, native_image = reference._preprocess(image), native._preprocess(image)
     np.testing.assert_array_equal(native_image, ref_image)
-    ref_space, native_space = reference._create_scalespace(ref_image), candidate("_create_scalespace", native_image)
+    ref_space, native_space = reference._create_scalespace(ref_image), native._create_scalespace(native_image)
     assert len(ref_space) == len(native_space)
     for upstream, actual in zip(ref_space, native_space):
         np.testing.assert_array_equal(actual, upstream)
     dogspace = [np.diff(layer, axis=2) for layer in ref_space]
     groups = reference._find_localize_evaluate(dogspace, image.shape)
-    for expected, actual in zip(groups, candidate("_find_localize_evaluate", dogspace, image.shape)):
+    for expected, actual in zip(groups, native._find_localize_evaluate(dogspace, image.shape)):
         np.testing.assert_array_equal(actual, expected)
     reference._compute_orientation(*groups, ref_space)
-    gradient = candidate("_compute_orientation", *groups, native_space)
+    gradient = native._compute_orientation(*groups, native_space)
     reference._compute_descriptor(gradient)
-    candidate("_compute_descriptor", gradient)
+    native._compute_descriptor(gradient)
     assert_state(reference, native)

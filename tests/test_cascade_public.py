@@ -1,41 +1,28 @@
 """Public Cascade state, input conversion, detections and model validation."""
 
-import importlib
-import importlib.util
 import inspect
 import io
-import os
 from pathlib import Path
-import sys
-import types
 from xml.etree.ElementTree import ParseError
 
 import numpy as np
 import pytest
-from skimage import data
-from skimage.feature import Cascade as Original
+try:
+    from skimage import data
+    from skimage.feature import Cascade as Original
+except ModuleNotFoundError:
+    has_reference = False
+else:
+    has_reference = True
+
+live_reference = pytest.mark.skipif(not has_reference, reason="live differential reference")
 
 
 @pytest.fixture(scope="module")
 def cascade_class():
-    extension = os.environ.get("SLIMCV_CASCADE_PRIVATE")
-    if extension:
-        name = "_cascade_private"
-        package = types.ModuleType(name)
-        package.__path__ = [str(Path(__file__).resolve().parents[1] / "python/slimcv")]
-        sys.modules[name] = package
-        spec = importlib.util.spec_from_file_location(name + ".cascade_private", extension)
-        core = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(core)
-        package._core = core
-        return importlib.import_module(name + "._cascade").Cascade
-
     import slimcv
-    from slimcv._cascade import Cascade
-
-    assert slimcv.feature.Cascade is Cascade
     assert slimcv.feature.__all__.count("Cascade") == 1
-    return Cascade
+    return slimcv.feature.Cascade
 
 
 @pytest.fixture(scope="module")
@@ -44,6 +31,7 @@ def model_path():
 
 
 @pytest.mark.parametrize("source", ["str", "path", "text", "binary", "utf16"])
+@live_reference
 def test_constructor_metadata_and_mutable_fields(cascade_class, model_path, source):
     def make():
         if source == "str":
@@ -71,6 +59,7 @@ def test_constructor_metadata_and_mutable_fields(cascade_class, model_path, sour
 
 
 @pytest.mark.parametrize("layout", ["rgb", "gray", "strided-f32", "fortran", "rgb-f32", "boolean"])
+@live_reference
 def test_multiscale_detect_and_helpers(cascade_class, model_path, layout):
     face = data.astronaut()
     variants = {
@@ -104,6 +93,7 @@ def test_multiscale_detect_and_helpers(cascade_class, model_path, layout):
     (1.25, 1.2, (24, 24), (24, 24), 4, 0.5),
     (1.1, 1000, (24, 24), (48, 48), 0, 0.99),
 ])
+@live_reference
 def test_grouping_and_search_windows(cascade_class, model_path, options):
     image = data.astronaut()[::2, ::2, 1]
     assert cascade_class(model_path).detect_multi_scale(image, *options) == (
@@ -118,6 +108,7 @@ def test_grouping_and_search_windows(cascade_class, model_path, options):
     (np.zeros((30, 30)), 1.0, ZeroDivisionError),
     (np.zeros((30, 30)), "1.2", TypeError),
 ])
+@live_reference
 def test_invalid_detection_inputs(cascade_class, model_path, image, scale, error):
     args = (image, scale, 1, (24, 24), (40, 40))
     with pytest.raises(error) as expected:
@@ -128,6 +119,7 @@ def test_invalid_detection_inputs(cascade_class, model_path, image, scale, error
 
 
 @pytest.mark.parametrize("xml, error", [("<foo>", ParseError), ("<foo/>", AttributeError)])
+@live_reference
 def test_invalid_xml(cascade_class, xml, error):
     with pytest.raises(error) as expected:
         Original(io.StringIO(xml))
@@ -136,6 +128,7 @@ def test_invalid_xml(cascade_class, xml, error):
     assert str(actual.value) == str(expected.value)
 
 
+@live_reference
 def test_missing_model(cascade_class, model_path):
     with pytest.raises(FileNotFoundError):
         cascade_class(model_path.with_name("missing-cascade.xml"))

@@ -1,24 +1,25 @@
 import inspect
-import warnings
 
 import numpy as np
 import pytest
-import skimage
-from skimage import feature as stock
+try:
+    import skimage
+    from skimage import feature as stock
+except ModuleNotFoundError:
+    has_reference = False
+else:
+    has_reference = True
+
+live_reference = pytest.mark.skipif(not has_reference, reason="live differential reference")
 
 import slimcv as xx
 from slimcv import _core
-from slimcv import _peak_local_max as owned
-from slimcv._compat import FallbackWarning
+from slimcv import feature as owned
 
 
 @pytest.fixture
 def strict():
-    previous = xx.set_fallback_enabled(False)
-    try:
-        yield
-    finally:
-        xx.set_fallback_enabled(previous)
+    return xx.feature
 
 
 def assert_same(actual, expected):
@@ -45,6 +46,7 @@ def call_native(name, *args, **kwargs):
 @pytest.mark.parametrize('name,entry', [('peak_local_max', 'peak_local_max_2d'),
                                        ('corner_peaks', 'peak_local_max_2d'),
                                        ('corner_subpix', 'corner_subpix_2d')])
+@live_reference
 def test_installed_signature_and_binding(name, entry, monkeypatch, strict):
     assert skimage.__version__ == '0.26.0'
     public = getattr(xx.feature, name)
@@ -72,6 +74,7 @@ def test_installed_signature_and_binding(name, entry, monkeypatch, strict):
 @pytest.mark.parametrize('name', ['peak_local_max', 'corner_peaks'])
 @pytest.mark.parametrize('dtype', [np.float32, np.float64, np.uint8])
 @pytest.mark.parametrize('norm', [1, 1.5, 2, 3, np.inf])
+@live_reference
 def test_peaks_and_connected_suppression(name, dtype, norm, strict):
     image = np.zeros((19, 23), dtype=dtype)
     image[2:7, 3:10] = 7
@@ -89,6 +92,7 @@ def test_peaks_and_connected_suppression(name, dtype, norm, strict):
 
 
 @pytest.mark.parametrize('labels_dtype', [np.int32, np.int64])
+@live_reference
 def test_label_order_caps_border_and_isolated_opening(labels_dtype, strict):
     image = np.zeros((20, 20))
     labels = np.zeros(image.shape, dtype=labels_dtype)
@@ -112,6 +116,7 @@ def test_label_order_caps_border_and_isolated_opening(labels_dtype, strict):
     np.testing.assert_array_equal(labels, prior_labels)
 
 
+@live_reference
 def test_unsigned_negation_and_float32_relative_rounding(strict):
     integer = np.zeros((9, 11), dtype=np.uint8)
     integer[4, 7] = 255
@@ -131,6 +136,7 @@ def test_unsigned_negation_and_float32_relative_rounding(strict):
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64, np.uint8])
 @pytest.mark.parametrize('window', [3, 6, 11, 15])
+@live_reference
 def test_subpixel_edges_dots_and_singular(dtype, window, strict):
     image = np.zeros((57, 61), dtype=dtype)
     image[1:19, 1:19] = 40
@@ -147,6 +153,7 @@ def test_subpixel_edges_dots_and_singular(dtype, window, strict):
 
 @pytest.mark.parametrize('name', ['peak_local_max', 'corner_peaks', 'corner_subpix'])
 @pytest.mark.parametrize('reason', ['read-only', 'view', 'subclass', 'metadata', 'byte-order', 'longdouble'])
+@live_reference
 def test_compatibility_routing(name, reason, strict):
     image = np.zeros((15, 17))
     image[5, 6] = 1
@@ -165,34 +172,25 @@ def test_compatibility_routing(name, reason, strict):
     corners = np.array([[5, 6]], dtype=np.intp)
     args = (image, corners) if name == 'corner_subpix' else (image,)
     public, original = getattr(xx.feature, name), getattr(stock, name)
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        public(*args)
-    xx.set_fallback_enabled(True)
-    # SciPy may reject genuine extended precision and reports that error
-    # through fallback just as it does on a direct original call.
     try:
         expected = original(*args)
     except (TypeError, ValueError, RuntimeError) as error:
-        with pytest.warns(FallbackWarning), pytest.raises(type(error)) as observed:
+        with pytest.raises(type(error)) as observed:
             public(*args)
         assert str(observed.value) == str(error)
     else:
-        with pytest.warns(FallbackWarning):
-            actual = public(*args)
+        actual = public(*args)
         assert_same(actual, expected)
 
 
-def test_stock_warning_and_custom_footprint_fallback(strict):
+@live_reference
+def test_stock_warning_and_custom_footprint(strict):
     image = np.eye(5)
-    with pytest.raises(NotImplementedError, match='fallback is disabled'):
-        xx.feature.peak_local_max(image, footprint=np.eye(3, dtype=bool))
-    xx.set_fallback_enabled(True)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        actual = xx.feature.peak_local_max(image, min_distance=0)
-    assert [warning.category for warning in caught] == [FallbackWarning, RuntimeWarning]
+    call_native('peak_local_max', image, footprint=np.eye(3, dtype=bool))
     with pytest.warns(RuntimeWarning):
         expected = stock.peak_local_max(image, min_distance=0)
+    with pytest.warns(RuntimeWarning):
+        actual = xx.feature.peak_local_max(image, min_distance=0)
     assert_same(actual, expected)
 
 
