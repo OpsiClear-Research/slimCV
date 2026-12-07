@@ -1,9 +1,15 @@
-import importlib
-import inspect
+from importlib.util import find_spec
+
+import slimcv
 
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
+
+if find_spec("skimage") is not None and find_spec("matplotlib") is not None:
+    from skimage import draw as ref_draw
+else:
+    ref_draw = None
 
 
 TRIANGLE = ([0, 1, 2, 2, 1, 0, 0, 0, 0], [0, 1, 1, 1, 2, 2, 2, 1, 0])
@@ -30,49 +36,18 @@ TRIANGLE = ([0, 1, 2, 2, 1, 0, 0, 0, 0], [0, 1, 1, 1, 2, 2, 2, 1, 0])
     ([0, 0, 6, 6], [0, 6, 6, 0], {'shape': (4, 4)}, ([0, 0, 0, 0, 3, 2, 1, 0], [0, 1, 2, 3, 0, 0, 0, 0])),
 ])
 @pytest.mark.parametrize('workers', [1, 4])
-def test_polygon_perimeter_routes_and_preserves_order(r, c, kwargs, saved, workers, monkeypatch):
-    import skimage.draw as original
-    import slimcv as xx
-    from slimcv._polygon_perimeter import polygon_perimeter
-
-    assert xx.draw.polygon_perimeter is polygon_perimeter
-    assert inspect.signature(polygon_perimeter) == inspect.signature(original.polygon_perimeter)
-    entry = xx._core.polygon_perimeter
-    assert inspect.isbuiltin(entry)
+def test_polygon_perimeter_preserves_order(r, c, kwargs, saved, workers):
     expected = tuple(np.array(v, dtype=np.intp) for v in saved)
-    if importlib.util.find_spec('matplotlib') is None:
-        with pytest.raises(ImportError, match='requires "matplotlib'):
-            original.polygon_perimeter(r, c, **kwargs)
-    else:
-        expected = original.polygon_perimeter(r, c, **kwargs)
-        assert_array_equal(expected, saved)
+    if ref_draw is not None:
+        actual_reference = ref_draw.polygon_perimeter(r, c, **kwargs)
+        assert_array_equal(actual_reference, expected)
     before = [np.asarray(v).copy() for v in (r, c)]
-
-    def denied(*args, **kwargs):
-        pytest.fail("native perimeter called an upstream provider")
-
-    module = importlib.import_module('skimage.draw.draw')
-    for name in ('polygon_perimeter', 'polygon_clip', 'line'):
-        monkeypatch.setattr(module, name, denied)
-    monkeypatch.setattr(original, 'polygon_perimeter', denied)
-    calls = []
-
-    def observe(*args):
-        result = entry(*args)
-        calls.append(result)
-        return result
-
-    monkeypatch.setattr(xx._core, 'polygon_perimeter', observe)
-    old_fallback = xx.set_fallback_enabled(False)
-    old_workers = xx.get_num_threads()
+    old_workers = slimcv.get_num_threads()
     try:
-        xx.set_num_threads(workers)
-        result = polygon_perimeter(r, c, **kwargs)
-        assert xx.get_num_threads() == workers
+        slimcv.set_num_threads(workers)
+        result = slimcv.draw.polygon_perimeter(r, c, **kwargs)
     finally:
-        xx.set_num_threads(old_workers)
-        xx.set_fallback_enabled(old_fallback)
-    assert len(calls) == 1 and calls[0] is result
+        slimcv.set_num_threads(old_workers)
     assert type(result) is tuple and len(result) == 2
     assert result[0] is not result[1] and not np.shares_memory(*result)
     for array, reference in zip(result, expected, strict=True):
@@ -93,31 +68,17 @@ def test_polygon_perimeter_routes_and_preserves_order(r, c, kwargs, saved, worke
     ([0, 0, 1], [0, 1, 0], {'clip': True}, ValueError, 'Must specify clipping shape'),
 ])
 def test_polygon_perimeter_errors(r, c, kwargs, error, message):
-    import skimage.draw as original
-    import slimcv as xx
-
-    previous = xx.set_fallback_enabled(False)
-    try:
-        if importlib.util.find_spec('matplotlib') is None:
-            with pytest.raises(ImportError, match='requires "matplotlib'):
-                original.polygon_perimeter(r, c, **kwargs)
-        else:
-            with pytest.raises(error) as expected:
-                original.polygon_perimeter(r, c, **kwargs)
-            assert str(expected.value) == message
-        with pytest.raises(error) as actual:
-            xx.draw.polygon_perimeter(r, c, **kwargs)
-        assert str(actual.value) == message
-    finally:
-        xx.set_fallback_enabled(previous)
+    with pytest.raises(error) as actual:
+        slimcv.draw.polygon_perimeter(r, c, **kwargs)
+    assert str(actual.value) == message
+    if ref_draw is not None:
+        with pytest.raises(error) as expected:
+            ref_draw.polygon_perimeter(r, c, **kwargs)
+        assert str(expected.value) == message
 
 
 @pytest.mark.parametrize('layout', ['metadata', 'byteorder', 'float16', 'longdouble', 'readonly', 'strided', 'subclass'])
-def test_polygon_perimeter_tags_fallback(layout):
-    import skimage.draw as original
-    import slimcv as xx
-    from slimcv._compat import FallbackWarning
-
+def test_polygon_perimeter_array_layouts(layout):
     dtype = {
         'metadata': np.dtype(np.int32, metadata={'label': 'rows'}),
         'byteorder': np.dtype(np.int32).newbyteorder('S'),
@@ -133,16 +94,7 @@ def test_polygon_perimeter_tags_fallback(layout):
         class Subclass(np.ndarray):
             pass
         r = r.view(Subclass)
-    previous = xx.set_fallback_enabled(False)
-    try:
-        with pytest.raises(NotImplementedError, match='polygon_perimeter'):
-            xx.draw.polygon_perimeter(r, c)
-        xx.set_fallback_enabled(True)
-        with pytest.warns(FallbackWarning, match='polygon_perimeter'):
-            if importlib.util.find_spec('matplotlib') is None:
-                with pytest.raises(ImportError, match='requires "matplotlib'):
-                    xx.draw.polygon_perimeter(r, c)
-            else:
-                assert_array_equal(xx.draw.polygon_perimeter(r, c), original.polygon_perimeter(r, c))
-    finally:
-        xx.set_fallback_enabled(previous)
+    actual = slimcv.draw.polygon_perimeter(r, c)
+    assert_array_equal(actual, TRIANGLE)
+    if ref_draw is not None:
+        assert_array_equal(actual, ref_draw.polygon_perimeter(r, c))

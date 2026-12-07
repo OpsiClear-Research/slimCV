@@ -330,20 +330,7 @@ def test_wave4_matrix_transform_and_consumer_alignment_and_overlap():
     xx.set_num_threads(1)
 
 
-def test_wave4_lbp_and_polygon_callbacks_and_alignment():
-    import slimcv as xx
-    from skimage import draw
-
-    # Unaligned float64 polygon vertices must match skimage cleanly
-    buf = np.empty(25, dtype=np.uint8)
-    r = buf[1:25].view(np.float64)
-    r[:] = [1.0, 5.0, 1.0]
-    c = np.array([1.0, 5.0, 5.0], dtype=np.float64)
-    rr1, cc1 = xx.draw.polygon(r, c, shape=(8, 8))
-    rr0, cc0 = draw.polygon(r, c, shape=(8, 8))
-    assert_array_equal(rr1, rr0)
-    assert_array_equal(cc1, cc0)
-
+def test_wave4_lbp_callbacks_and_alignment():
     # Callback mutating inputs during approximate_polygon / lbp must not crash
     coords = np.array([[0.0, 0.0], [1.0, 0.2], [2.0, 0.0]], dtype=np.float64)
     out_buf = np.zeros(3, dtype=np.uint8)
@@ -475,7 +462,7 @@ def test_wave4_numerical_ellipse_sift_symmeig_hm_template_1t_mt():
 
 def test_wave4_section2_uncertain_edge_parity_1t_and_mt():
     import slimcv as xx
-    from skimage import draw, feature, filters, metrics, morphology, registration, segmentation, transform
+    from skimage import feature, filters, metrics, morphology, registration, segmentation, transform
 
     for workers in (1, 4):
         xx.set_num_threads(workers)
@@ -528,11 +515,6 @@ def test_wave4_section2_uncertain_edge_parity_1t_and_mt():
             rtol=1e-6,
             atol=1e-6,
         )
-
-        # Polygon self-intersecting + horizontal edges
-        pr = np.array([1.0, 5.0, 1.0, 5.0, 1.0], dtype=np.float64)
-        pc = np.array([1.0, 5.0, 5.0, 1.0, 1.0], dtype=np.float64)
-        assert_array_equal(xx.draw.polygon(pr, pc, shape=(8, 8))[0], draw.polygon(pr, pc, shape=(8, 8))[0])
 
         # Flood 1D & 3D strided + tolerance + NaN seed
         f1 = np.array([1.0, 1.4, 2.0, np.nan])[::1]

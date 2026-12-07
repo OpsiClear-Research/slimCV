@@ -1,6 +1,7 @@
 #define SLIMCV_IMPORT_NUMPY_ARRAY
 #define SLIMCV_IMPORT_NUMPY_UFUNC
 #include "bind_numpy.hpp"
+#include "bind_api_common.hpp"
 #include <numpy/ufuncobject.h>
 
 #include "bind_core_internal.hpp"
@@ -1143,4 +1144,6 @@ NB_MODULE(_core, m) {
     bind_api_util(m);
     bind_api_exposure(m);
     bind_api_registration(m);
+    bind_api_draw(m);
+    bind_api_data(m);
 }
