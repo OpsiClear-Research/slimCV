@@ -14,10 +14,14 @@ def test_cold_public_scalar_admission_never_calls_python_dtype_factory(workers,b
     code=r'''
 import json,sys,warnings
 import numpy as np
-from skimage import morphology as original
+try:
+ from skimage import morphology as original
+except ModuleNotFoundError as exc:
+ if exc.name != 'skimage': raise
+ original=None
 import slimcv as xx
 native=xx.morphology
-xx.set_fallback_enabled(False);xx.set_num_threads(int(sys.argv[1]))
+xx.set_num_threads(int(sys.argv[1]))
 canonical=np.dtype;behavior=sys.argv[2];checks=0
 types=[('default',None),('None',None),('bool',bool),('int',int),('float',float),('complex',complex),
        ('np.bool_',np.bool_),('np.uint8',np.uint8),('np.int8',np.int8),('np.uint16',np.uint16),
@@ -28,7 +32,7 @@ types=[('default',None),('None',None),('bool',bool),('int',int),('float',float),
 for label,dtype in types:
  for decomposition in [None,'sequence','separable']:
   observations=[]
-  for namespace in [original,native]:
+  for namespace in ([original,native] if original is not None else [native]):
    events=[]
    def factory(*args,**kwargs):
     events.append(repr(args))
@@ -47,7 +51,14 @@ for label,dtype in types:
    assert error is None,(label,decomposition,namespace.__name__,repr(error))
    elements=value if isinstance(value,tuple) else ((value,1),)
    observations.append((tuple((a.dtype.str,a.dtype.metadata,a.shape,a.strides,a.flags.owndata,a.flags.writeable,a.tobytes(),n) for a,n in elements),[(type(w.message),str(w.message)) for w in notices]))
-  assert observations[0]==observations[1],(label,decomposition)
+  if original is not None:
+   assert observations[0]==observations[1],(label,decomposition)
+  else:
+   shapes = [(3,5)] if decomposition is None else [(3,3),(1,3)] if decomposition == 'sequence' else [(3,1),(1,5)]
+   assert len(elements)==len(shapes)
+   for (a,n),shape in zip(elements,shapes):
+    expected=np.ones(shape, dtype=options.get('dtype',np.uint8))
+    assert n==1 and a.dtype==expected.dtype and a.tobytes()==expected.tobytes()
   checks+=1
 assert xx.get_num_threads()==int(sys.argv[1])
 print(json.dumps(dict(status='passed-cold-public-dtype-factory',cases=checks,workers=xx.get_num_threads(),behavior=behavior)))

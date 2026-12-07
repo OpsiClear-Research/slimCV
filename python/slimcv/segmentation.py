@@ -68,7 +68,7 @@ def __getattr__(name):
     return module_attribute('segmentation', name)
 
 # Canonical identity aliases; owned traversal/writes with declared NumPy providers.
-from ._flood_fill import flood, flood_fill
+from .morphology import flood, flood_fill
 __all__ += ['flood','flood_fill']
 
 from ._active_contour import active_contour
