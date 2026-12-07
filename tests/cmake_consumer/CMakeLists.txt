@@ -23,6 +23,9 @@ foreach(_include IN LISTS _includes)
     if(NOT _expected_include)
         message(FATAL_ERROR "Header path escaped the relocated prefix: ${_include}")
     endif()
+    if(NOT EXISTS "${_include}")
+        message(FATAL_ERROR "Header path does not exist: ${_include}")
+    endif()
 endforeach()
 
 # Current ellipsoid client uses the exact retained source-word fixture.

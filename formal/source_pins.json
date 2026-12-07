@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "pins": [
+    {
+      "path": "src/execution.cpp",
+      "start_marker": "const auto id = static_cast<std::size_t>(omp_get_thread_num());",
+      "end_marker": "fn(ctx, begin, begin + block + (id < extra), id);",
+      "sha256": "bf46300db39b577d9d4ecca0524b1de88b674f160ebd74a36c3909d8a8053624",
+      "bytes": 569,
+      "lean_module": "SlimCVProofs/PartitionOmp.lean"
+    },
+    {
+      "path": "src/pixel_ops.cpp",
+      "start_marker": "void check_overlap(",
+      "end_marker": "throw std::invalid_argument(\"pixel operation buffers overlap\");\n    }\n}",
+      "sha256": "1a101f28c4d96cf3ea323165e3d5074dcba1099eaaedc1fa7c88064d9fec3311",
+      "bytes": 582,
+      "lean_module": "SlimCVProofs/CheckOverlap.lean"
+    }
+  ]
+}

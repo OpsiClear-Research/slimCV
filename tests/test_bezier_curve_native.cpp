@@ -50,9 +50,16 @@ int main(int argc,char** argv) {
         const auto n=read<std::uint64_t>(f);check(n<=2048);
         std::vector<Int> rows(n),columns(n);
         f.read(reinterpret_cast<char*>(rows.data()),n*sizeof(Int));f.read(reinterpret_cast<char*>(columns.data()),n*sizeof(Int));check(bool(f));
-        BezierCurve p;std::feclearexcept(FE_ALL_EXCEPT);std::feraiseexcept(FE_DIVBYZERO);
-        const auto flags=std::fetestexcept(FE_ALL_EXCEPT);check(prepare_bezier_curve(q,p));check(std::fetestexcept(FE_ALL_EXCEPT)==flags);
-        check(p.rows==rows&&p.columns==columns);outputs(p,rows,columns);
+        BezierCurve p;
+        for (int flags : {0, FE_DIVBYZERO | FE_INVALID}) {
+            check(std::feclearexcept(FE_ALL_EXCEPT) == 0);
+            check(std::feraiseexcept(flags) == 0);
+            check(prepare_bezier_curve(q, p));
+            check(std::fegetround() == FE_TONEAREST);
+            check(std::fetestexcept(FE_ALL_EXCEPT) == flags);
+            check(p.rows == rows && p.columns == columns);
+        }
+        outputs(p,rows,columns);
     }
     check(f.peek()==std::ifstream::traits_type::eof());
     // Bounded analytic straight diagonal crossing independent-fill threshold.
@@ -64,9 +71,24 @@ int main(int argc,char** argv) {
     q.weight=-1;check(!prepare_bezier_curve(q,p));check(p.rows==before_r&&p.columns==before_c);
     q.weight=1;q.r0=(Int(1)<<20)+1;check(!prepare_bezier_curve(q,p));check(p.rows==before_r&&p.columns==before_c);
     q={0,0,1,4,6,6,1.};
-    const auto rounding=std::fegetround();check(std::fesetround(FE_DOWNWARD)==0);
-    check(!prepare_bezier_curve(q,p));check(std::fegetround()==FE_DOWNWARD);
-    check(std::fesetround(rounding)==0);check(p.rows==before_r&&p.columns==before_c);
+    const auto rounding = std::fegetround();
+    for (int mode : {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
+        check(std::fesetround(mode) == 0);
+        const int flags = std::fetestexcept(FE_ALL_EXCEPT);
+        check(!prepare_bezier_curve(q, p));
+        check(std::fegetround() == mode);
+        check(std::fetestexcept(FE_ALL_EXCEPT) == flags);
+        check(p.rows == before_r && p.columns == before_c);
+    }
+    check(std::fesetround(rounding) == 0);
+    // Squaring this weight underflows inside the guarded computation.
+    q.weight = 0x1p-1022;
+    const auto saved_flags = std::fetestexcept(FE_ALL_EXCEPT);
+    check(!prepare_bezier_curve(q, p));
+    check(std::fetestexcept(FE_ALL_EXCEPT) == saved_flags);
+    check(std::fegetround() == rounding);
+    check(p.rows == before_r && p.columns == before_c);
+    q.weight = 1.;
 #if defined(__SSE__) || defined(_M_X64)
     const auto csr=_mm_getcsr();
     for(unsigned mask:{1u<<6,1u<<15,1u<<13}) {

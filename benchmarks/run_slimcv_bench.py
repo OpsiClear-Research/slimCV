@@ -105,8 +105,10 @@ def print_summary(summary, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=positive_int, default=1, help="SlimCV worker count (default: 1)")
-    parser.add_argument("--output", type=Path, default=Path("build/verify-receipts/t8-benchmark-v010.json"),
-                        help="JSON output path (default: %(default)s)")
+    parser.add_argument("--output", type=Path, default=None,
+                        help="JSON output path (default: unique file under build/benchmarks/)")
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Allow overwriting an existing --output file")
     parser.add_argument("--repeats", type=positive_int, default=5, help="Timing repeats per case (default: 5)")
     parser.add_argument("--target-ms", type=positive_float, default=15.0, help="Target milliseconds per timing batch")
     parser.add_argument("--size", "--sizes", nargs="+", type=positive_int, default=[256],
@@ -115,6 +117,13 @@ def main():
     parser.add_argument("--patterns", nargs="+", help="Select API globs within the selected modules")
     parser.add_argument("--scaling", nargs="+", type=positive_int, help="Additional SlimCV worker counts")
     args = parser.parse_args()
+
+    output_path = args.output
+    if output_path is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        output_path = Path("build/benchmarks") / f"slimcv-bench-{stamp}-{os.getpid()}.json"
+    elif output_path.exists() and not args.overwrite:
+        parser.error(f"Refusing to overwrite existing output without --overwrite: {output_path}")
 
     os.environ.update(THREAD_LIMITS)
     benchmark_path = str(BENCHMARK_DIR)
@@ -202,7 +211,7 @@ def main():
                     if api == "draw.set_color":
                         ref_fn = lambda: set_color_default_result(reference, call_args, options)
                         nat_fn = lambda: set_color_default_result(native, call_args, options)
-                    elif api in PYRAMID_GENERATOR_FUNCTIONS:
+                    elif api in PYRAMID_GENERATOR_FUNCTIONS or api == "transform.order_angles_golden_ratio":
                         ref_fn = lambda: list(reference(*call_args, **options))
                         nat_fn = lambda: list(native(*call_args, **options))
                     else:
@@ -245,9 +254,9 @@ def main():
         "fallbacks": fallbacks,
         "errors": errors,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print_summary(summary, args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print_summary(summary, output_path)
 
 
 if __name__ == "__main__":

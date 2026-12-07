@@ -206,7 +206,7 @@ def _loaded_blas(umath_path, umath_bytes):
                 raise OSError('loaded DLL path unavailable')
             return Path(buf.value).resolve()
         path = module_path(handle)
-        library = ctypes.CDLL(None, handle=handle)
+        library = ctypes.CDLL(str(path), handle=handle)
         def resolve(function):
             actual = ctypes.c_void_p()
             if not kernel.GetModuleHandleExW(6, ctypes.cast(function, ctypes.c_void_p), ctypes.byref(actual)):
@@ -274,7 +274,7 @@ def _authenticate_runtime():
         # are read-only; no per-call numeric calibration or vendor algorithms.
         identities = tuple((str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in (upath, path))
         return key[0], pin[0], core, threads, library, identities
-    except (OSError, AttributeError, ValueError, UnicodeError, struct.error):
+    except (OSError, AttributeError, ValueError, UnicodeError, struct.error, TypeError):
         return None
 
 

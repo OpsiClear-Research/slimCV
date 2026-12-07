@@ -1,0 +1,206 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tomllib
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "formal" / "run_formal.py"
+
+
+def test_formal_excluded_from_packaging_and_sdk():
+    pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    packages = pyproj["tool"]["scikit-build"]["wheel"]["packages"]
+    assert all("formal" not in p for p in packages)
+
+    cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    wasm_cmake = (ROOT / "wasm" / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "formal/" not in cmake and "formal\\" not in cmake
+    assert "formal/" not in wasm_cmake and "formal\\" not in wasm_cmake
+
+    wf = (ROOT / ".github" / "workflows" / "formal.yml").read_text(encoding="utf-8")
+    assert "formal/run_formal.py" in wf
+    assert "--require-tools" in wf
+
+
+def test_source_pins_match_current_cpp_tree():
+    from formal import run_formal  # noqa: E402
+    res = run_formal.verify_source_pins(ROOT, ROOT / "formal" / "source_pins.json")
+    assert res["passed"] is True, res
+    assert len(res["entries"]) >= 2
+
+
+def test_optional_vs_require_tools_when_missing(tmp_path):
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+    lean_dir = tmp_path / "lean"
+    lean_dir.mkdir()
+    smt_dir = tmp_path / "smt"
+    smt_dir.mkdir()
+    receipt = tmp_path / "receipt.json"
+
+    env = {
+        **os.environ,
+        "PATH": str(empty_bin),
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "SLIMCV_FORMAL_LEAN_DIR": str(lean_dir),
+        "SLIMCV_FORMAL_SMT_DIR": str(smt_dir),
+        "SLIMCV_FORMAL_CLANG": str(empty_bin / "missing_clang++"),
+        "SLIMCV_FORMAL_LAKE": str(empty_bin / "missing_lake"),
+        "SLIMCV_FORMAL_LEAN": str(empty_bin / "missing_lean"),
+    }
+
+    fail_proc = subprocess.run(
+        [sys.executable, str(RUNNER), "--all", "--require-tools", "--receipt", str(receipt)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert fail_proc.returncode != 0
+    assert json.loads(receipt.read_text(encoding="utf-8"))["passed"] is False
+
+    ok_proc = subprocess.run(
+        [sys.executable, str(RUNNER), "--all", "--optional-tools", "--receipt", str(receipt)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert ok_proc.returncode == 0
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    assert data["passed"] is True
+    assert data["suites"]["lean"]["status"] == "skipped_missing_tool"
+
+
+def _make_fake_tool(directory: Path, name: str, py_body: str) -> Path:
+    script = directory / f"{name}_impl.py"
+    script.write_text(py_body, encoding="utf-8")
+    if sys.platform == "win32":
+        wrapper = directory / f"{name}.cmd"
+        wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        wrapper = directory / name
+        wrapper.write_text(f'#!/usr/bin/env sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    return wrapper
+
+
+def test_hermetic_runner_schema_drift_and_failure_gates(tmp_path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "src").mkdir(parents=True)
+    shutil.copy2(ROOT / "src" / "execution.cpp", fake_repo / "src" / "execution.cpp")
+    shutil.copy2(ROOT / "src" / "pixel_ops.cpp", fake_repo / "src" / "pixel_ops.cpp")
+    pins_copy = tmp_path / "source_pins.json"
+    shutil.copy2(ROOT / "formal" / "source_pins.json", pins_copy)
+
+    lean_dir = tmp_path / "lean"
+    lean_dir.mkdir()
+    smt_dir = tmp_path / "smt"
+    smt_dir.mkdir()
+
+    lake_mode_file = tmp_path / "lake_mode.txt"
+    lake_mode_file.write_text("clean", encoding="utf-8")
+    fake_lake = _make_fake_tool(fake_bin, "lake", f"""
+import sys
+from pathlib import Path
+mode = Path(r"{lake_mode_file}").read_text(encoding="utf-8").strip()
+if sys.argv[1:] == ["--version"]:
+    print("Lake version 5.0.0-test")
+elif sys.argv[1:2] == ["build"]:
+    print("build ok")
+elif any("AxiomsCheck.lean" in arg for arg in sys.argv):
+    if mode == "sorry":
+        print("'SlimCVProofs.bad' depends on axioms: [propext, sorryAx]")
+    else:
+        print("'SlimCVProofs.partBegin_succ' depends on axioms: [propext, Classical.choice, Quot.sound]")
+""".lstrip())
+    fake_lean = _make_fake_tool(fake_bin, "lean", """
+import sys
+print("Lean (version 4.36.0-test)")
+""")
+    fake_clang = _make_fake_tool(fake_bin, "clangpp", """
+import sys
+print("clang version 18.1.3-test")
+""")
+
+    smt_fail = tmp_path / "smt_fail.flag"
+    for mod, checks in [
+        ("verify_resize_cast.py", '[{"name": "trunc_i64", "status": "PROVED"}, {"name": "mutant", "status": "CAUGHT"}]'),
+        ("verify_fft_angle.py", '[{"name": "fft_edge", "status": "PROVED"}]'),
+        ("verify_simd_equiv.py", '[{"name": "simd_u64", "status": "PROVED"}, {"name": "mutant_bias", "status": "CAUGHT"}]'),
+    ]:
+        (smt_dir / mod).write_text(f"""
+import json, sys
+from pathlib import Path
+fail = Path(r"{smt_fail}").exists()
+payload = {{"tool": "{mod}", "passed": not fail, "checks": {checks}}}
+print(json.dumps(payload))
+sys.exit(1 if fail else 0)
+""", encoding="utf-8")
+
+    receipt = tmp_path / "out" / "receipt.json"
+    env = {
+        **os.environ,
+        "SLIMCV_FORMAL_REPO_ROOT": str(fake_repo),
+        "SLIMCV_FORMAL_LEAN_DIR": str(lean_dir),
+        "SLIMCV_FORMAL_SMT_DIR": str(smt_dir),
+        "SLIMCV_FORMAL_PINS": str(pins_copy),
+        "SLIMCV_FORMAL_LAKE": str(fake_lake),
+        "SLIMCV_FORMAL_LEAN": str(fake_lean),
+        "SLIMCV_FORMAL_CLANG": str(fake_clang),
+    }
+
+    ok = subprocess.run(
+        [sys.executable, str(RUNNER), "--all", "--require-tools", "--receipt", str(receipt)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    rec = json.loads(receipt.read_text(encoding="utf-8"))
+    assert rec["schema_version"] == 1
+    assert rec["passed"] is True
+    assert rec["source_pins"]["passed"] is True
+    assert rec["suites"]["lean"]["status"] == "passed"
+    assert rec["suites"]["smt"]["caught_negative_controls"] >= 2
+
+    # 1) sorryAx in AxiomCheck fails even when lake exits 0
+    lake_mode_file.write_text("sorry", encoding="utf-8")
+    bad_ax = subprocess.run(
+        [sys.executable, str(RUNNER), "--lean", "--require-tools", "--receipt", str(receipt)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert bad_ax.returncode != 0
+    lake_mode_file.write_text("clean", encoding="utf-8")
+
+    # 2) SMT failure fails gate
+    smt_fail.write_text("1", encoding="utf-8")
+    bad_smt = subprocess.run(
+        [sys.executable, str(RUNNER), "--smt", "--require-tools"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert bad_smt.returncode != 0
+    smt_fail.unlink()
+
+    # 3) Source-pin drift in C++ breaks Lean gate
+    exec_cpp = fake_repo / "src" / "execution.cpp"
+    orig_exec = exec_cpp.read_text(encoding="utf-8")
+    exec_cpp.write_text(orig_exec.replace("block*id+std::min(id,extra)", "block*id+0"), encoding="utf-8")
+    bad_pin = subprocess.run(
+        [sys.executable, str(RUNNER), "--lean", "--require-tools"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert bad_pin.returncode != 0

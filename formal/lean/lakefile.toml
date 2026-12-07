@@ -1,0 +1,6 @@
+name = "SlimCVProofs"
+version = "0.1.0"
+defaultTargets = ["SlimCVProofs"]
+
+[[lean_lib]]
+name = "SlimCVProofs"
