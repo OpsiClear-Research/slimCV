@@ -1,122 +1,61 @@
-"""Policy regression checks use real frontend/control code and stub geometry/providers."""
-import ast
-import builtins
-import importlib.util
-from pathlib import Path
-import types
-import warnings
+from importlib.util import find_spec
 
+import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+from slimcv.draw import ellipse_perimeter
 
 
-@pytest.fixture
-def dispatch():
-    spec = importlib.util.spec_from_file_location("ellipse_policy_compat", ROOT / "python/slimcv/_compat.py")
-    compat = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(compat)
-    events = []
-    provider_result = object()
-
-    def provider(*args):
-        events.append(("provider", args))
-        return provider_result
-
-    def import_provider(name):
-        events.append(("import", name))
-        assert name == "skimage.draw._draw"
-        return types.SimpleNamespace(_ellipse_perimeter=provider)
-
-    compat.sys = types.SimpleNamespace(modules={})
-    compat.importlib = types.SimpleNamespace(import_module=import_provider)
-
-    def orientation(value):
-        events.append(("orientation", value))
-        return float(value)
-
-    def workers():
-        events.append(("workers",))
-        return 4
-
-    def native(*args):
-        events.append(("native", args))
-        return core.result
-
-    core = types.SimpleNamespace(ellipse_perimeter_orientation=orientation,
-                                 get_num_threads=workers,
-                                 draw_ellipse_perimeter=native, result=None)
-    source = ROOT / "python/slimcv/_draw_ellipse_perimeter.py"
-    tree = ast.parse(source.read_bytes())
-    # Inject only the native/scientific dependencies. Execute the actual function
-    # bodies and real _compat policy, without loading geometry or NumPy.
-    tree.body = [node for node in tree.body
-                 if not (isinstance(node, ast.Import) and any(a.name == "numpy" for a in node.names))
-                 and not (isinstance(node, ast.ImportFrom) and node.level == 1)]
-    def guarded_import(name, *args, **kwargs):
-        if name == "skimage.draw._draw":
-            return import_provider(name)
-        assert name.split(".")[0] not in {"numpy", "scipy", "skimage", "slimcv"}
-        return builtins.__import__(name, *args, **kwargs)
-
-    scope = dict(_core=core, _compat=compat, np=types.SimpleNamespace(ndarray=type("Array", (), {})),
-                 __builtins__={**vars(builtins), "__import__": guarded_import})
-    exec(compile(tree, str(source), "exec"), scope)
-    return scope["ellipse_perimeter"], compat, core, events, provider_result
+@pytest.mark.parametrize("args,shape,rows,cols", [
+    ((2, 3, 2, 4), (6, 6),
+     [3, 1, 4, 4, 0, 0, 4, 4, 0, 0, 4, 4, 0, 0], [0, 0, 5, 1, 1, 5, 4, 2, 2, 4, 3, 3, 3, 3]),
+    ((4, 6, 2, 3, 0.7), (7, 8),
+     [1, 1, 2, 6, 6, 5, 5, 4, 3, 2, 6, 1, 1, 2, 2], [4, 3, 2, 7, 6, 5, 4, 3, 2, 2, 7, 4, 5, 6, 7]),
+    ((4, 6, 0, 3, 0.5), (15, 15),
+     [2, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 4, 4, 3, 3, 3, 2, 2],
+     [2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]),
+    ((0, 0, 2, 4), (0, 0), [], []),
+])
+def test_ellipse_perimeter_order(args, shape, rows, cols):
+    actual = ellipse_perimeter(*args, shape=shape)
+    assert type(actual) is tuple
+    for a, saved in zip(actual, (rows, cols), strict=True):
+        np.testing.assert_array_equal(a, np.array(saved, np.intp), strict=True)
+        assert a.flags.owndata and a.flags.writeable
+    if find_spec("skimage") is not None:
+        from skimage import draw
+        np.testing.assert_array_equal(actual, draw.ellipse_perimeter(*args, shape=shape))
 
 
-@pytest.mark.parametrize("protocol_shape", (False, True))
-@pytest.mark.parametrize("enabled", (False, True))
-def test_both_provider_paths_obey_global_policy(dispatch, protocol_shape, enabled):
-    call, compat, core, events, expected = dispatch
-    shape = object() if protocol_shape else (16, 20)
-    compat.set_fallback_enabled(enabled)
-    if enabled:
-        with pytest.warns(compat.FallbackWarning, match="skimage.draw._draw._ellipse_perimeter"):
-            assert call(4, 6, 2, 3, shape=shape) is expected
-        args = next(row[1] for row in events if row[0] == "provider")
-        assert args[:5] == (4, 6, 2, 3, 0.0) and args[5] is shape
-    else:
-        with pytest.raises(NotImplementedError, match="fallback is disabled"):
-            call(4, 6, 2, 3, shape=shape)
-        assert not any(row[0] in ("import", "provider") for row in events)
-    assert sum(row[0] == "native" for row in events) == (not protocol_shape)
-    assert sum(row[0] == "workers" for row in events) == (not protocol_shape)
+def test_zero_radii_return_scalar_coordinates_before_clipping():
+    rr, cc = ellipse_perimeter(4, 6, 0, 0, orientation=float("nan"), shape=object())
+    np.testing.assert_array_equal(rr, np.array(4, dtype=np.intp), strict=True)
+    np.testing.assert_array_equal(cc, np.array(6, dtype=np.intp), strict=True)
 
 
-@pytest.mark.parametrize("protocol_shape", (False, True))
-def test_fallback_warning_as_error_precedes_provider_import(dispatch, protocol_shape):
-    call, compat, core, events, expected = dispatch
-    shape = object() if protocol_shape else (16, 20)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", compat.FallbackWarning)
-        with pytest.raises(compat.FallbackWarning):
-            call(4, 6, 2, 3, shape=shape)
-    assert not any(row[0] in ("import", "provider") for row in events)
+def test_index_protocol_is_consumed_once_in_argument_order():
+    seen = []
 
-
-def test_native_acceptance_and_point_shape_bypass_need_no_fallback(dispatch):
-    call, compat, core, events, expected = dispatch
-    core.result = expected
-    compat.set_fallback_enabled(False)
-    assert call(4, 6, 2, 3, shape=(16, 20)) is expected
-    assert call(4, 6, 0, 0, orientation=float("nan"), shape=object()) is expected
-    assert not any(row[0] in ("import", "provider") for row in events)
-    natives = [row[1] for row in events if row[0] == "native"]
-    assert natives[0][-2:] == ((16, 20), 4)
-    assert natives[1][-2:] == (None, 4)
-
-
-def test_provider_receives_converted_coordinates_once(dispatch):
-    call, compat, core, events, expected = dispatch
     class Index:
         def __init__(self, value):
             self.value = value
+
         def __index__(self):
-            events.append(("index", self.value))
+            seen.append(self.value)
             return self.value
-    shape = object()
-    with pytest.warns(compat.FallbackWarning):
-        assert call(*(Index(v) for v in (4, 6, 2, 3)), shape=shape) is expected
-    assert events[:5] == [("index", 4), ("index", 6), ("index", 2), ("index", 3), ("orientation", 0)]
-    assert [row[1] for row in events if row[0] == "provider"] == [(4, 6, 2, 3, 0.0, shape)]
+
+    coords = (4, 6, 2, 3)
+    actual = ellipse_perimeter(*(Index(v) for v in coords))
+    assert seen == list(coords)
+    np.testing.assert_array_equal(actual, ellipse_perimeter(*coords))
+
+
+@pytest.mark.parametrize("args,shape,error", [
+    ((4, 6, 2, 3), object(), TypeError),
+    ((4, 6, 2, 3), (7,), ValueError),
+    ((4, 6, 2, 3, float("nan")), None, ValueError),
+    ((4, 6, -1, 3, 0.5), None, ValueError),
+])
+def test_invalid_ellipse_perimeter(args, shape, error):
+    with pytest.raises(error):
+        ellipse_perimeter(*args, shape=shape)

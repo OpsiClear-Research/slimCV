@@ -1,6 +1,7 @@
 #define SLIMCV_IMPORT_NUMPY_ARRAY
 #define SLIMCV_IMPORT_NUMPY_UFUNC
 #include "bind_numpy.hpp"
+#include "bind_api_common.hpp"
 #include <numpy/ufuncobject.h>
 
 #include "bind_core_internal.hpp"
@@ -1139,4 +1140,6 @@ NB_MODULE(_core, m) {
     wrap_module_functions_as_builtins(m);
 
     // Native nanobind API submodules (registered incrementally across Waves 1-3)
+    bind_api_draw(m);
+    bind_api_data(m);
 }

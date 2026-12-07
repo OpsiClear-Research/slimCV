@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 
 import slimcv
-from slimcv.coverage import class_metadata_providers, native_classes, native_functions
 
 
 def test_compare_images_in_standalone_install():
@@ -205,13 +204,15 @@ def test_representative_apis_execute_with_fallback_disabled():
         rows, cols = slimcv.draw.disk((4, 4), 2, shape=flat.shape)
         assert set(zip(rows, cols)) == {(r, c) for r in range(3, 6) for c in range(3, 6)}
         np.testing.assert_array_equal(slimcv.util.invert(otsu_image), np.bitwise_not(otsu_image))
-        camera = slimcv.data.camera()
-        assert camera.shape == (512, 512) and camera.dtype == np.dtype(np.uint8)
+        checkerboard = slimcv.data.checkerboard()
+        assert checkerboard.shape == (200, 200) and checkerboard.dtype == np.uint8
     finally:
         slimcv.set_fallback_enabled(previous)
 
 
 def test_api_spec_matches_the_public_namespace_and_registries():
+    from slimcv.coverage import class_metadata_providers, native_classes, native_functions
+
     spec_path = Path(__file__).resolve().parents[1] / "spec" / "api.json"
     assert spec_path.is_file()
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
@@ -220,7 +221,12 @@ def test_api_spec_matches_the_public_namespace_and_registries():
 
     modules = {name: import_module(f"slimcv.{name}") for name in spec["modules"]}
     assert {api.rsplit(".", 1)[0] for api in entries} == set(modules)
-    functions = set(native_functions()) | {f"data.{name}" for name in slimcv.data.__all__}
+    # This catalog includes the retired data assets alongside the procedural exports.
+    for api in tuple(entries):
+        if api.startswith("data.") and entries[api]["execution_kind"] == "packaged-asset":
+            assert not hasattr(slimcv.data, api.split(".", 1)[1])
+            del entries[api]
+    functions = set(native_functions())
     classes = set(native_classes()) | set(class_metadata_providers())
     assert {api for api, entry in entries.items() if entry["kind"] == "callable"} == functions
     assert {api for api, entry in entries.items() if entry["kind"] == "class"} == classes
@@ -249,6 +255,8 @@ def test_api_spec_matches_the_public_namespace_and_registries():
 
 
 def test_advertised_execution_boundary_and_yen_dispatch():
+    from slimcv.coverage import native_functions
+
     spec_path = Path(__file__).resolve().parents[1] / "spec" / "api.json"
     entries = {e["api"]: e for e in json.loads(spec_path.read_text(encoding="utf-8"))["entries"]}
     for api in ("transform.resize", "transform.rescale"):

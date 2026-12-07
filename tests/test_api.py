@@ -12,10 +12,8 @@ import skimage
 from skimage import filters as reference_filters, color as reference_color, util as reference_util
 import slimcv as xx
 from slimcv.coverage import native_functions, native_dtypes, needs_color_input, default_call, assert_default_parity, DERIVED_MOMENTS_FUNCTIONS,COORDS_MOMENTS_FUNCTIONS, native_classes, class_metadata_providers, LEVEL_SET_FUNCTIONS, LOCAL_EXTREMA_FUNCTIONS
-from slimcv.coverage import HAAR_FUNCTIONS, PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS, set_color_default_result
+from slimcv.coverage import HAAR_FUNCTIONS, PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS
 from slimcv.coverage import HOUGH_FUNCTIONS, HULL_FUNCTIONS, ISOTROPIC_FUNCTIONS, MEDIAL_FUNCTIONS, THINNING_FUNCTIONS
-from skimage import data as reference_data
-from skimage import draw as reference_draw
 from skimage import exposure as reference_exposure
 from skimage import morphology as reference_morphology
 from skimage import transform as reference_transform
@@ -35,7 +33,6 @@ MODULES = [(xx.filters, reference_filters), (xx.color, reference_color), (xx.uti
            (xx.exposure, reference_exposure), (xx.morphology,reference_morphology), (xx.transform,reference_transform),
            (xx.feature,reference_feature), (xx.metrics,reference_metrics), (xx.measure,reference_measure),
            (xx.segmentation,reference_segmentation), (xx.restoration,reference_restoration),
-           (xx.draw,reference_draw),
            (xx.future, reference_future), (xx.graph, reference_graph), (xx.io, reference_io), (xx.registration, reference_registration),
            (native_rank,reference_rank),(native_rank_generic,reference_rank_generic),
            (native_rank_bilateral,reference_rank_bilateral)]
@@ -45,9 +42,6 @@ FUNCTIONS = [(native, original, name) for native, original in MODULES for name i
 # Exercise signatures and values independently of the advertised __all__ list.
 FUNCTIONS += [(native_rank_generic, reference_rank_generic, name)
               for name in ('sum', 'windowed_histogram', 'majority') if name not in native_rank_generic.__all__]
-# Data resource accessors have separate packaged-asset tests.
-for _dname in ('binary_blobs', 'checkerboard', 'file_hash', 'shepp_logan_phantom'):
-    FUNCTIONS.append((xx.data, reference_data, _dname))
 CLASSES = [(native,original,name) for native,original in MODULES for name in native.__all__
            if inspect.isclass(getattr(native,name))]
 
@@ -78,8 +72,6 @@ _OWNED_ARRAY_ENTRIES = {
 # unsafe geometry as explicitly blocked intake metadata, never original calls.
 
 _FINAL477_APIS = frozenset({
-    'data.checkerboard', 'data.file_hash', 'data.shepp_logan_phantom',
-    'draw.polygon_perimeter', 'draw.rectangle_perimeter',
     'feature.corner_fast', 'feature.corner_orientations', 'feature.graycomatrix', 'feature.graycoprops',
     'feature.canny', 'feature.peak_local_max', 'feature.corner_peaks', 'feature.corner_subpix',
     'feature.blob_dog', 'feature.blob_log', 'feature.blob_doh',
@@ -113,7 +105,6 @@ VALUE_CASES = [
     # Shape constructors use one descriptor carrier, not image dtype cases.
     for dtype in ((np.float64,) if (native is xx.restoration and name in ('ball_kernel','ellipsoid_kernel'))
                   or (native is xx.measure and name in ('approximate_polygon','subdivide_polygon','pearson_corr_coeff'))
-                  or (native is xx.draw and name == 'ellipsoid_stats')
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes('feature.' + name))
                   if native is xx.feature and 'feature.' + name in HAAR_FUNCTIONS
                   else (np.uint8,) if native.__name__.split('.',1)[1]+'.'+name in (*LEVEL_SET_FUNCTIONS,'segmentation.find_boundaries')
@@ -125,7 +116,7 @@ VALUE_CASES = [
                   if native is xx.segmentation and name == 'expand_labels'
                   else (np.bool_, np.uint8) if native is xx.metrics and name in ('hausdorff_distance', 'hausdorff_pair')
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes(native.__name__.split('.', 1)[1]+'.'+name))
-                  if (native is xx.util and name == 'random_noise') or (native is xx.draw and name == 'random_shapes')
+                  if (native is xx.util and name == 'random_noise')
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes(native.__name__.split('.', 1)[1] + '.' + name))
                   if native.__name__.split('.', 1)[1] + '.' + name in _OWNED_ARRAY_ENTRIES
                   else tuple(np.dtype(dtype).type for dtype in native_dtypes(native.__name__.split('.', 1)[1] + '.' + name))
@@ -144,7 +135,7 @@ VALUE_CASES = [
                   else ((1, 1), (3, 19), (113, 127))
                   if native is xx.transform and 'transform.' + name in (*PYRAMID_FUNCTIONS, *PYRAMID_GENERATOR_FUNCTIONS)
                   else ((13, 17), (31, 49), (127, 129))
-                  if (native is xx.measure and name == 'find_contours') or (native is xx.draw and name == 'random_shapes')
+                  if (native is xx.measure and name == 'find_contours')
                   else ((13, 17), (31, 49), (47, 59))
                   if native is xx.transform and name == 'hough_ellipse'
                   else ((13, 17), (31, 49), (127, 129))
@@ -152,8 +143,6 @@ VALUE_CASES = [
                   else ((13, 17), (31, 49))
                   if native.__name__.split('.', 1)[1] + '.' + name in _FINAL477_APIS
                   else ((1, 1), (3, 19), (519, 521)))
-    # default_call supplies fixed Bézier control points for every carrier.
-    if (native, name) != (xx.draw, 'bezier_curve') or (dtype, shape) == (np.uint8, (1, 1))
 ]
 
 _DIAMETER_REFERENCES = {}
@@ -161,6 +150,8 @@ _DIAMETER_REFERENCES = {}
 
 def test_registry_matches_per_function_tests():
     tested = {module.__name__.split('.', 1)[1]+'.'+name for module, _, name in FUNCTIONS}
+    # The standalone draw/data suite exercises the direct nanobind exports.
+    tested.update(f'{name}.{fn}' for name in ('draw', 'data') for fn in getattr(xx, name).__all__)
     assert tested == set(native_functions())
     tested_classes={module.__name__.split('.',1)[1]+'.'+name for module,_,name in CLASSES}
     assert tested_classes==set(native_classes())
@@ -169,9 +160,10 @@ def test_registry_matches_per_function_tests():
     assert inspect.isclass(xx.util.PendingSkimage2Change)
     spec = json.loads((Path(__file__).resolve().parents[1] / 'spec/api.json').read_bytes())
     expected = {entry['api'] for entry in spec['entries']}
-    data_exports = {f'data.{name}' for name in xx.data.__all__}
+    retired = {e['api'] for e in spec['entries'] if e['api'].startswith('data.')
+               and e['execution_kind'] == 'packaged-asset'}
     assert len(spec['entries']) == len(expected) == 477
-    assert expected == tested | tested_classes | set(class_metadata_providers()) | data_exports
+    assert expected - retired == tested | tested_classes | set(class_metadata_providers())
 
 
 @pytest.mark.parametrize('api', PYRAMID_FUNCTIONS)
@@ -283,69 +275,6 @@ def test_map_array_default_mapping_and_exact_checker():
     with pytest.raises(AssertionError):map_array_default_error(image,np.asfortranarray(actual),expected)
     actual[0,1]^=np.uint16(1)
     with pytest.raises(AssertionError):map_array_default_error(image,actual,expected)
-
-
-@pytest.mark.parametrize('api',('draw.line','draw.rectangle','draw.disk','draw.ellipse'))
-@pytest.mark.parametrize('dtype',(np.uint8,np.float32,np.float64))
-def test_draw_default_shape_geometry_and_exact_checker(api,dtype):
-    from slimcv.coverage import draw_default_error
-    import sys
-    # These labels carry only shapes; no input pixel or dtype becomes geometry.
-    image=np.full((3,7),17,dtype)
-    args,options=default_call(api,image)
-    other=np.zeros(image.shape,np.dtype(dtype,metadata={'ignored':'shape-only'}))
-    assert default_call(api,other)==(args,options)
-    assert native_dtypes(api)==('uint8','float32','float64')
-    if api=='draw.line':
-        assert args==(0,0,2,6)and options=={}
-        values=(np.array([0,0,1,1,1,2,2],np.intp),np.arange(7,dtype=np.intp))
-        expected=tuple(np.asarray(memoryview(v))for v in values)
-    elif api=='draw.rectangle':
-        assert args==((0,0),)and options=={'extent':(3,7)}
-        values=[np.broadcast_to(np.arange(3,dtype=np.intp),(7,3)).copy(),
-                np.broadcast_to(np.arange(7,dtype=np.intp)[:,None],(7,3)).copy()]
-        expected=values if np.__version__=='1.24.4'else tuple(values)
-    else:
-        if api=='draw.disk':
-            assert args==((1.,3.),1.5)and options=={'shape':(3,7)}
-            rows=np.repeat(np.arange(3,dtype=np.intp),3);columns=np.tile(np.arange(2,5,dtype=np.intp),3)
-        else:
-            assert args==(1.,3.,1.,7/3)and options=={'shape':(3,7)}
-            rows=np.ones(5,np.intp);columns=np.arange(1,6,dtype=np.intp)
-        owner=np.column_stack((rows,columns));expected=(owner[:,0],owner[:,1])
-    entry=getattr(xx._core,{'draw.line':'draw_line','draw.rectangle':'draw_rectangle',
-                          'draw.disk':'draw_ellipse','draw.ellipse':'draw_ellipse'}[api])
-    previous=sys.getprofile();returns=[]
-    def profile(frame,event,value):
-        if event=='c_return'and value is entry:returns.append(entry.__name__)
-    sys.setprofile(profile)
-    try:actual=getattr(xx.draw,api.split('.')[1])(*args,**options)
-    finally:sys.setprofile(previous)
-    assert returns==[entry.__name__]
-    assert draw_default_error(api,image,actual,expected)==0.
-    assert_default_parity(api,image.dtype,actual,expected,image=image)
-
-
-@pytest.mark.parametrize('api',('draw.line','draw.rectangle','draw.disk','draw.ellipse'))
-def test_draw_exact_checker_rejects_regressions(api):
-    from slimcv.coverage import draw_default_error, parity_tolerance
-
-    image = np.empty((9, 11), np.uint8)
-    args, options = default_call(api, image)
-    draw = getattr(reference_draw, api.split('.')[1])
-    actual, expected = draw(*args, **options), draw(*args, **options)
-    assert draw_default_error(api, image, actual, expected) == 0.
-    assert draw_default_error(api, image, actual[0], expected[0]) == 0.
-    wrong_dtype = np.int64 if np.dtype(np.intp).itemsize == 4 else np.int32
-    with pytest.raises(AssertionError):
-        draw_default_error(api, image, actual[0].astype(wrong_dtype), expected[0])
-    with pytest.raises(AssertionError):
-        draw_default_error(api, image, tuple(actual) if isinstance(actual, list) else list(actual), expected)
-    actual[0].flat[0] += 1
-    with pytest.raises(AssertionError):
-        draw_default_error(api, image, actual, expected)
-    with pytest.raises(ValueError, match='exact coordinate/weight words and storage'):
-        parity_tolerance(api, np.uint8)
 
 
 def test_unported_namespace_interchangeability():
@@ -495,10 +424,6 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
             assert_default_parity(api,np.dtype(dtype),actual,expected,image=a)
             assert observation(args,np)==before
             return
-        if api=='draw.set_color':
-            args,options=default_call(api,a)
-            with pytest.raises(NotImplementedError):getattr(native,name)(*args,**options)
-            return
         if api == 'util.map_array':
             args,options=default_call(api,a)
             with pytest.raises(TypeError) as expected:getattr(original,name)(*args,**options)
@@ -593,11 +518,6 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
             assert actual.ctypes.data == args[0].ctypes.data and actual.base is args[0].base
         assert encode((args, options), np) == before
         return
-    if api=='draw.set_color':
-        expected=set_color_default_result(getattr(original,name),args,options)
-        actual=set_color_default_result(getattr(native,name),args,options)
-        assert_default_parity(api,np.dtype(dtype),actual,expected,image=a)
-        return
     if api in ('feature.plot_matched_features', 'filters.try_all_threshold',
                'future.manual_polygon_segmentation', 'future.manual_lasso_segmentation', 'graph.show_rag'):
         if importlib.util.find_spec('matplotlib') is None:
@@ -668,13 +588,6 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
             getattr(original, name)(p1, args[1], check_contrast=False)
             getattr(native, name)(p2, args[1], check_contrast=False)
             np.testing.assert_array_equal(reference_io.imread(p2), reference_io.imread(p1))
-        return
-    if api in ('draw.polygon_perimeter', 'draw.rectangle_perimeter') and importlib.util.find_spec('matplotlib') is None:
-        with pytest.raises(ImportError, match='requires "matplotlib'):
-            getattr(original, name)(*args, **options)
-        actual = getattr(native, name)(*args, **options)
-        assert type(actual) is tuple and len(actual) == 2
-        assert all(isinstance(coord, np.ndarray) and coord.dtype == np.dtype(np.intp) and coord.flags.owndata for coord in actual)
         return
     if api in ('restoration.denoise_wavelet', 'restoration.estimate_sigma') and importlib.util.find_spec('pywt') is None:
         with pytest.raises(ImportError, match='PyWavelets'):
@@ -753,14 +666,14 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
             np.testing.assert_array_equal(value,reference)
         return
     if api in ('transform.order_angles_golden_ratio', 'measure.pearson_corr_coeff',
-               'metrics.hausdorff_distance', 'metrics.hausdorff_pair', 'draw.ellipsoid_stats',
+               'metrics.hausdorff_distance', 'metrics.hausdorff_pair',
                'segmentation.expand_labels', *HAAR_FUNCTIONS):
         assert_default_parity(api, np.dtype(dtype), actual, expected)
         return
     if api in _FINAL477_APIS:
         assert_default_parity(api, np.dtype(dtype), actual, expected, image=a)
         return
-    if api in (*PYRAMID_GENERATOR_FUNCTIONS, 'measure.find_contours', 'draw.random_shapes', 'util.random_noise'):
+    if api in (*PYRAMID_GENERATOR_FUNCTIONS, 'measure.find_contours', 'util.random_noise'):
         assert_default_parity(api, np.dtype(dtype), actual, expected, image=a)
         return
     assert np.asarray(actual).dtype == np.asarray(expected).dtype
@@ -975,37 +888,6 @@ def test_crop_zero_preserves_view_scalar_and_copy_protocol(monkeypatch):
     copied = xx.util.crop(image, 0, copy=Copy(), order='F')
     assert calls == [True] and copied.flags.owndata and copied.flags.f_contiguous
     np.testing.assert_array_equal(copied, image)
-
-
-@pytest.mark.parametrize('coordinates', [
-    (0, 0, 0, 0), (-3, 6, 3, 3), (0, 0, 2, 4), (2, 4, 0, 0),
-    (True, np.int16(3), 5, np.uint8(1)),
-])
-def test_line_integer_views_and_endpoint_ties(coordinates):
-    actual = xx.draw.line(*coordinates)
-    expected = reference_draw.line(*coordinates)
-    assert type(actual) is tuple and len(actual) == 2
-    for values, reference in zip(actual, expected):
-        np.testing.assert_array_equal(values, reference)
-        assert values.dtype == np.intp and values.flags.writeable and not values.flags.owndata
-        assert type(values.base) is memoryview
-    actual[0][0] = 19
-    assert actual[1][0] == coordinates[1]
-
-
-@pytest.mark.parametrize('coordinate', [1 << 100, object()])
-def test_line_outside_native_coordinates_calls_provider_once(coordinate, monkeypatch):
-    from skimage.draw import _draw
-    calls = []
-    marker = object()
-
-    def provider(*args):
-        calls.append(args)
-        return marker
-
-    monkeypatch.setattr(_draw, '_line', provider)
-    assert xx.draw.line(coordinate, 1, 2, 3) is marker
-    assert calls == [(coordinate, 1, 2, 3)]
 
 
 @pytest.mark.parametrize('rank', [2, 3])
