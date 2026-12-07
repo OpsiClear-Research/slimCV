@@ -1,0 +1,60 @@
+name: Formal Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'formal/**'
+      - 'src/execution.cpp'
+      - 'src/pixel_ops*'
+      - 'src/resize_cast*'
+      - 'src/fft_angle*'
+      - 'src/simd_*'
+      - 'tests/test_formal_runner.py'
+      - 'tests/test_repo_contracts.py'
+      - '.github/workflows/formal.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'formal/**'
+      - 'src/execution.cpp'
+      - 'src/pixel_ops*'
+      - 'src/resize_cast*'
+      - 'src/fft_angle*'
+      - 'src/simd_*'
+      - 'tests/test_formal_runner.py'
+      - 'tests/test_repo_contracts.py'
+      - '.github/workflows/formal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  formal-proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: leanprover/lean-action@v1
+        with:
+          lean-project-directory: formal/lean
+          build: false
+      - name: Install Clang and Z3 Python bindings
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+          python -m pip install --upgrade pip z3-solver pytest
+      - name: Run runner and repository contract tests
+        run: pytest -q tests/test_formal_runner.py tests/test_repo_contracts.py
+      - name: Run Lean 4 + LLVM-IR/Z3 proofs and source pins
+        run: |
+          python formal/run_formal.py --all --require-tools --receipt build/verify-receipts/formal-verify.json
+      - name: Upload formal receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: formal-verify-receipt
+          path: build/verify-receipts/formal-verify.json

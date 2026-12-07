@@ -46,6 +46,7 @@ def test_markdown_links():
     md_files = [
         ROOT / "README.md",
         ROOT / "docs" / "RELEASE_NOTES_v0.1.0.md",
+        ROOT / "formal" / "README.md",
         ROOT / "third_party" / "README.md",
         ROOT / "third_party" / "pocketfft" / "README.md",
     ]
