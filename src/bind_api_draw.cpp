@@ -12,12 +12,18 @@
 #include "slimcv/line_nd.hpp"
 #include "slimcv/random_shapes.hpp"
 #include "slimcv/polygon_perimeter.hpp"
+#include "polygon.hpp"
 #include <nanobind/stl/string.h>
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <numbers>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
@@ -411,6 +417,71 @@ nb::tuple ellipsoid_stats(nb::handle a, nb::handle b_axis, nb::handle c) {
     return nb::make_tuple(volume, nb::int_(3) * volume * (single ? numpy_scalar(float(*integral)) : numpy_scalar(*integral)));
 }
 
+inline bool fast_polygon_coord_bits(double value) noexcept {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    bits &= UINT64_C(0x7fffffffffffffff);
+    return bits == 0 || (bits >= UINT64_C(0x37f0000000000000) && bits <= UINT64_C(0x4130000000000000));
+}
+
+bool extract_double_seq(nb::handle obj, double* buf, std::size_t cap,
+                        const double*& data, std::size_t& count,
+                        b::array_t<double, b::array::c_style>& owned) {
+    PyObject* ptr = obj.ptr();
+    if (PyList_CheckExact(ptr)) {
+        const Py_ssize_t n = PyList_GET_SIZE(ptr);
+        if (n >= 0 && static_cast<std::size_t>(n) <= cap) {
+            bool ok = true;
+            for (Py_ssize_t i = 0; i < n; ++i) {
+                PyObject* item = PyList_GET_ITEM(ptr, i);
+                if (PyLong_CheckExact(item)) {
+                    const double v = PyLong_AsDouble(item);
+                    if (v == -1.0 && PyErr_Occurred()) { PyErr_Clear(); ok = false; break; }
+                    buf[i] = v;
+                } else if (PyFloat_CheckExact(item)) {
+                    buf[i] = PyFloat_AS_DOUBLE(item);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) { data = buf; count = static_cast<std::size_t>(n); return true; }
+        }
+    } else if (PyTuple_CheckExact(ptr)) {
+        const Py_ssize_t n = PyTuple_GET_SIZE(ptr);
+        if (n >= 0 && static_cast<std::size_t>(n) <= cap) {
+            bool ok = true;
+            for (Py_ssize_t i = 0; i < n; ++i) {
+                PyObject* item = PyTuple_GET_ITEM(ptr, i);
+                if (PyLong_CheckExact(item)) {
+                    const double v = PyLong_AsDouble(item);
+                    if (v == -1.0 && PyErr_Occurred()) { PyErr_Clear(); ok = false; break; }
+                    buf[i] = v;
+                } else if (PyFloat_CheckExact(item)) {
+                    buf[i] = PyFloat_AS_DOUBLE(item);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) { data = buf; count = static_cast<std::size_t>(n); return true; }
+        }
+    } else if (PyArray_CheckExact(ptr)) {
+        auto arr = nb::borrow<b::array>(obj);
+        if (arr.ndim() == 1 && b::is_aligned_c(arr) &&
+            arr.dtype().num() == NPY_DOUBLE && b::is_native_byteorder(arr.dtype())) {
+            b::check_array_storage_with_buffers(arr);
+            data = reinterpret_cast<const double*>(arr.data());
+            count = static_cast<std::size_t>(arr.size());
+            return false;
+        }
+    }
+    owned = real_vector(obj, true);
+    data = owned.data();
+    count = static_cast<std::size_t>(owned.size());
+    return false;
+}
+
 d::DrawPolygonPlan polygon_plan(const double* rows, const double* cols, std::size_t n,
                                 d::PerimeterShape shape, int workers) {
     if (!n) throw nb::value_error("polygon must contain at least one vertex");
@@ -431,6 +502,76 @@ d::DrawPolygonPlan polygon_plan(const double* rows, const double* cols, std::siz
 
 nb::tuple polygon_pixels(const double* r, const double* c, std::size_t n, d::PerimeterShape shape) {
     const int workers = b::current_workers();
+    if (workers == 1 && n >= 1 && n <= 8 && std::fegetround() == FE_TONEAREST) {
+#if defined(__SSE2__) || defined(_M_X64)
+        const unsigned saved_csr = _mm_getcsr();
+        const bool sse_ok = (saved_csr & ((1u << 15) | (1u << 6) | (3u << 13))) == 0;
+#else
+        const bool sse_ok = true;
+#endif
+        if (sse_ok) {
+            bool coords_ok = true;
+            double min_r = r[0], max_r = r[0], min_c = c[0], max_c = c[0];
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!fast_polygon_coord_bits(r[i]) || !fast_polygon_coord_bits(c[i])) {
+                    coords_ok = false;
+                    break;
+                }
+                if (r[i] < min_r) min_r = r[i];
+                if (r[i] > max_r) max_r = r[i];
+                if (c[i] < min_c) min_c = c[i];
+                if (c[i] > max_c) max_c = c[i];
+            }
+            if (coords_ok) {
+                const Int y0 = coordinate(std::max(0., min_r));
+                Int y1 = coordinate(std::ceil(max_r));
+                const Int x0 = coordinate(std::max(0., min_c));
+                Int x1 = coordinate(std::ceil(max_c));
+                if (shape) {
+                    y1 = std::min(y1, (*shape)[0] - 1);
+                    x1 = std::min(x1, (*shape)[1] - 1);
+                }
+                constexpr Int kLimit = 1 << 20;
+                if (y0 >= 0 && y0 <= kLimit && y1 <= kLimit &&
+                    x0 >= 0 && x0 <= kLimit && x1 <= kLimit) {
+                    if (y1 < y0 || x1 < x0) {
+                        return Coordinates(0).pair();
+                    }
+                    const std::size_t h = static_cast<std::size_t>(y1 - y0) + 1;
+                    const std::size_t w = static_cast<std::size_t>(x1 - x0) + 1;
+                    if (h <= 256 && w <= 256 && h * w <= 256) {
+#if defined(__SSE2__) || defined(_M_X64)
+                        if (saved_csr & 0x3fu) _mm_setcsr(saved_csr & ~0x3fu);
+#endif
+                        Int out_r[256], out_c[256];
+                        std::size_t found = 0;
+                        const d::PolygonView poly{c, r, n};
+                        for (std::size_t row = 0; row < h; ++row) {
+                            const Int ry = y0 + static_cast<Int>(row);
+                            const double y = static_cast<double>(ry);
+                            for (std::size_t col = 0; col < w; ++col) {
+                                const Int cx = x0 + static_cast<Int>(col);
+                                if (d::polygon_label(poly, static_cast<double>(cx), y) != 0) {
+                                    out_r[found] = ry;
+                                    out_c[found] = cx;
+                                    ++found;
+                                }
+                            }
+                        }
+#if defined(__SSE2__) || defined(_M_X64)
+                        _mm_setcsr(saved_csr);
+#endif
+                        Coordinates coords(static_cast<Py_ssize_t>(found));
+                        if (found) {
+                            std::memcpy(coords.rows.mutable_data(), out_r, found * sizeof(Int));
+                            std::memcpy(coords.cols.mutable_data(), out_c, found * sizeof(Int));
+                        }
+                        return coords.pair();
+                    }
+                }
+            }
+        }
+    }
     auto plan = polygon_plan(r, c, n, shape, workers);
     Coordinates coords(plan.count);
     d::draw_polygon_coords_into(plan, coords.rows.mutable_data(), coords.cols.mutable_data(), workers);
@@ -438,10 +579,15 @@ nb::tuple polygon_pixels(const double* r, const double* c, std::size_t n, d::Per
 }
 
 nb::tuple polygon(nb::handle r, nb::handle c, nb::handle shape) {
-    auto rows = real_vector(r, true), cols = real_vector(c, true);
-    if (rows.size() != cols.size()) throw nb::value_error("polygon coordinate lengths must match");
+    double r_buf[8], c_buf[8];
+    const double *r_ptr = nullptr, *c_ptr = nullptr;
+    std::size_t r_len = 0, c_len = 0;
+    b::array_t<double, b::array::c_style> r_owned, c_owned;
+    extract_double_seq(r, r_buf, 8, r_ptr, r_len, r_owned);
+    extract_double_seq(c, c_buf, 8, c_ptr, c_len, c_owned);
+    if (r_len != c_len) throw nb::value_error("polygon coordinate lengths must match");
     auto bounds = clip_shape(shape);
-    return polygon_pixels(rows.data(), cols.data(), rows.size(), bounds);
+    return polygon_pixels(r_ptr, c_ptr, r_len, bounds);
 }
 
 b::array polygon2mask(nb::handle image_shape, nb::handle polygon) {

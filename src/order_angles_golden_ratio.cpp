@@ -72,11 +72,15 @@ GoldenAngleOrder::GoldenAngleOrder(const ComponentsView& view,GoldenScalarPolicy
 std::int64_t GoldenAngleOrder::begin() {
     if(phase_)throw std::logic_error("golden begin repeated");
     workers_=requested_?requested_:get_num_threads();if(workers_<1||workers_>1024)throw std::invalid_argument("golden worker budget");
-    const auto n=view_.shape[0];std::vector<double> values(n);for(std::size_t i=0;i<n;++i)values[i]=value(view_,i);
+    const auto n=view_.shape[0];
+    double stack_values[16];
+    std::vector<double> heap_values;
+    double* values=n<=16?stack_values:(heap_values.resize(n),heap_values.data());
+    for(std::size_t i=0;i<n;++i)values[i]=value(view_,i);
     remaining_.resize(n);std::iota(remaining_.begin(),remaining_.end(),std::size_t(0));
     // Stable insertion ordering matches NumPy quicksort's small-array leaf;
     // larger duplicate tie order is explicitly unadmitted, never speed credit.
-    std::stable_sort(remaining_.begin(),remaining_.end(),[&](auto a,auto b){return values[a]<values[b];});
+    std::stable_sort(remaining_.begin(),remaining_.end(),[values](auto a,auto b){return values[a]<values[b];});
     if(!n)throw std::out_of_range("list index out of range");
     const auto first=remaining_.front();angle_=values[first];remaining_.erase(remaining_.begin());phase_=1;
     if(policy_==GoldenScalarPolicy::weak_input){if(view_.half)precision_=16;else if(view_.type==PixelType::float32)precision_=32;}
@@ -91,10 +95,14 @@ std::int64_t GoldenAngleOrder::next(const ComponentsView& live) {
     if(phase_!=2||remaining_.empty())throw std::logic_error("golden next outside resumed state");
     validate(live);
     if(live.data!=view_.data||live.type!=view_.type||live.half!=view_.half||live.swap!=view_.swap||live.shape!=view_.shape||live.strides!=view_.strides)throw std::invalid_argument("golden live descriptor changed");
-    std::vector<double> gathered;gathered.reserve(remaining_.size());for(auto i:remaining_)gathered.push_back(value(live,i));
+    const std::size_t m=remaining_.size();
+    double stack_gathered[16];
+    std::vector<double> heap_gathered;
+    double* gathered=m<=16?stack_gathered:(heap_gathered.resize(m),heap_gathered.data());
+    for(std::size_t idx=0;idx<m;++idx)gathered[idx]=value(live,remaining_[idx]);
     angle_=rem(add(angle_,increment_,precision_),180.,precision_);
-    std::size_t low=0,high=gathered.size();while(low<high){const auto mid=low+(high-low)/2;if(gathered[mid]<angle_)low=mid+1;else high=mid;}
-    const auto below=low?low-1:gathered.size()-1,above=low%gathered.size();
+    std::size_t low=0,high=m;while(low<high){const auto mid=low+(high-low)/2;if(gathered[mid]<angle_)low=mid+1;else high=mid;}
+    const auto below=low?low-1:m-1,above=low%m;
     const auto diff_below=absolute(difference(angle_,gathered[below],precision_),precision_);
     const auto below_positive=rem(diff_below,180.,precision_),below_negative=rem(diff_below,-180.,precision_);
     const auto distance_below=std::min(below_positive,below_negative);

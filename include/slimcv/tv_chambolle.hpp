@@ -63,5 +63,7 @@ std::size_t tv_gradient(const void*,void*,std::size_t,std::size_t,bool);
 std::size_t tv_norm(const void*,void*,std::size_t,std::size_t,std::size_t,bool);
 std::size_t tv_dual(void*,const void*,const void*,std::size_t,std::size_t,
                     std::size_t,std::size_t,double,bool);
+std::size_t tv_finite_add(const void*,const void*,void*,std::size_t,std::size_t,bool);
+std::size_t tv_finite_scale_norm(void*,double,std::size_t,std::size_t,bool);
 }
 #endif

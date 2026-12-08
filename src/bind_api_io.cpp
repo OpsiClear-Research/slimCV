@@ -406,23 +406,44 @@ void imsave_impl(nb::handle fname, nb::handle arr_obj, nb::handle /*plugin*/, bo
 }
 
 b::array concatenate_images_impl(nb::handle ic) {
-    nb::list items;
-    for (auto item : ic) items.append(b::as_array(item));
-    const Py_ssize_t count = static_cast<Py_ssize_t>(items.size());
+    std::vector<b::array> inputs;
+    PyObject* ic_ptr = ic.ptr();
+    if (PyList_CheckExact(ic_ptr)) {
+        const Py_ssize_t n = PyList_GET_SIZE(ic_ptr);
+        inputs.reserve(static_cast<std::size_t>(n));
+        for (Py_ssize_t i = 0; i < n; ++i)
+            inputs.push_back(b::as_array(nb::handle(PyList_GET_ITEM(ic_ptr, i))));
+    } else if (PyTuple_CheckExact(ic_ptr)) {
+        const Py_ssize_t n = PyTuple_GET_SIZE(ic_ptr);
+        inputs.reserve(static_cast<std::size_t>(n));
+        for (Py_ssize_t i = 0; i < n; ++i)
+            inputs.push_back(b::as_array(nb::handle(PyTuple_GET_ITEM(ic_ptr, i))));
+    } else {
+        for (auto item : ic)
+            inputs.push_back(b::as_array(item));
+    }
+    const Py_ssize_t count = static_cast<Py_ssize_t>(inputs.size());
     if (count == 0) throw nb::value_error("concatenate_images requires at least one image");
 
-    auto first = nb::borrow<b::array>(items[0]);
+    auto first = inputs[0];
     b::check_array_storage_with_buffers(first);
     auto dt = first.dtype();
     const int ndim = static_cast<int>(first.ndim());
     std::vector<Py_ssize_t> item_shape(static_cast<std::size_t>(ndim));
     for (int d = 0; d < ndim; ++d) item_shape[static_cast<std::size_t>(d)] = first.shape(d);
 
-    std::vector<b::array> normalized;
-    normalized.reserve(static_cast<std::size_t>(count));
+    struct FrameSpec {
+        const void* ptr;
+        const Py_ssize_t* shape;
+        const Py_ssize_t* strides;
+        bool contiguous;
+    };
+    std::vector<FrameSpec> specs;
+    specs.reserve(static_cast<std::size_t>(count));
+
     for (Py_ssize_t i = 0; i < count; ++i) {
-        auto arr = nb::borrow<b::array>(items[i]);
-        b::check_array_storage_with_buffers(arr);
+        auto& arr = inputs[static_cast<std::size_t>(i)];
+        if (i > 0) b::check_array_storage_with_buffers(arr);
         if (static_cast<int>(arr.ndim()) != ndim)
             throw nb::value_error("all input arrays must have the same number of dimensions");
         for (int d = 0; d < ndim; ++d) {
@@ -432,7 +453,7 @@ b::array concatenate_images_impl(nb::handle ic) {
         if (!arr.dtype().is(dt)) {
             arr = b::as_array(arr.attr("astype")(dt));
         }
-        normalized.push_back(std::move(arr));
+        specs.push_back({arr.data(), arr.shape(), arr.strides(), (arr.flags() & b::array::c_style) != 0});
     }
 
     std::vector<Py_ssize_t> out_shape{count};
@@ -442,17 +463,11 @@ b::array concatenate_images_impl(nb::handle ic) {
     const auto item_size = static_cast<std::size_t>(dt.itemsize());
     if (frame_bytes > 0) {
         auto* dst = static_cast<char*>(out.mutable_data());
+        b::optional_gil_release release(frame_bytes * static_cast<std::size_t>(count) >= 65536);
         for (Py_ssize_t i = 0; i < count; ++i) {
-            const auto& src = normalized[static_cast<std::size_t>(i)];
-            const bool contiguous = (src.flags() & b::array::c_style) != 0;
-            const auto* src_ptr = src.data();
-            const auto* src_shape = src.shape();
-            const auto* src_strides = src.strides();
-            {
-                nb::gil_scoped_release release;
-                if (contiguous) std::memcpy(dst, src_ptr, frame_bytes);
-                else slimcv::io::copy_image(src_ptr, dst, src_shape, src_strides, static_cast<std::size_t>(ndim), item_size);
-            }
+            const auto& sp = specs[static_cast<std::size_t>(i)];
+            if (sp.contiguous) std::memcpy(dst, sp.ptr, frame_bytes);
+            else slimcv::io::copy_image(sp.ptr, dst, sp.shape, sp.strides, static_cast<std::size_t>(ndim), item_size);
             dst += frame_bytes;
         }
     }

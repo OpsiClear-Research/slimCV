@@ -6,6 +6,9 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 namespace slimcv::detail {
 // Literal dual-ray classifier from scikit-image 0.26 geometry.pyx.
@@ -33,13 +36,34 @@ std::uint8_t polygon_label(const PolygonView& polygon, double x, double y) noexc
 
 namespace {
 class Capture {
-    std::fenv_t saved_;
-    bool valid_;
+#if defined(__SSE2__) || defined(_M_X64)
+    unsigned saved_csr_ = 0;
+    bool fast_sse_ = false;
+#endif
+    std::fenv_t saved_{};
+    bool valid_ = false;
 public:
-    explicit Capture(int rounding):valid_(std::feholdexcept(&saved_)==0) {
+    explicit Capture(int rounding) {
+#if defined(__SSE2__) || defined(_M_X64)
+        if (rounding == FE_TONEAREST && std::fegetround() == FE_TONEAREST) {
+            saved_csr_ = _mm_getcsr();
+            if (saved_csr_ & ((1u << 15) | (1u << 6) | (3u << 13) | 0x3fu))
+                _mm_setcsr(saved_csr_ & ~((1u << 15) | (1u << 6) | (3u << 13) | 0x3fu));
+            fast_sse_ = true;
+            valid_ = true;
+            return;
+        }
+#endif
+        valid_ = std::feholdexcept(&saved_) == 0;
         if (valid_) std::fesetround(rounding);
     }
-    ~Capture() { if (valid_) std::fesetenv(&saved_); }
+    ~Capture() {
+        if (!valid_) return;
+#if defined(__SSE2__) || defined(_M_X64)
+        if (fast_sse_) { _mm_setcsr(saved_csr_); return; }
+#endif
+        std::fesetenv(&saved_);
+    }
     bool valid() const { return valid_; }
 };
 constexpr auto limit = std::size_t(std::numeric_limits<std::ptrdiff_t>::max());

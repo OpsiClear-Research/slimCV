@@ -441,10 +441,10 @@ template<class T>
 std::array<T, 2> refine(const std::vector<CornerSample<T>>& samples, double critical_dot,
                          double critical_edge) {
     using Sample = CornerSample<T>;
-    auto total = [&](T Sample::* member) {
+    auto total = [&](auto member) {
         return detail::pairwise_sum<T>(samples.size(), [&](std::size_t i) { return samples[i].*member; });
     };
-    auto moment = [&](T Sample::* member, int Sample::* coordinate) {
+    auto moment = [&](auto member, auto coordinate) {
         return detail::pairwise_sum<double>(samples.size(), [&](std::size_t i) {
             return double(samples[i].*member) * (samples[i].*coordinate);
         });

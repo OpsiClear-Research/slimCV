@@ -12,14 +12,6 @@
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
 #include <xmmintrin.h>
 #endif
-#ifdef SLIMCV_AVX2
-#include <immintrin.h>
-#if defined(_MSC_VER) && !defined(__clang__)
-#define SLIMCV_TV_AVX2 __declspec(noinline)
-#else
-#define SLIMCV_TV_AVX2 __attribute__((target("avx2,no-fma")))
-#endif
-#endif
 
 namespace slimcv {
 namespace detail {
@@ -161,45 +153,6 @@ template<class T> bool bounded_input(const TvConstView& input,const InputLayout&
     }
     return true;
 }
-#ifdef SLIMCV_AVX2
-template<class T>
-SLIMCV_TV_AVX2 std::size_t add_avx2(const unsigned char* input, const T* d,
-                                       T* out, std::size_t i, std::size_t end) {
-    if constexpr (std::is_same_v<T, float>) {
-        for (; end - i >= 8; i += 8) {
-            const auto value = _mm256_loadu_ps(reinterpret_cast<const float*>(input + i * sizeof(T)));
-            _mm256_storeu_ps(out + i, _mm256_add_ps(value, _mm256_loadu_ps(d + i)));
-        }
-    } else {
-        for (; end - i >= 4; i += 4) {
-            const auto value = _mm256_loadu_pd(reinterpret_cast<const double*>(input + i * sizeof(T)));
-            _mm256_storeu_pd(out + i, _mm256_add_pd(value, _mm256_loadu_pd(d + i)));
-        }
-    }
-    return i;
-}
-
-template<class T>
-SLIMCV_TV_AVX2 std::size_t scale_norm_avx2(T* norm, T coefficient,
-                                              std::size_t i, std::size_t end) {
-    if constexpr (std::is_same_v<T, float>) {
-        const auto scale = _mm256_set1_ps(coefficient);
-        const auto one = _mm256_set1_ps(1);
-        for (; end - i >= 8; i += 8) {
-            const auto product = _mm256_mul_ps(_mm256_loadu_ps(norm + i), scale);
-            _mm256_storeu_ps(norm + i, _mm256_add_ps(product, one));
-        }
-    } else {
-        const auto scale = _mm256_set1_pd(coefficient);
-        const auto one = _mm256_set1_pd(1);
-        for (; end - i >= 4; i += 4) {
-            const auto product = _mm256_mul_pd(_mm256_loadu_pd(norm + i), scale);
-            _mm256_storeu_pd(norm + i, _mm256_add_pd(product, one));
-        }
-    }
-    return i;
-}
-#endif
 } // namespace
 
 namespace detail {
@@ -208,7 +161,7 @@ void tv_finite_add(const void* input, const T* d, T* out, std::size_t n) {
     partition(n, active_workers(n), [&](std::size_t begin, std::size_t end, std::size_t) {
         std::size_t i = begin;
 #ifdef SLIMCV_AVX2
-        if (has_avx2()) i = add_avx2(static_cast<const unsigned char*>(input), d, out, i, end);
+        if (has_avx2()) i = simd::tv_finite_add(input, d, out, i, end, std::is_same_v<T, float>);
 #endif
         for (; i < end; ++i) out[i] = T(load<T>(input, i * sizeof(T)) + d[i]);
     });
@@ -219,7 +172,7 @@ void tv_finite_scale_norm(T* norm, T coefficient, std::size_t n) {
     partition(n, active_workers(n), [&](std::size_t begin, std::size_t end, std::size_t) {
         std::size_t i = begin;
 #ifdef SLIMCV_AVX2
-        if (has_avx2()) i = scale_norm_avx2(norm, coefficient, i, end);
+        if (has_avx2()) i = simd::tv_finite_scale_norm(norm, double(coefficient), i, end, std::is_same_v<T, float>);
 #endif
         for (; i < end; ++i) norm[i] = T(T(norm[i] * coefficient) + T(1));
     });

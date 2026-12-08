@@ -1,5 +1,10 @@
 # SlimCV
 
+[![CI](https://github.com/OpsiClear-Research/slimCV/actions/workflows/ci.yml/badge.svg)](https://github.com/OpsiClear-Research/slimCV/actions/workflows/ci.yml)
+[![Formal Verification](https://github.com/OpsiClear-Research/slimCV/actions/workflows/formal.yml/badge.svg)](https://github.com/OpsiClear-Research/slimCV/actions/workflows/formal.yml)
+[![WebAssembly](https://github.com/OpsiClear-Research/slimCV/actions/workflows/wasm.yml/badge.svg)](https://github.com/OpsiClear-Research/slimCV/actions/workflows/wasm.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 **SlimCV** is a C++20 image processing library with AVX2, OpenMP, and WebAssembly SIMD128/pthreads support. It provides **434** `scikit-image 0.26.0`-compatible image-processing APIs across **17 modules** from a single shared native core — shipped as a lean NumPy-only Python wheel (`~6.0 MiB`), a native CMake SDK (`slimcv::slimcv`), and `@slimcv/wasm` (`1.9 MB`).
 
 ## Why SlimCV?
@@ -123,34 +128,38 @@ All `slimcv.graph` classes and algorithms run natively in C++20 without `network
 
 ## Speed Comparison vs. scikit-image
 
-Measured single-threaded (`1` thread on both sides, `OPENBLAS/MKL/OMP/BLIS_NUM_THREADS=1`), allocation-inclusive warmed Python calls on `256x256` inputs (`repeat=5`, Windows 11 x86-64 Intel AVX2, Python 3.13, NumPy 2.5.4, SciPy 1.18.1, `scikit-image 0.26.0`, pre-Wave-4 `v0.1.0` benchmark baseline). Across `395` measured functions from the current `434`-API surface: **`381` faster (`>= 1.0x`), `14` slower (`< 1.0x`), median `3.70x`, geometric mean `4.46x`** (`0.62x`–`706.93x`).
+Measured single-threaded (`1` thread on both sides, `OPENBLAS/MKL/OMP/BLIS_NUM_THREADS=1`), allocation-inclusive warmed Python calls on `256x256` inputs (`repeat=5`, Windows 11 x86-64 Intel AVX2, Python 3.13.8, NumPy 2.5.5, SciPy 1.18.1, `scikit-image 0.26.0`, receipt `t11-benchmark-micro-opt.json`). Across `391` measured functions out of `406` native functions (`15` reference-optional/fixture errors, `0` fallbacks): **`382` at least as fast (`>= 1.0x`), `9` slower (`< 1.0x`), median `4.45x`, geometric mean `4.99x`** (`0.17x`–`920.31x`).
 
 | API (`256x256`, 1 thread) | Dtype | `scikit-image` 0.26.0 | SlimCV | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `graph.rag_mean_color` | `float64` | 129.80 ms | 0.18 ms | **706.9x** |
-| `morphology.thin` | `uint8` | 136.85 ms | 1.33 ms | **103.3x** |
-| `restoration.unwrap_phase` | `float64` | 13.80 ms | 0.18 ms | **76.2x** |
-| `transform.hough_circle_peaks` | `float64` | 490.97 ms | 6.49 ms | **75.6x** |
-| `exposure.equalize_hist` | `uint8` | 2.41 ms | 0.035 ms | **68.5x** |
-| `graph.pixel_graph` | `float64` | 19.72 ms | 0.31 ms | **62.9x** |
-| `graph.route_through_array` | `float64` | 11.34 ms | 0.58 ms | **19.6x** |
-| `filters.median` | `float64` | 7.21 ms | 0.40 ms | **18.0x** |
-| `metrics.hausdorff_distance` | `uint8` | 0.109 ms | 0.006 ms | **17.5x** |
-| `feature.hog` | `float64` | 31.67 ms | 2.52 ms | **12.6x** |
-| `morphology.reconstruction` | `float64` | 6.71 ms | 0.54 ms | **12.4x** |
-| `filters.sobel` | `float64` | 0.685 ms | 0.075 ms | **9.1x** |
-| `filters.gaussian` | `float64` | 0.592 ms | 0.080 ms | **7.4x** |
-| `registration.phase_cross_correlation` | `float64` | 1.68 ms | 0.32 ms | **5.3x** |
-| `transform.resize` | `float64` | 1.16 ms | 0.23 ms | **5.1x** |
-| `metrics.structural_similarity` | `float64` | 3.52 ms | 0.94 ms | **3.8x** |
-| `segmentation.watershed` | `float64` | 7.12 ms | 2.41 ms | **3.0x** |
-| `feature.canny` | `float64` | 8.23 ms | 3.46 ms | **2.4x** |
-| `color.rgb2lab` | `float64` | 9.82 ms | 4.68 ms | **2.1x** |
-| `segmentation.slic` | `float64` | 13.18 ms | 9.24 ms | **1.4x** |
-| `draw.polygon` *(micro-call)* | `float64` | 0.014 ms | 0.021 ms | 0.68x |
-| `util.slice_along_axes` *(micro-call)* | `float64` | 0.001 ms | 0.002 ms | 0.62x |
+| `graph.rag_mean_color` | `float64` | 130.66 ms | 0.15 ms | **854.5x** |
+| `morphology.thin` | `uint8` | 140.92 ms | 1.25 ms | **113.1x** |
+| `restoration.unwrap_phase` | `float64` | 13.68 ms | 0.16 ms | **87.6x** |
+| `exposure.equalize_hist` | `uint8` | 2.01 ms | 0.028 ms | **72.5x** |
+| `transform.hough_circle_peaks` | `float64` | 518.20 ms | 10.23 ms | **50.7x** |
+| `metrics.hausdorff_distance` | `uint8` | 0.043 ms | 0.0012 ms | **35.4x** |
+| `graph.pixel_graph` | `float64` | 21.67 ms | 0.97 ms | **22.2x** |
+| `graph.route_through_array` | `float64` | 10.27 ms | 0.53 ms | **19.4x** |
+| `filters.median` | `float64` | 6.64 ms | 0.36 ms | **18.7x** |
+| `registration.phase_cross_correlation` | `float64` | 3.65 ms | 0.26 ms | **14.2x** |
+| `draw.polygon` | `float64` | 0.0071 ms | 0.0005 ms | **12.9x** |
+| `morphology.reconstruction` | `float64` | 8.23 ms | 0.69 ms | **11.9x** |
+| `feature.hog` | `float64` | 31.94 ms | 2.81 ms | **11.4x** |
+| `filters.sobel` | `float64` | 0.662 ms | 0.078 ms | **8.5x** |
+| `filters.gaussian` | `float64` | 0.522 ms | 0.068 ms | **7.6x** |
+| `metrics.structural_similarity` | `float64` | 4.50 ms | 0.70 ms | **6.5x** |
+| `transform.resize` | `float64` | 0.720 ms | 0.115 ms | **6.3x** |
+| `util.slice_along_axes` | `float64` | 0.0012 ms | 0.0002 ms | **5.2x** |
+| `segmentation.watershed` | `float64` | 6.92 ms | 2.11 ms | **3.3x** |
+| `color.rgb2lab` | `float64` | 9.46 ms | 3.24 ms | **2.9x** |
+| `feature.canny` | `float64` | 4.17 ms | 1.57 ms | **2.7x** |
+| `segmentation.slic` | `float64` | 16.59 ms | 6.62 ms | **2.5x** |
+| `util.img_as_bool` | `float64` | 0.0071 ms | 0.0055 ms | **1.3x** |
+| `transform.order_angles_golden_ratio` | `float64` | 0.0045 ms | 0.0037 ms | **1.2x** |
+| `color.xyz_tristimulus_values` *(micro-call)* | `float64` | 0.0006 ms | 0.0009 ms | 0.67x |
+| `data.file_hash` *(sha256)* | `float64` | 0.326 ms | 1.897 ms | 0.17x |
 
-> **Notes:** Results depend on CPU, image size, dtype, and thread count (`slimcv.set_num_threads`). Thin microsecond-scale helpers (`14 / 395` functions `< 1.0x`, such as `util.slice_along_axes` and `draw.polygon`) can be slower than pure-Python/NumPy calls due to binding dispatch overhead. Reproduce locally with `python benchmarks/run_slimcv_bench.py`.
+> **Notes:** Results depend on CPU, image size, dtype, and thread count (`slimcv.set_num_threads`). Remaining slower cases (`9 / 391`, such as sub-microsecond dict lookups in `color.xyz_tristimulus_values` or file hashing in `data.file_hash`) reflect small binding/I/O overhead rather than array compute kernels. Reproduce locally with `python benchmarks/run_slimcv_bench.py`.
 
 ## Verification & Testing
 

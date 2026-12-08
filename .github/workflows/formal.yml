@@ -8,9 +8,12 @@ on:
       - 'kernelverify.toml'
       - 'tools/verify.py'
       - 'tools/verify_release_receipts.py'
+      - 'src/border_index.hpp'
       - 'src/convert.cpp'
       - 'src/crop.cpp'
       - 'src/execution.cpp'
+      - 'src/graph_paths_frontier.hpp'
+      - 'src/graph_rag.cpp'
       - 'src/numpy_pairwise.hpp'
       - 'src/pixel_ops*'
       - 'src/polygon.cpp'
@@ -18,6 +21,7 @@ on:
       - 'src/fft_angle*'
       - 'src/simd_*'
       - 'src/tv_chambolle.cpp'
+      - 'src/util_views.cpp'
       - 'tests/test_formal_runner.py'
       - 'tests/test_llvm_ir_range.py'
       - 'tests/test_repo_contracts.py'
@@ -32,9 +36,12 @@ on:
       - 'kernelverify.toml'
       - 'tools/verify.py'
       - 'tools/verify_release_receipts.py'
+      - 'src/border_index.hpp'
       - 'src/convert.cpp'
       - 'src/crop.cpp'
       - 'src/execution.cpp'
+      - 'src/graph_paths_frontier.hpp'
+      - 'src/graph_rag.cpp'
       - 'src/numpy_pairwise.hpp'
       - 'src/pixel_ops*'
       - 'src/polygon.cpp'
@@ -42,6 +49,7 @@ on:
       - 'src/fft_angle*'
       - 'src/simd_*'
       - 'src/tv_chambolle.cpp'
+      - 'src/util_views.cpp'
       - 'tests/test_formal_runner.py'
       - 'tests/test_llvm_ir_range.py'
       - 'tests/test_repo_contracts.py'
@@ -64,7 +72,7 @@ jobs:
           python-version: '3.13'
       - uses: leanprover/lean-action@v1
         with:
-          lean-project-directory: formal/lean
+          lake-package-directory: formal/lean
           build: false
       - name: Install Clang and Z3 Python bindings
         run: |

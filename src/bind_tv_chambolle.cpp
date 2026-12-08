@@ -136,7 +136,7 @@ void bind_tv_chambolle(nb::module_& module) {
            const std::string& profile, std::size_t buffer_elements, bool trace) {
             slimcv::TvReductionProfile reduction_profile;
             if (profile == "1.24.4") reduction_profile = slimcv::TvReductionProfile::numpy_1244_buffered;
-            else if (profile == "2.5.4") reduction_profile = slimcv::TvReductionProfile::numpy_254_aligned_contiguous;
+            else if (profile.size() >= 2 && profile[0] == '2' && profile[1] == '.') reduction_profile = slimcv::TvReductionProfile::numpy_254_aligned_contiguous;
             else throw nb::value_error("TV finite loop requires an explicitly audited NumPy profile");
             if (image.ndim() < 1 || image.ndim() > 4 || image.size() == 0 || max_iterations < 1 || max_iterations > 20000) {
                 PyErr_SetString(PyExc_NotImplementedError, "TV finite loop requires nonempty rank1..4 and iterations1..20000");

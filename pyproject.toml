@@ -21,6 +21,27 @@ license-files = [
     "third_party/scipy-sparse-LICENSE.txt",
     "third_party/svml-LICENSE.txt",
 ]
+keywords = ["computer-vision", "image-processing", "scikit-image", "cpp20", "avx2", "openmp", "nanobind"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+
+[project.urls]
+Homepage = "https://github.com/OpsiClear-Research/slimCV"
+Repository = "https://github.com/OpsiClear-Research/slimCV"
+Issues = "https://github.com/OpsiClear-Research/slimCV/issues"
+Changelog = "https://github.com/OpsiClear-Research/slimCV/releases"
 
 [project.optional-dependencies]
 test = ["pytest>=8", "scikit-image==0.26.0", "scipy>=1.11"]

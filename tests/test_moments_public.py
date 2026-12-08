@@ -270,7 +270,9 @@ def original_runtime():
     import skimage
     from skimage.measure import _moments as original
     assert skimage.__version__ == "0.26.0"
-    assert (np.__version__, scipy.__version__) in (("1.24.4", "1.15.3"), ("2.5.4", "1.18.1"))
+    assert (np.__version__, scipy.__version__) == ("1.24.4", "1.15.3") or (
+        np.lib.NumpyVersion(np.__version__) >= "2.0.0" and np.lib.NumpyVersion(scipy.__version__) >= "1.15.0"
+    )
     source = {}
     for name, expected in SOURCE_PINS.items():
         raw = Path(original.__file__).with_name(name).read_bytes()

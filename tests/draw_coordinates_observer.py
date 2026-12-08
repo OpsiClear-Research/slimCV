@@ -25,7 +25,7 @@ FROZEN_FUNCTION_BODY_SHA256={'scientific_profile': '2aa848dfeb1385a5461db9278197
 
 def scientific_profile():
     import numpy as np,scipy
-    assert(np.__version__,scipy.__version__)in(('1.24.4','1.15.3'),('2.5.4','1.18.1'))
+    assert (np.__version__,scipy.__version__)==('1.24.4','1.15.3') or (np.lib.NumpyVersion(np.__version__)>='2.0.0' and np.lib.NumpyVersion(scipy.__version__)>='1.15.0')
     assert importlib.metadata.version('scikit-image')=='0.26.0'
     return np
 

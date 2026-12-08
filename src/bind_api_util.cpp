@@ -16,7 +16,9 @@
 #include <nanobind/stl/vector.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <stdexcept>
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
@@ -62,6 +64,15 @@ nb::object convert(const array& a, int target, bool force_copy) {
         return force_copy ? nb::object(b::copy_array(a)) : nb::object(a);
     if (target == NPY_NOTYPE)
         target = NPY_DOUBLE;
+    if (target == NPY_BOOL && source.num() == NPY_DOUBLE && a.ndim() > 0 &&
+        b::is_aligned_c(a) && b::is_native_byteorder(source)) {
+        auto out = b::empty_c_array<bool>(a.shape(), int(a.ndim()));
+        if (a.size()) {
+            b::optional_gil_release release(a.size() >= 131072);
+            convert_into(a.data(), out.mutable_data(), a.size(), PixelType::float64, PixelType::boolean);
+        }
+        return out;
+    }
     if (source.num() == NPY_HALF && (target == NPY_UINT8 || target == NPY_UINT16 || target == NPY_INT16)) {
         // NumPy quantizes in binary16 when the input word covers the target.
         auto np = nb::module_::import_("numpy");
@@ -92,7 +103,7 @@ nb::object convert(const array& a, int target, bool force_copy) {
                        : b::empty_c_array(dt, a.shape(), int(a.ndim()));
     ConversionInfo info;
     {
-        nb::gil_scoped_release release;
+        b::optional_gil_release release(in.size() >= 131072);
         info = convert_into(in.data(), out.mutable_data(), in.size(), input_type, output_type);
     }
     if (info.downcast_without_scaling) {
@@ -203,7 +214,137 @@ nb::object crop(const array& a, nb::handle width, bool copy, const std::string& 
     return sliced(a, crop_view(view(a), axes), copy, order);
 }
 
+inline bool exact_seq(PyObject* obj, Py_ssize_t& size_out) {
+    if (PyList_CheckExact(obj)) {
+        size_out = PyList_GET_SIZE(obj);
+        return true;
+    }
+    if (PyTuple_CheckExact(obj)) {
+        size_out = PyTuple_GET_SIZE(obj);
+        return true;
+    }
+    return false;
+}
+
+inline PyObject* exact_seq_item(PyObject* obj, Py_ssize_t i) {
+    return PyList_CheckExact(obj) ? PyList_GET_ITEM(obj, i) : PyTuple_GET_ITEM(obj, i);
+}
+
+nb::object slice_axes_fast(const array& a, PyObject* slices_obj, PyObject* axes_obj, bool copy) {
+    const Py_ssize_t ndim = a.ndim();
+    if (ndim > 8) return {};
+    if (copy && (b::has_object(a.dtype()) || !a.itemsize())) return {};
+
+    Py_ssize_t n_slices = 0;
+    if (!exact_seq(slices_obj, n_slices) || n_slices <= 0) return {};
+
+    Py_ssize_t n_axes = n_slices;
+    const bool has_axes = axes_obj != Py_None;
+    if (has_axes && !exact_seq(axes_obj, n_axes)) return {};
+
+    Py_ssize_t pairs_first[8], pairs_last[8], chosen_axes[8];
+    for (Py_ssize_t i = 0; i < n_slices; ++i) {
+        PyObject* pair = exact_seq_item(slices_obj, i);
+        Py_ssize_t pair_len = 0;
+        if (!exact_seq(pair, pair_len) || pair_len != 2) return {};
+        PyObject* p0 = exact_seq_item(pair, 0);
+        PyObject* p1 = exact_seq_item(pair, 1);
+        if (!PyLong_CheckExact(p0) || !PyLong_CheckExact(p1)) return {};
+        const Py_ssize_t v0 = PyLong_AsSsize_t(p0);
+        if (v0 == -1 && PyErr_Occurred()) { PyErr_Clear(); return {}; }
+        const Py_ssize_t v1 = PyLong_AsSsize_t(p1);
+        if (v1 == -1 && PyErr_Occurred()) { PyErr_Clear(); return {}; }
+        pairs_first[i] = v0;
+        pairs_last[i] = v1;
+    }
+    if (has_axes) {
+        if (n_axes > 8) return {};
+        for (Py_ssize_t i = 0; i < n_axes; ++i) {
+            PyObject* ax_obj = exact_seq_item(axes_obj, i);
+            if (!PyLong_CheckExact(ax_obj)) return {};
+            const Py_ssize_t ax = PyLong_AsSsize_t(ax_obj);
+            if (ax == -1 && PyErr_Occurred()) { PyErr_Clear(); return {}; }
+            chosen_axes[i] = ax;
+        }
+        if (n_axes != n_slices)
+            throw std::invalid_argument("axes and slices length mismatch");
+    } else {
+        if (n_slices > ndim)
+            throw std::invalid_argument("too many slices");
+        for (Py_ssize_t i = 0; i < n_slices; ++i)
+            chosen_axes[i] = i;
+    }
+
+    unsigned int seen = 0;
+    for (Py_ssize_t i = 0; i < n_slices; ++i) {
+        const Py_ssize_t ax = chosen_axes[i];
+        if (ax < 0 || ax >= ndim)
+            throw std::invalid_argument("slice axis out of range");
+        const unsigned int bit = 1u << static_cast<unsigned int>(ax);
+        if (seen & bit)
+            throw std::invalid_argument("duplicate slice axis");
+        seen |= bit;
+    }
+
+    Py_ssize_t starts[8], stops[8], out_shape[8], out_strides[8];
+    for (Py_ssize_t d = 0; d < ndim; ++d) {
+        starts[d] = 0;
+        stops[d] = a.shape(d);
+    }
+    for (Py_ssize_t i = 0; i < n_slices; ++i) {
+        const Py_ssize_t ax = chosen_axes[i];
+        const Py_ssize_t n = a.shape(ax);
+        auto modulo = [n](Py_ssize_t v) {
+            if (v >= 0) return v;
+            if (!n) throw std::domain_error("negative slice bound on zero axis");
+            const auto r = v % n;
+            return r < 0 ? r + n : r;
+        };
+        const Py_ssize_t first = modulo(pairs_first[i]);
+        const Py_ssize_t last = modulo(pairs_last[i]);
+        if (first > last || last > n)
+            throw std::invalid_argument("invalid slice bounds");
+        starts[ax] = first;
+        stops[ax] = last;
+    }
+
+    Py_ssize_t offset = 0;
+    bool empty = false;
+    for (Py_ssize_t d = 0; d < ndim; ++d) {
+        out_shape[d] = stops[d] - starts[d];
+        out_strides[d] = a.strides(d);
+        empty |= (out_shape[d] == 0);
+        if (starts[d] != 0)
+            offset += starts[d] * out_strides[d];
+    }
+
+    if (!copy) {
+        const void* ptr = empty ? a.data() : static_cast<const char*>(a.data()) + offset;
+        array out = b::numpy_detail::wrap_array_view(a, out_shape, out_strides, int(ndim), ptr);
+        PyArray_UpdateFlags(out.array_ptr(), NPY_ARRAY_C_CONTIGUOUS | NPY_ARRAY_F_CONTIGUOUS | NPY_ARRAY_ALIGNED);
+        return out;
+    }
+
+    auto out = b::empty_c_array(a.dtype(), out_shape, int(ndim));
+    if (!empty) {
+        std::vector<CropSlice> crop_axes(static_cast<std::size_t>(ndim));
+        for (Py_ssize_t d = 0; d < ndim; ++d)
+            crop_axes[static_cast<std::size_t>(d)] = {starts[d], stops[d]};
+        crop_copy_into(view(a), crop_axes, out.mutable_data(), {out.strides(), out.strides() + ndim});
+    }
+    return out;
+}
+
 nb::object slice_axes(nb::handle image, nb::handle slices, nb::handle axes, bool copy) {
+    Py_ssize_t quick_len = -1;
+    if (exact_seq(slices.ptr(), quick_len) && quick_len == 0)
+        return nb::borrow<nb::object>(image);
+    if (b::is_exact_ndarray(image) && quick_len > 0) {
+        auto a = nb::borrow<array>(image);
+        b::check_array_storage_with_buffers(a);
+        if (auto fast = slice_axes_fast(a, slices.ptr(), axes.ptr(), copy))
+            return fast;
+    }
     nb::tuple pairs(slices);
     if (!pairs.size())
         return nb::borrow<nb::object>(image);

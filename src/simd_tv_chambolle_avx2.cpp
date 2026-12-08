@@ -97,6 +97,16 @@ template<class T> std::size_t dual(void* p,const void* g,const void* denominator
     }
     return i;
 }
+template<class T> std::size_t finite_add(const void* input,const void* d,void* out,std::size_t i,std::size_t end) {
+    using X=Vec<T>;
+    for(;end-i>=X::lanes;i+=X::lanes)X::store(at<T>(out,i),X::add(X::load(at<T>(input,i)),X::load(at<T>(d,i))));
+    return i;
+}
+template<class T> std::size_t finite_scale_norm(void* norm,double coefficient,std::size_t i,std::size_t end) {
+    using X=Vec<T>;const auto scale=X::set(T(coefficient));const auto one=X::set(T(1));
+    for(;end-i>=X::lanes;i+=X::lanes)X::store(at<T>(norm,i),X::add(X::mul(X::load(at<T>(norm,i)),scale),one));
+    return i;
+}
 }
 std::size_t tv_divergence(const void* p,void* d,std::size_t n,std::size_t rank,std::size_t begin,std::size_t length,const std::size_t* shape,const std::size_t* steps,bool single) {
     return single ? divergence<float>(p,d,n,rank,begin,length,shape,steps):divergence<double>(p,d,n,rank,begin,length,shape,steps);
@@ -109,5 +119,11 @@ std::size_t tv_norm(const void* g,void* norm_out,std::size_t n,std::size_t rank,
 }
 std::size_t tv_dual(void* p,const void* g,const void* denominator,std::size_t n,std::size_t rank,std::size_t begin,std::size_t length,double tau_work,bool single) {
     return single ? dual<float>(p,g,denominator,n,rank,begin,length,tau_work):dual<double>(p,g,denominator,n,rank,begin,length,tau_work);
+}
+std::size_t tv_finite_add(const void* input,const void* d,void* out,std::size_t i,std::size_t end,bool single) {
+    return single ? finite_add<float>(input,d,out,i,end):finite_add<double>(input,d,out,i,end);
+}
+std::size_t tv_finite_scale_norm(void* norm,double coefficient,std::size_t i,std::size_t end,bool single) {
+    return single ? finite_scale_norm<float>(norm,coefficient,i,end):finite_scale_norm<double>(norm,coefficient,i,end);
 }
 }

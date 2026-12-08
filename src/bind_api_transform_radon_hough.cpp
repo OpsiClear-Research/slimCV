@@ -1,19 +1,153 @@
 #include "bind_api_transform.hpp"
+#include "bind_pixel_type.hpp"
 #include <numpy/random/bitgen.h>
 #include "half.hpp"
+#include <slimcv/order_angles_golden_ratio.hpp>
+#include <cfenv>
+#include <cstring>
+#include <optional>
 
 namespace transform_api {
 namespace {
 bool modern() { return PyArray_GetNDArrayCFeatureVersion() >= 0x12; }
+
+std::optional<slimcv::ComponentsView> golden_view(const array& arr) {
+    if (arr.ndim() != 1 || arr.shape(0) > 16) return std::nullopt;
+    const auto dt = arr.dtype();
+    const auto kind = dt.kind();
+    const auto item = arr.itemsize();
+    slimcv::ComponentsView result;
+    if (kind == 'f' && item == 2) {
+        result.type = slimcv::PixelType::float32;
+        result.half = true;
+    } else if (dt.char_() == 'g') {
+        return std::nullopt;
+    } else {
+        try {
+            result.type = slimcv::bindings::pixel_type(dt, false);
+        } catch (const nanobind::builtin_exception&) {
+            return std::nullopt;
+        }
+    }
+    const auto base = arr.base();
+    if (base && (PyMemoryView_Check(base.ptr()) || PyByteArray_CheckExact(base.ptr())))
+        return std::nullopt;
+    check_array_storage(arr);
+    result.data = arr.data();
+    result.shape = {static_cast<std::size_t>(arr.shape(0))};
+    result.strides = {arr.strides(0)};
+    result.swap = !is_native_byteorder(arr.dtype());
+    return result;
+}
+
+template<class T> T golden_load(const slimcv::ComponentsView& arr, std::size_t i) {
+    T result;
+    const auto* source = static_cast<const char*>(arr.data) + std::ptrdiff_t(i) * arr.strides[0];
+    std::memcpy(&result, source, sizeof(result));
+    if (arr.swap) {
+        auto* bytes = reinterpret_cast<unsigned char*>(&result);
+        std::reverse(bytes, bytes + sizeof(result));
+    }
+    return result;
+}
+
+template<class Word>
+bool golden_normal_or_zero(Word word, Word smallest_normal, Word limit) {
+    const auto magnitude = word & (std::numeric_limits<Word>::max() >> 1);
+    return magnitude == 0 || (magnitude >= smallest_normal && magnitude <= limit);
+}
+
+template<class T> bool golden_signed_angle(T angle) { return angle >= -360 && angle <= 360; }
+
+bool golden_supported_value(const slimcv::ComponentsView& arr, std::size_t i) {
+    using slimcv::PixelType;
+    if (arr.half)
+        return golden_normal_or_zero<std::uint16_t>(golden_load<std::uint16_t>(arr, i), 0x0400, 0x5da0);
+    switch (arr.type) {
+    case PixelType::boolean: return golden_load<std::uint8_t>(arr, i) <= 1;
+    case PixelType::int8:
+    case PixelType::uint8: return true;
+    case PixelType::int16: return golden_signed_angle(golden_load<std::int16_t>(arr, i));
+    case PixelType::int32: return golden_signed_angle(golden_load<std::int32_t>(arr, i));
+    case PixelType::int64: return golden_signed_angle(golden_load<std::int64_t>(arr, i));
+    case PixelType::uint16: return golden_load<std::uint16_t>(arr, i) <= 360;
+    case PixelType::uint32: return golden_load<std::uint32_t>(arr, i) <= 360;
+    case PixelType::uint64: return golden_load<std::uint64_t>(arr, i) <= 360;
+    case PixelType::float32:
+        return golden_normal_or_zero<std::uint32_t>(golden_load<std::uint32_t>(arr, i), 0x00800000, 0x43b40000);
+    case PixelType::float64:
+        return golden_normal_or_zero<std::uint64_t>(golden_load<std::uint64_t>(arr, i),
+                                                    UINT64_C(0x0010000000000000), UINT64_C(0x4076800000000000));
+    }
+    return false;
+}
+
 struct Angles {
     Obj theta, state;
+    array native_arr;
+    std::optional<slimcv::GoldenAngleOrder> native_order;
+    slimcv::ComponentsView cached_view;
+    PyArray_Descr* cached_descr = nullptr;
+    dtype cached_i64_dt;
     bool closed = false;
     Obj next() {
         if (closed)
             throw nb::stop_iteration();
         closed = true;
+        if (native_order) {
+            if (!native_order->resume())
+                throw nb::stop_iteration();
+            auto* arr_obj = reinterpret_cast<PyArrayObject*>(native_arr.ptr());
+            const slimcv::ComponentsView* live_ptr = nullptr;
+            std::optional<slimcv::ComponentsView> fallback_view;
+            if (PyArray_NDIM(arr_obj) == 1 &&
+                static_cast<std::size_t>(PyArray_DIM(arr_obj, 0)) == cached_view.shape[0] &&
+                PyArray_DATA(arr_obj) == cached_view.data &&
+                PyArray_STRIDE(arr_obj, 0) == cached_view.strides[0] &&
+                PyArray_DESCR(arr_obj) == cached_descr) {
+                live_ptr = &cached_view;
+            } else {
+                fallback_view = golden_view(native_arr);
+                if (fallback_view)
+                    live_ptr = &*fallback_view;
+            }
+            if (!live_ptr || std::fegetround() != FE_TONEAREST)
+                throw nb::value_error("golden-angle live input left the native domain");
+            for (auto i : native_order->remaining()) {
+                if (i >= live_ptr->shape[0] || !golden_supported_value(*live_ptr, i))
+                    throw nb::value_error("golden-angle live input left the native domain");
+            }
+            std::int64_t val = native_order->next(*live_ptr);
+            closed = false;
+            PyObject* out = PyArray_Scalar(&val, cached_i64_dt.descr(), nullptr);
+            if (!out) throw nb::python_error();
+            return nb::steal<Obj>(out);
+        }
         Obj result;
         if (state.is_none()) {
+            if (is_exact_ndarray(theta) && std::fegetround() == FE_TONEAREST) {
+                auto a = nb::borrow<array>(theta);
+                check_array_storage_with_buffers(a);
+                if (const auto view = golden_view(a)) {
+                    bool ok = true;
+                    for (std::size_t i = 0; i < view->shape[0]; ++i) {
+                        if (!golden_supported_value(*view, i)) { ok = false; break; }
+                    }
+                    if (ok) {
+                        native_arr = std::move(a);
+                        cached_view = *view;
+                        cached_descr = PyArray_DESCR(reinterpret_cast<PyArrayObject*>(native_arr.ptr()));
+                        cached_i64_dt = dtype::of<std::int64_t>();
+                        native_order.emplace(*view, modern() ? slimcv::GoldenScalarPolicy::weak_input
+                                                             : slimcv::GoldenScalarPolicy::wide);
+                        std::int64_t val = native_order->begin();
+                        closed = false;
+                        PyObject* out = PyArray_Scalar(&val, cached_i64_dt.descr(), nullptr);
+                        if (!out) throw nb::python_error();
+                        return nb::steal<Obj>(out);
+                    }
+                }
+            }
             state = require(core().attr("_order_angles_begin")(input(theta), modern()),
                             "order_angles_golden_ratio");
             result = state.attr("first");

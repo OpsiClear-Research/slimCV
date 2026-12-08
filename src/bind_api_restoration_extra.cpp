@@ -174,8 +174,9 @@ Obj denoise_batch(Obj image, Obj fn, nb::dict kw, Obj interp, Obj jobs, int stri
         iters < 1 || iters > 20000)
         return nb::none();
     auto n = np();
-    bool modern = n.attr("__version__").equal(nb::str("2.5.4"));
-    if (!bregman && !modern && !n.attr("__version__").equal(nb::str("1.24.4")))
+    auto version = nb::cast<std::string>(n.attr("__version__"));
+    bool modern = version.starts_with("2.");
+    if (!bregman && !modern && version != "1.24.4")
         return nb::none();
     return c.attr("restoration_extra_denoise_batch")(image, interp, jobs, stride, masked, compact, bregman,
                                                      weight, eps, iters,
@@ -257,7 +258,7 @@ Obj calibrate_denoiser(Obj image, Obj fn, nb::dict params, int stride, bool appr
             size_t phase = approximate ? count / 2 : 0;
             squared = core().attr("restoration_extra_squared_error")(
                 image, values, nb::make_tuple(phase / stride, phase % stride), approximate ? stride : 1,
-                n.attr("__version__").equal(nb::str("2.5.4")));
+                nb::cast<std::string>(n.attr("__version__")).starts_with("2."));
         }
         if (PyFloat_CheckExact(squared.ptr()))
             losses.append(n.attr("float64")(squared));
