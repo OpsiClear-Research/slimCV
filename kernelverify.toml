@@ -65,7 +65,7 @@ cmake -S . -B "{tmpdir}/asan" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DSLIMCV_BUILD_PYTHON=OFF -DBUILD_TESTING=ON -DSLIMCV_INSTALL_SDK=OFF \
   -DCMAKE_CXX_COMPILER=g++ -DCMAKE_C_COMPILER=gcc \
   -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" && \
-cmake --build "{tmpdir}/asan" --parallel --target test_pixel_ops_native test_bezier_curve_native \
+cmake --build "{tmpdir}/asan" --parallel 8 --target test_pixel_ops_native test_bezier_curve_native \
   test_graph_algebra_proof test_profile_coordinates_native test_tv_chambolle_native \
   test_fft_angle_native test_resize_clip_native test_image_layout_stats_native test_windowed_resample_native && \
 ctest --test-dir "{tmpdir}/asan" --output-on-failure \
