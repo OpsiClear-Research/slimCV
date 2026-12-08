@@ -4,3 +4,7 @@ import SlimCVProofs.NormalizeIndex
 import SlimCVProofs.PairwiseTiling
 import SlimCVProofs.CropBounds
 import SlimCVProofs.StrideNonOverlap
+import SlimCVProofs.BorderIndex
+import SlimCVProofs.ArrayViews
+import SlimCVProofs.FrontierTree
+import SlimCVProofs.BoundaryCsr

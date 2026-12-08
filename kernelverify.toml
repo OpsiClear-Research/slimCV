@@ -46,6 +46,38 @@ sha256 = "9aab80968f256a12dfca99a66c39af658565f53e38af0865a4031db7f7a2e80c"
 bytes = 842
 lean_module = "SlimCVProofs/StrideNonOverlap.lean"
 
+[[structural.pins]]
+path = "src/border_index.hpp"
+start_marker = "template <class Border>"
+end_marker = "    return (mode == Border::reflect) ? (period - 1 - x) : (period - x);\n}"
+sha256 = "660838daeab4962332ac88008009cf46ac87aa6abd68adfe43790e8faac04ce6"
+bytes = 672
+lean_module = "SlimCVProofs/BorderIndex.lean"
+
+[[structural.pins]]
+path = "src/util_views.cpp"
+start_marker = "I scale(I stride,I positive) {"
+end_marker = "    out.shape.insert(out.shape.end(),window.begin(),window.end());\n    out.strides.insert(out.strides.end(),a.strides.begin(),a.strides.end());return out;\n}"
+sha256 = "ae90ca0131f1783633d63de15b80347006ee53761f21f578faed1a25d97b767b"
+bytes = 1719
+lean_module = "SlimCVProofs/ArrayViews.lean"
+
+[[structural.pins]]
+path = "src/graph_paths_frontier.hpp"
+start_marker = "    static std::size_t next_capacity(std::size_t cap) {"
+end_marker = "    std::size_t block_count() const { return (first_leaf_ + capacity_ + 14) / 8; }"
+sha256 = "b41a7386b62f571d09943a6485faec15c5a8b114583e70338620b5b46ddb8a55"
+bytes = 802
+lean_module = "SlimCVProofs/FrontierTree.lean"
+
+[[structural.pins]]
+path = "src/graph_rag.cpp"
+start_marker = "BoundaryCsrLayout build_csr_layout("
+end_marker = "        out.indptr[r + 1] = running;\n    }\n    return out;\n}"
+sha256 = "0fa7f895250d5918a5a99ad3296343e6eade306afd1d9aad63443e6d6d0cec04"
+bytes = 910
+lean_module = "SlimCVProofs/BoundaryCsr.lean"
+
 [refinement]
 scripts = [
   "formal/smt/verify_resize_cast.py",
