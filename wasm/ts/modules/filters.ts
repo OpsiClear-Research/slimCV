@@ -2286,49 +2286,6 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     });
   }
 
-  function try_all_threshold(
-    image: ArrayLikeInput,
-    figsize: [number, number] = [8, 5],
-    verbose = true,
-  ): {
-    fig: null;
-    axes: null;
-    thresholds: Record<string, number | string>;
-    images: Record<string, NDArray | null>;
-  } {
-    void figsize;
-    const arr = asNDArray(image);
-    const methods: Array<[string, () => number]> = [
-      ['isodata', () => threshold_isodata(arr) as number],
-      ['li', () => threshold_li(arr)],
-      ['mean', () => threshold_mean(arr)],
-      ['minimum', () => threshold_minimum(arr)],
-      ['otsu', () => threshold_otsu(arr)],
-      ['triangle', () => threshold_triangle(arr)],
-      ['yen', () => threshold_yen(arr)],
-    ];
-    const thresholds: Record<string, number | string> = {};
-    const images: Record<string, NDArray | null> = {};
-    for (const [name, fn] of methods) {
-      if (verbose) {
-        console.log(`skimage.filters.thresholding.threshold_${name}`);
-      }
-      try {
-        const t = fn();
-        thresholds[name] = t;
-        const mask = NDArray.zeros(arr.shape, 'bool');
-        const src = arr.data as any;
-        const dst = mask.data as Uint8Array;
-        for (let i = 0; i < arr.size; ++i) dst[i] = Number(src[i]) > t ? 1 : 0;
-        images[name] = mask;
-      } catch (err) {
-        thresholds[name] = err instanceof Error ? err.message : String(err);
-        images[name] = null;
-      }
-    }
-    return { fig: null, axes: null, thresholds, images };
-  }
-
   // -------------------------------------------------------------------------
   // filters.rank / filters.rank.bilateral / filters.rank.generic (53 APIs)
   // -------------------------------------------------------------------------
@@ -2665,7 +2622,6 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     threshold_sauvola,
     threshold_triangle,
     threshold_yen,
-    try_all_threshold,
     unsharp_mask,
     wiener,
     window,

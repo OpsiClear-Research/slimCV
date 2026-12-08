@@ -62,10 +62,6 @@ if compgen -G "$BUILD_DIR/slimcv*.worker.*" >/dev/null; then
   cp -f "$BUILD_DIR"/slimcv*.worker.* "$WASM_DIR/dist/"
 fi
 
-# Bundle local raw sample data assets from python/slimcv/_data_assets/ without duplicating them as source edits
-if [ -d "$REPO_DIR/python/slimcv/_data_assets" ]; then
-  cp -f "$REPO_DIR/python/slimcv/_data_assets/"* "$WASM_DIR/dist/assets/"
-fi
 cp -f "$REPO_DIR/LICENSE" "$REPO_DIR/third_party/"*-LICENSE.txt "$WASM_DIR/dist/licenses/"
 cp -f "$REPO_DIR/third_party/pocketfft/LICENSE.md" "$WASM_DIR/dist/licenses/pocketfft-LICENSE.md"
 

@@ -37,11 +37,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.convert_colorspace",
@@ -55,11 +51,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.deltaE_cie76",
@@ -73,11 +65,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.deltaE_ciede2000",
@@ -91,11 +79,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.deltaE_ciede94",
@@ -109,11 +93,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.deltaE_cmc",
@@ -127,11 +107,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.gray2rgb",
@@ -145,11 +121,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.gray2rgba",
@@ -163,11 +135,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.hed2rgb",
@@ -181,11 +149,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.hsv2rgb",
@@ -199,11 +163,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.lab2lch",
@@ -217,11 +177,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.lab2rgb",
@@ -235,11 +191,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.lab2xyz",
@@ -253,11 +205,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.label2rgb",
@@ -271,11 +219,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.lch2lab",
@@ -289,11 +233,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.luv2rgb",
@@ -307,11 +247,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.luv2xyz",
@@ -325,11 +261,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2gray",
@@ -343,11 +275,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2hed",
@@ -361,11 +289,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2hsv",
@@ -379,11 +303,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2lab",
@@ -397,11 +317,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2luv",
@@ -415,11 +331,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2rgbcie",
@@ -433,11 +345,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2xyz",
@@ -451,11 +359,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2ycbcr",
@@ -469,11 +373,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2ydbdr",
@@ -487,11 +387,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2yiq",
@@ -505,11 +401,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2ypbpr",
@@ -523,11 +415,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgb2yuv",
@@ -541,11 +429,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgba2rgb",
@@ -559,11 +443,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.rgbcie2rgb",
@@ -577,11 +457,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.separate_stains",
@@ -595,11 +471,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.xyz2lab",
@@ -613,11 +485,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.xyz2luv",
@@ -631,11 +499,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.xyz2rgb",
@@ -649,11 +513,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.xyz_tristimulus_values",
@@ -667,11 +527,7 @@
       ],
       "execution_kind": "metadata",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.ycbcr2rgb",
@@ -685,11 +541,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.ydbdr2rgb",
@@ -703,11 +555,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.yiq2rgb",
@@ -721,11 +569,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.ypbpr2rgb",
@@ -739,11 +583,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "color.yuv2rgb",
@@ -757,25 +597,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.astronaut",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "data.binary_blobs",
@@ -790,95 +612,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Seeded Boolean field; the generic image dtype is an unused descriptor. NumPy supplies RNG and Boolean output operations. C++ supplies Gaussian smoothing and percentile selection on the bounded domain.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.brain",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.brick",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.camera",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.cat",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.cell",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.cells3d",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
+      "default_input_kind": "Seeded Boolean field; the generic image dtype is an unused descriptor. NumPy supplies RNG and Boolean output operations. C++ supplies Gaussian smoothing and percentile selection on the bounded domain."
     },
     {
       "api": "data.checkerboard",
@@ -890,109 +624,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.chelsea",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.clock",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.coffee",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.coins",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.colorwheel",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.download_all",
-      "kind": "callable",
-      "signature": "(directory=None)",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.eagle",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
+      "benchmark": null
     },
     {
       "api": "data.file_hash",
@@ -1004,277 +636,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.grass",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.gravel",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.horse",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.hubble_deep_field",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.human_mitosis",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.immunohistochemistry",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.kidney",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.lbp_frontal_face_cascade_filename",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.lfw_subset",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.lily",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.logo",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.microaneurysms",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.moon",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.nickel_solidification",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.page",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.palisades_of_vogt",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.protein_transport",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.retina",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.rocket",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
+      "benchmark": null
     },
     {
       "api": "data.shepp_logan_phantom",
@@ -1286,67 +648,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.skin",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.stereo_motorcycle",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
-    },
-    {
-      "api": "data.text",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "data.vortex",
-      "kind": "callable",
-      "signature": "()",
-      "implementation": "packaged-asset-partial",
-      "native_default_case_dtypes": [],
-      "execution_kind": "packaged-asset",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Online dataset download/external archive (WASM surface only)"
+      "benchmark": null
     },
     {
       "api": "draw.bezier_curve",
@@ -1361,11 +663,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen rational Bezier geometry; image dtype and pixels are unused descriptor carriers. Bounded rational/extrema arithmetic and ordered intp output are owned; conversion/allocation and unassessed shape/FP/protocol frontiers explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen rational Bezier geometry; image dtype and pixels are unused descriptor carriers. Bounded rational/extrema arithmetic and ordered intp output are owned; conversion/allocation and unassessed shape/FP/protocol frontiers explicit."
     },
     {
       "api": "draw.circle_perimeter",
@@ -1380,11 +678,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "coordinate-shape-only; dtype labels are descriptor carriers, not pixel or coordinate-argument dtype coverage",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "coordinate-shape-only; dtype labels are descriptor carriers, not pixel or coordinate-argument dtype coverage"
     },
     {
       "api": "draw.circle_perimeter_aa",
@@ -1399,11 +693,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "fixed8x8 coordinate-geometry descriptor; dtype labels are carrier-only, not pixel or coordinate-argument dtype coverage",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "fixed8x8 coordinate-geometry descriptor; dtype labels are carrier-only, not pixel or coordinate-argument dtype coverage"
     },
     {
       "api": "draw.disk",
@@ -1417,11 +707,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "draw.ellipse",
@@ -1435,11 +721,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "draw.ellipse_perimeter",
@@ -1454,11 +736,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen unequal-axis coordinate geometry; descriptor dtype/pixels unused. Owned exact intp 0D/1D outputs, bounded axis and unit-circle rotation, explicit general Bezier/protocol frontier.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen unequal-axis coordinate geometry; descriptor dtype/pixels unused. Owned exact intp 0D/1D outputs, bounded axis and unit-circle rotation, explicit general Bezier/protocol frontier."
     },
     {
       "api": "draw.ellipsoid",
@@ -1473,11 +751,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen unit3D bool geometry; descriptor carriers uint8/float32/float64 do not represent pixel/coordinate dtype coverage. C++ count/grid/ordered math, explicit original protocol/provider frontier.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen unit3D bool geometry; descriptor carriers uint8/float32/float64 do not represent pixel/coordinate dtype coverage. C++ count/grid/ordered math, explicit original protocol/provider frontier."
     },
     {
       "api": "draw.ellipsoid_stats",
@@ -1490,11 +764,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Scalar Python float radii. Native bounded volume and elliptic-integral area; exceptional scalars can use SciPy and unsupported protocols use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Scalar Python float radii. Native bounded volume and elliptic-integral area; exceptional scalars can use SciPy and unsupported protocols use compatibility."
     },
     {
       "api": "draw.line",
@@ -1508,11 +778,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "draw.line_aa",
@@ -1527,11 +793,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "coordinate-shape-only; dtype labels are descriptor carriers, not pixel or coordinate-argument dtype coverage",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "coordinate-shape-only; dtype labels are descriptor carriers, not pixel or coordinate-argument dtype coverage"
     },
     {
       "api": "draw.line_nd",
@@ -1550,11 +812,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Actual coordinate dtypes from frozen default rows; source-safe fixed endpoints use carrier dtype, no carrier pixels. Owned typed interpolation/rounding with explicit NumPy conversion/allocation/FP-policy providers.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Actual coordinate dtypes from frozen default rows; source-safe fixed endpoints use carrier dtype, no carrier pixels. Owned typed interpolation/rounding with explicit NumPy conversion/allocation/FP-policy providers."
     },
     {
       "api": "draw.polygon",
@@ -1569,11 +827,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen Python-int triangle geometry; image dtype labels are descriptor-only, not coordinate or image-pixel dtype coverage. Owned raster/orderedintp/boolscatter; numeric bounds, conversions, allocation and unsupported protocol/shape/frontiers explicit providers.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen Python-int triangle geometry; image dtype labels are descriptor-only, not coordinate or image-pixel dtype coverage. Owned raster/orderedintp/boolscatter; numeric bounds, conversions, allocation and unsupported protocol/shape/frontiers explicit providers."
     },
     {
       "api": "draw.polygon2mask",
@@ -1588,11 +842,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen Python-int triangle geometry; image dtype labels are descriptor-only, not coordinate or image-pixel dtype coverage. Owned raster/orderedintp/boolscatter; numeric bounds, conversions, allocation and unsupported protocol/shape/frontiers explicit providers.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen Python-int triangle geometry; image dtype labels are descriptor-only, not coordinate or image-pixel dtype coverage. Owned raster/orderedintp/boolscatter; numeric bounds, conversions, allocation and unsupported protocol/shape/frontiers explicit providers."
     },
     {
       "api": "draw.polygon_perimeter",
@@ -1604,11 +854,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_polygon_perimeter_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "draw.random_shapes",
@@ -1621,11 +867,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "The uint8 descriptor carries only image shape. NumPy supplies RNG and ordered metadata. Native raster and paint stages produce a uint8 image. Unsupported carriers and options use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "The uint8 descriptor carries only image shape. NumPy supplies RNG and ordered metadata. Native raster and paint stages produce a uint8 image. Unsupported carriers and options use compatibility."
     },
     {
       "api": "draw.rectangle",
@@ -1639,11 +881,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "draw.rectangle_perimeter",
@@ -1655,11 +893,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rectangle_perimeter_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "draw.set_color",
@@ -1673,11 +907,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_draw_data_public.py",
       "benchmark": null,
-      "default_input_kind": "In-place float32/float64 fixed saved gray image; compare independent full mutated carriers and assert actual public return None. Carrier size/pixels unused; same fresh image copy timed in generic adapter. Bounded staged arithmetic/gather-before-scatter owned; conversion/alignment and unsupported domains explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "In-place float32/float64 fixed saved gray image; compare independent full mutated carriers and assert actual public return None. Carrier size/pixels unused; same fresh image copy timed in generic adapter. Bounded staged arithmetic/gather-before-scatter owned; conversion/alignment and unsupported domains explicit."
     },
     {
       "api": "exposure.adjust_gamma",
@@ -1691,11 +921,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.adjust_log",
@@ -1709,11 +935,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.adjust_sigmoid",
@@ -1727,11 +949,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.cumulative_distribution",
@@ -1743,11 +961,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.equalize_adapthist",
@@ -1761,11 +975,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.equalize_hist",
@@ -1777,11 +987,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.histogram",
@@ -1793,11 +999,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.is_low_contrast",
@@ -1811,11 +1013,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.match_histograms",
@@ -1829,11 +1027,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "exposure.rescale_intensity",
@@ -1847,11 +1041,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.BRIEF",
@@ -1916,11 +1106,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "feature.CENSURE",
@@ -1983,11 +1169,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "feature.Cascade",
@@ -2154,11 +1336,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "feature.ORB",
@@ -2245,11 +1423,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "feature.SIFT",
@@ -2349,11 +1523,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "feature.blob_dog",
@@ -2366,11 +1536,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.blob_doh",
@@ -2383,11 +1549,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.blob_log",
@@ -2400,11 +1562,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.canny",
@@ -2417,11 +1575,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_canny_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.corner_fast",
@@ -2434,11 +1588,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.corner_foerstner",
@@ -2452,11 +1602,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.corner_harris",
@@ -2470,11 +1616,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.corner_kitchen_rosenfeld",
@@ -2488,11 +1630,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.corner_moravec",
@@ -2505,11 +1643,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D uint8 image with bounded integer window_size >= 1 and 2*window_size < min(shape). C++ owns rolling patch-SSD corner scoring returned via memoryview; tagged carriers and unsupported domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 2D uint8 image with bounded integer window_size >= 1 and 2*window_size < min(shape). C++ owns rolling patch-SSD corner scoring returned via memoryview; tagged carriers and unsupported domains use compatibility."
     },
     {
       "api": "feature.corner_orientations",
@@ -2521,11 +1655,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.corner_peaks",
@@ -2538,11 +1668,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_peak_local_max_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.corner_shi_tomasi",
@@ -2556,11 +1682,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.corner_subpix",
@@ -2572,11 +1694,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_peak_local_max_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.daisy",
@@ -2589,11 +1707,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_feature_descriptors_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.draw_haar_like_feature",
@@ -2608,11 +1722,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.draw_multiblock_lbp",
@@ -2635,11 +1745,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.fisher_vector",
@@ -2651,11 +1757,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_fisher_vector_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.graycomatrix",
@@ -2667,11 +1769,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.graycoprops",
@@ -2684,11 +1782,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.haar_like_feature",
@@ -2710,11 +1804,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.haar_like_feature_coord",
@@ -2726,11 +1816,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.hessian_matrix",
@@ -2744,11 +1830,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.hessian_matrix_det",
@@ -2762,11 +1844,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.hessian_matrix_eigvals",
@@ -2779,11 +1857,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.hog",
@@ -2796,11 +1870,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_feature_descriptors_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.learn_gmm",
@@ -2812,11 +1882,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_fisher_vector_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.local_binary_pattern",
@@ -2828,11 +1894,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_feature_descriptors_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.match_descriptors",
@@ -2845,11 +1907,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Two independent bounded C-order Boolean descriptor arrays, each with 1\u20131024 rows and a shared width of 1\u2013256. Native ordered Hamming matches; equivalent and tagged descriptors preserve dispatch. Other metrics, layouts and parameter domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Two independent bounded C-order Boolean descriptor arrays, each with 1\u20131024 rows and a shared width of 1\u2013256. Native ordered Hamming matches; equivalent and tagged descriptors preserve dispatch. Other metrics, layouts and parameter domains use compatibility."
     },
     {
       "api": "feature.match_template",
@@ -2862,11 +1920,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_feature_descriptors_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.multiblock_lbp",
@@ -2878,11 +1932,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_feature_descriptors_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.multiscale_basic_features",
@@ -2895,11 +1945,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_feature_descriptors_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "feature.peak_local_max",
@@ -2912,27 +1958,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_peak_local_max_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "feature.plot_matched_features",
-      "kind": "callable",
-      "signature": "(image0, image1, *, keypoints0, keypoints1, matches, ax, keypoints_color='k', matches_color=None, only_matches=False, alignment='horizontal')",
-      "implementation": "native-partial",
-      "native_default_case_dtypes": [
-        "float64"
-      ],
-      "execution_kind": "native",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Matplotlib plotting helper (zero heavy Python runtime dependencies)"
+      "benchmark": null
     },
     {
       "api": "feature.shape_index",
@@ -2946,11 +1972,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.structure_tensor",
@@ -2964,11 +1986,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "feature.structure_tensor_eigenvalues",
@@ -2981,11 +1999,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.LPIFilter2D",
@@ -3047,11 +2061,7 @@
         "frozen_contract": "tests/lpi_filter_cases.py",
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "filters.apply_hysteresis_threshold",
@@ -3065,11 +2075,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.butterworth",
@@ -3083,11 +2089,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_butterworth_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.correlate_sparse",
@@ -3101,11 +2103,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.difference_of_gaussians",
@@ -3119,11 +2117,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.farid",
@@ -3137,11 +2131,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.farid_h",
@@ -3155,11 +2145,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.farid_v",
@@ -3173,11 +2159,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.filter_forward",
@@ -3191,11 +2173,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_lpi_filter_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.filter_inverse",
@@ -3209,11 +2187,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_lpi_filter_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.frangi",
@@ -3227,11 +2201,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.gabor",
@@ -3245,11 +2215,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.gabor_kernel",
@@ -3263,11 +2229,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.gaussian",
@@ -3281,11 +2243,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.hessian",
@@ -3299,11 +2257,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.laplace",
@@ -3317,11 +2271,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.median",
@@ -3335,11 +2285,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.meijering",
@@ -3353,11 +2299,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.prewitt",
@@ -3371,11 +2313,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.prewitt_h",
@@ -3389,11 +2327,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.prewitt_v",
@@ -3407,11 +2341,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.rank_order",
@@ -3425,11 +2355,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.roberts",
@@ -3443,11 +2369,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.roberts_neg_diag",
@@ -3461,11 +2383,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.roberts_pos_diag",
@@ -3479,11 +2397,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.sato",
@@ -3497,11 +2411,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.scharr",
@@ -3515,11 +2425,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.scharr_h",
@@ -3533,11 +2439,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.scharr_v",
@@ -3551,11 +2453,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.sobel",
@@ -3569,11 +2467,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.sobel_h",
@@ -3587,11 +2481,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.sobel_v",
@@ -3605,11 +2495,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_isodata",
@@ -3623,11 +2509,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_li",
@@ -3641,11 +2523,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_local",
@@ -3659,11 +2537,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_mean",
@@ -3673,11 +2547,7 @@
       "native_default_case_dtypes": [],
       "execution_kind": "primitive-provider",
       "parity_test": "tests/test_threshold_mean.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_minimum",
@@ -3691,11 +2561,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_multiotsu",
@@ -3709,11 +2575,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_niblack",
@@ -3727,11 +2589,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_otsu",
@@ -3743,11 +2601,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_sauvola",
@@ -3761,11 +2615,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_triangle",
@@ -3779,11 +2629,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.threshold_yen",
@@ -3797,27 +2643,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "filters.try_all_threshold",
-      "kind": "callable",
-      "signature": "(image, figsize=(8, 5), verbose=True)",
-      "implementation": "native-partial",
-      "native_default_case_dtypes": [
-        "uint8"
-      ],
-      "execution_kind": "native",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Matplotlib plotting helper (zero heavy Python runtime dependencies)"
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.unsharp_mask",
@@ -3831,11 +2657,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.wiener",
@@ -3849,11 +2671,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_lpi_filter_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.window",
@@ -3867,11 +2685,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_window_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "filters.rank.autolevel",
@@ -3885,11 +2699,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.autolevel_percentile",
@@ -3903,11 +2713,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.enhance_contrast",
@@ -3921,11 +2727,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.enhance_contrast_percentile",
@@ -3939,11 +2741,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.entropy",
@@ -3957,11 +2755,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.equalize",
@@ -3975,11 +2769,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.geometric_mean",
@@ -3993,11 +2783,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.gradient",
@@ -4011,11 +2797,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.gradient_percentile",
@@ -4029,11 +2811,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.majority",
@@ -4047,11 +2825,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.maximum",
@@ -4065,11 +2839,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.mean",
@@ -4083,11 +2853,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.mean_bilateral",
@@ -4101,11 +2867,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.mean_percentile",
@@ -4119,11 +2881,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.median",
@@ -4137,11 +2895,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.minimum",
@@ -4155,11 +2909,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.modal",
@@ -4173,11 +2923,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.noise_filter",
@@ -4191,11 +2937,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.otsu",
@@ -4209,11 +2951,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.percentile",
@@ -4227,11 +2965,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.pop",
@@ -4245,11 +2979,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.pop_bilateral",
@@ -4263,11 +2993,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.pop_percentile",
@@ -4281,11 +3007,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.subtract_mean",
@@ -4299,11 +3021,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.subtract_mean_percentile",
@@ -4317,11 +3035,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.sum",
@@ -4335,11 +3049,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.sum_bilateral",
@@ -4353,11 +3063,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.sum_percentile",
@@ -4371,11 +3077,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.threshold",
@@ -4389,11 +3091,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.threshold_percentile",
@@ -4407,11 +3105,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.windowed_histogram",
@@ -4425,11 +3119,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "filters.rank.bilateral.mean_bilateral",
@@ -4444,11 +3134,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.mean_bilateral",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.mean_bilateral"
     },
     {
       "api": "filters.rank.bilateral.pop_bilateral",
@@ -4463,11 +3149,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.pop_bilateral",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.pop_bilateral"
     },
     {
       "api": "filters.rank.bilateral.sum_bilateral",
@@ -4482,11 +3164,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.sum_bilateral",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.sum_bilateral"
     },
     {
       "api": "filters.rank.generic.autolevel",
@@ -4501,11 +3179,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.autolevel",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.autolevel"
     },
     {
       "api": "filters.rank.generic.enhance_contrast",
@@ -4520,11 +3194,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.enhance_contrast",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.enhance_contrast"
     },
     {
       "api": "filters.rank.generic.entropy",
@@ -4539,11 +3209,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.entropy",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.entropy"
     },
     {
       "api": "filters.rank.generic.equalize",
@@ -4558,11 +3224,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.equalize",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.equalize"
     },
     {
       "api": "filters.rank.generic.geometric_mean",
@@ -4577,11 +3239,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.geometric_mean",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.geometric_mean"
     },
     {
       "api": "filters.rank.generic.gradient",
@@ -4596,11 +3254,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.gradient",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.gradient"
     },
     {
       "api": "filters.rank.generic.majority",
@@ -4615,11 +3269,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.majority",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.majority"
     },
     {
       "api": "filters.rank.generic.maximum",
@@ -4634,11 +3284,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.maximum",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.maximum"
     },
     {
       "api": "filters.rank.generic.mean",
@@ -4653,11 +3299,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.mean",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.mean"
     },
     {
       "api": "filters.rank.generic.median",
@@ -4672,11 +3314,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.median",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.median"
     },
     {
       "api": "filters.rank.generic.minimum",
@@ -4691,11 +3329,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.minimum",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.minimum"
     },
     {
       "api": "filters.rank.generic.modal",
@@ -4710,11 +3344,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.modal",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.modal"
     },
     {
       "api": "filters.rank.generic.noise_filter",
@@ -4729,11 +3359,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.noise_filter",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.noise_filter"
     },
     {
       "api": "filters.rank.generic.otsu",
@@ -4748,11 +3374,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.otsu",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.otsu"
     },
     {
       "api": "filters.rank.generic.pop",
@@ -4767,11 +3389,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.pop",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.pop"
     },
     {
       "api": "filters.rank.generic.subtract_mean",
@@ -4786,11 +3404,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.subtract_mean",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.subtract_mean"
     },
     {
       "api": "filters.rank.generic.sum",
@@ -4805,11 +3419,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.sum",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.sum"
     },
     {
       "api": "filters.rank.generic.threshold",
@@ -4824,11 +3434,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.threshold",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.threshold"
     },
     {
       "api": "filters.rank.generic.windowed_histogram",
@@ -4843,11 +3449,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_rank_public_admission.py",
       "benchmark": null,
-      "alias_of": "filters.rank.windowed_histogram",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "alias_of": "filters.rank.windowed_histogram"
     },
     {
       "api": "future.TrainableSegmenter",
@@ -4933,11 +3535,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "future.fit_segmenter",
@@ -4949,11 +3547,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "future.manual_lasso_segmentation",
@@ -4965,11 +3559,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "future.manual_polygon_segmentation",
@@ -4981,11 +3571,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "future.predict_segmenter",
@@ -4997,11 +3583,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.MCP",
@@ -5157,11 +3739,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "graph.MCP_Connect",
@@ -5329,11 +3907,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "graph.MCP_Flexible",
@@ -5525,11 +4099,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "graph.MCP_Geometric",
@@ -5685,11 +4255,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "graph.RAG",
@@ -6277,11 +4843,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "graph.central_pixel",
@@ -6293,11 +4855,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_rag_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.cut_normalized",
@@ -6309,11 +4867,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_rag_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.cut_threshold",
@@ -6325,11 +4879,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_rag_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.merge_hierarchical",
@@ -6341,11 +4891,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_rag_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.pixel_graph",
@@ -6357,11 +4903,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_paths_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.rag_boundary",
@@ -6373,11 +4915,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_rag_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.rag_mean_color",
@@ -6389,11 +4927,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_rag_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.route_through_array",
@@ -6405,11 +4939,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_paths_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "graph.shortest_path",
@@ -6421,27 +4951,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_graph_paths_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "graph.show_rag",
-      "kind": "callable",
-      "signature": "(labels, rag, image, border_color='black', edge_width=1.5, edge_cmap='magma', img_cmap='bone', in_place=True, ax=None)",
-      "implementation": "native-partial",
-      "native_default_case_dtypes": [
-        "float64"
-      ],
-      "execution_kind": "native",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Matplotlib plotting helper (zero heavy Python runtime dependencies)"
+      "benchmark": null
     },
     {
       "api": "io.ImageCollection",
@@ -6587,11 +5097,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "io.MultiImage",
@@ -6749,11 +5255,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "io.concatenate_images",
@@ -6765,11 +5267,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.imread",
@@ -6781,11 +5279,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.imread_collection",
@@ -6797,11 +5291,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.imread_collection_wrapper",
@@ -6813,11 +5303,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.imsave",
@@ -6829,11 +5315,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.load_sift",
@@ -6845,11 +5327,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.load_surf",
@@ -6861,11 +5339,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.pop",
@@ -6877,11 +5351,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "io.push",
@@ -6893,11 +5363,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_io_future_data_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.CircleModel",
@@ -7004,11 +5470,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "measure.EllipseModel",
@@ -7115,11 +5577,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "measure.LineModelND",
@@ -7251,11 +5709,7 @@
         "frozen_contract": "coverage/contracts/line-model-nd-026.json",
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "measure.RansacModelProtocol",
@@ -7362,11 +5816,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "measure.approximate_polygon",
@@ -7378,11 +5828,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_polygon_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.block_reduce",
@@ -7396,11 +5842,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_block_reduce_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.blur_effect",
@@ -7414,11 +5856,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_blur_effect_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.centroid",
@@ -7432,11 +5870,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_moments_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.euler_number",
@@ -7450,11 +5884,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_euler_number_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.find_contours",
@@ -7469,11 +5899,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded finite 2D image and explicit crossing level. C++ follows ordered marching squares and NumPy owns contiguous contour arrays; unsupported requests use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded finite 2D image and explicit crossing level. C++ follows ordered marching squares and NumPy owns contiguous contour arrays; unsupported requests use compatibility."
     },
     {
       "api": "measure.grid_points_in_poly",
@@ -7487,11 +5913,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_polygon_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.inertia_tensor",
@@ -7505,11 +5927,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_inertia_tensor_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.inertia_tensor_eigvals",
@@ -7523,11 +5941,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_inertia_eigvals_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.intersection_coeff",
@@ -7541,11 +5955,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.label",
@@ -7559,11 +5969,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_components_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.manders_coloc_coeff",
@@ -7577,11 +5983,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.manders_overlap_coeff",
@@ -7595,11 +5997,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.marching_cubes",
@@ -7611,11 +6009,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_marching_cubes_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.mesh_surface_area",
@@ -7629,11 +6023,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_mesh_surface_area_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.moments",
@@ -7647,11 +6037,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_moments_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.moments_central",
@@ -7665,11 +6051,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_moments_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.moments_coords",
@@ -7683,11 +6065,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_moments_coords_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.moments_coords_central",
@@ -7701,11 +6079,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_moments_coords_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.moments_hu",
@@ -7719,11 +6093,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_moments_derived_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.moments_normalized",
@@ -7736,11 +6106,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_moments_derived_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.pearson_corr_coeff",
@@ -7753,11 +6119,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded aligned C-order float64 pairs and optional Boolean mask. C++ correlation; one scalar SciPy beta-tail call for larger supported samples.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded aligned C-order float64 pairs and optional Boolean mask. C++ correlation; one scalar SciPy beta-tail call for larger supported samples."
     },
     {
       "api": "measure.perimeter",
@@ -7771,11 +6133,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_perimeter_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.perimeter_crofton",
@@ -7789,11 +6147,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_perimeter_crofton_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.points_in_poly",
@@ -7807,11 +6161,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_polygon_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.profile_line",
@@ -7825,11 +6175,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_profile_line_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.ransac",
@@ -7841,11 +6187,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_geometric_models_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.regionprops",
@@ -7864,11 +6206,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "measure.regionprops_table",
@@ -7881,11 +6219,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D int32 label image (extents <= 2048) with default intensity_image=None and properties=(label, bbox). C++ owns label bounding-box extraction. Custom properties, tags and other domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 2D int32 label image (extents <= 2048) with default intensity_image=None and properties=(label, bbox). C++ owns label bounding-box extraction. Custom properties, tags and other domains use compatibility."
     },
     {
       "api": "measure.shannon_entropy",
@@ -7899,11 +6233,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_shannon_entropy_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "measure.subdivide_polygon",
@@ -7915,11 +6245,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "metrics.adapted_rand_error",
@@ -7938,11 +6264,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "metrics.contingency_table",
@@ -7961,11 +6283,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "metrics.hausdorff_distance",
@@ -7979,11 +6297,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_public.py",
       "benchmark": null,
-      "default_input_kind": "Bounded C-order sparse bool/u8 masks of matching rank 1\u20134. Native serial distance and pair computation; unsupported masks and ambiguous multi-leaf pair ties use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded C-order sparse bool/u8 masks of matching rank 1\u20134. Native serial distance and pair computation; unsupported masks and ambiguous multi-leaf pair ties use compatibility."
     },
     {
       "api": "metrics.hausdorff_pair",
@@ -7997,11 +6311,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_public.py",
       "benchmark": null,
-      "default_input_kind": "Bounded C-order sparse bool/u8 masks of matching rank 1\u20134. Native serial distance and pair computation; unsupported masks and ambiguous multi-leaf pair ties use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded C-order sparse bool/u8 masks of matching rank 1\u20134. Native serial distance and pair computation; unsupported masks and ambiguous multi-leaf pair ties use compatibility."
     },
     {
       "api": "metrics.mean_squared_error",
@@ -8015,11 +6325,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_reductions.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "metrics.normalized_mutual_information",
@@ -8033,11 +6339,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_normalized_mutual_information_cases.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "metrics.normalized_root_mse",
@@ -8051,11 +6353,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_reductions.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "metrics.peak_signal_noise_ratio",
@@ -8069,11 +6367,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_reductions.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "metrics.structural_similarity",
@@ -8087,11 +6381,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_structural_similarity.py",
       "benchmark": null,
-      "default_input_kind": "Matching C-order 2D float32 or float64 images, uniform windows, explicit range and scalar score. NumPy provides array and scalar representation. Other layouts, ranges, channel handling, maps and gradients remain compatibility domains.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Matching C-order 2D float32 or float64 images, uniform windows, explicit range and scalar score. NumPy provides array and scalar representation. Other layouts, ranges, channel handling, maps and gradients remain compatibility domains."
     },
     {
       "api": "metrics.variation_of_information",
@@ -8111,11 +6401,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_metrics_public.py",
       "benchmark": null,
-      "default_input_kind": "Bounded valid six-label integer partition: actual integer carrier dtype/metadata preserved; nominal noninteger image carriers select captured int16, not floating-label support. Owned VI entropy/current counts with named NumPy/SciPy providers; invalid floating-label TypeError/native-count refusal is a separate domain. Genuine/fullFP/platform/performance gates remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded valid six-label integer partition: actual integer carrier dtype/metadata preserved; nominal noninteger image carriers select captured int16, not floating-label support. Owned VI entropy/current counts with named NumPy/SciPy providers; invalid floating-label TypeError/native-count refusal is a separate domain. Genuine/fullFP/platform/performance gates remain explicit."
     },
     {
       "api": "morphology.area_closing",
@@ -8129,11 +6415,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.area_opening",
@@ -8147,11 +6429,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.ball",
@@ -8165,11 +6443,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.binary_closing",
@@ -8183,11 +6457,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.binary_dilation",
@@ -8201,11 +6471,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.binary_erosion",
@@ -8219,11 +6485,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.binary_opening",
@@ -8237,11 +6499,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.black_tophat",
@@ -8255,11 +6513,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.closing",
@@ -8273,11 +6527,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.convex_hull_image",
@@ -8291,11 +6541,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded 2D C-contiguous Boolean and binary uint8 arrays. C++ owns planar hull geometry and rasterization. Out-of-scope inputs and tolerances use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded 2D C-contiguous Boolean and binary uint8 arrays. C++ owns planar hull geometry and rasterization. Out-of-scope inputs and tolerances use compatibility."
     },
     {
       "api": "morphology.convex_hull_object",
@@ -8309,11 +6555,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded 2D C-contiguous Boolean and binary uint8 arrays, connectivity 1 or 2 and bounded total component crop work. C++ owns labeling and planar hull union. Out-of-scope cases use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded 2D C-contiguous Boolean and binary uint8 arrays, connectivity 1 or 2 and bounded total component crop work. C++ owns labeling and planar hull union. Out-of-scope cases use compatibility."
     },
     {
       "api": "morphology.diameter_closing",
@@ -8327,11 +6569,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.diameter_opening",
@@ -8345,11 +6583,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.diamond",
@@ -8363,11 +6597,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.dilation",
@@ -8381,11 +6611,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.disk",
@@ -8399,11 +6625,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.ellipse",
@@ -8417,11 +6639,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.erosion",
@@ -8435,11 +6653,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.flood",
@@ -8462,11 +6676,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_flood_fill_intake.py",
       "benchmark": null,
-      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit."
     },
     {
       "api": "morphology.flood_fill",
@@ -8489,11 +6699,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_flood_fill_intake.py",
       "benchmark": null,
-      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit."
     },
     {
       "api": "morphology.footprint_from_sequence",
@@ -8507,11 +6713,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.footprint_rectangle",
@@ -8525,11 +6727,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.h_maxima",
@@ -8543,11 +6741,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.h_minima",
@@ -8561,11 +6755,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.isotropic_closing",
@@ -8578,11 +6768,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean dilation/erosion; tagged masks and unsupported domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean dilation/erosion; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.isotropic_dilation",
@@ -8595,11 +6781,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.isotropic_erosion",
@@ -8612,11 +6794,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.isotropic_opening",
@@ -8629,11 +6807,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean erosion/dilation; tagged masks and unsupported domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean erosion/dilation; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.label",
@@ -8647,11 +6821,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.local_maxima",
@@ -8671,11 +6841,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Native-endian 2D integers with centered standard connectivity. Native serial plateau traversal; NumPy provides input normalization, mask storage and nonzero indices.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Native-endian 2D integers with centered standard connectivity. Native serial plateau traversal; NumPy provides input normalization, mask storage and nonzero indices."
     },
     {
       "api": "morphology.local_minima",
@@ -8695,11 +6861,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Native-endian 2D integers with centered standard connectivity. Native serial plateau traversal; NumPy provides input normalization, mask storage and nonzero indices.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Native-endian 2D integers with centered standard connectivity. Native serial plateau traversal; NumPy provides input normalization, mask storage and nonzero indices."
     },
     {
       "api": "morphology.max_tree",
@@ -8713,11 +6875,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.max_tree_local_maxima",
@@ -8731,11 +6889,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.medial_axis",
@@ -8748,11 +6902,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D Boolean image (extents <= 192) with optional mask and explicit int/PCG64 rng. SciPy distance_transform_edt and NumPy permutation supply distance and tie priority; C++ owns ordered LUT topology thinning. Out-of-scope domains and tags use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 2D Boolean image (extents <= 192) with optional mask and explicit int/PCG64 rng. SciPy distance_transform_edt and NumPy permutation supply distance and tie priority; C++ owns ordered LUT topology thinning. Out-of-scope domains and tags use compatibility."
     },
     {
       "api": "morphology.mirror_footprint",
@@ -8766,11 +6916,7 @@
       ],
       "execution_kind": "metadata",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.octagon",
@@ -8784,11 +6930,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.octahedron",
@@ -8802,11 +6944,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.opening",
@@ -8820,11 +6958,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.pad_footprint",
@@ -8838,11 +6972,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.reconstruction",
@@ -8856,11 +6986,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.remove_objects_by_distance",
@@ -8873,11 +6999,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_remove_objects_by_distance_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.remove_small_holes",
@@ -8889,11 +7011,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.remove_small_objects",
@@ -8905,11 +7023,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "morphology.skeletonize",
@@ -8923,11 +7037,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded C-order 2D canonical Boolean or uint8 input with extents through 512. C++ owns default and explicit Zhang. Explicit Lee and default 3D are compatibility routes.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded C-order 2D canonical Boolean or uint8 input with extents through 512. C++ owns default and explicit Zhang. Explicit Lee and default 3D are compatibility routes."
     },
     {
       "api": "morphology.star",
@@ -8941,11 +7051,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "morphology.thin",
@@ -8959,11 +7065,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded C-order 2D canonical Boolean or uint8 input with extents through 512. C++ owns ordered Guo\u2013Hall subiterations. None or 0 converges, and a positive exact integer through 512 caps full iterations. Other layouts and protocols use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded C-order 2D canonical Boolean or uint8 input with extents through 512. C++ owns ordered Guo\u2013Hall subiterations. None or 0 converges, and a positive exact integer through 512 caps full iterations. Other layouts and protocols use compatibility."
     },
     {
       "api": "morphology.white_tophat",
@@ -8977,11 +7079,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "registration.optical_flow_ilk",
@@ -8994,11 +7092,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_registration_flows_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "registration.optical_flow_tvl1",
@@ -9011,11 +7105,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_registration_flows_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "registration.phase_cross_correlation",
@@ -9028,11 +7118,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_phase_cross_correlation_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.ball_kernel",
@@ -9044,11 +7130,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.calibrate_denoiser",
@@ -9061,11 +7143,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.cycle_spin",
@@ -9078,11 +7156,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.denoise_bilateral",
@@ -9096,11 +7170,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
       "benchmark": null,
-      "default_input_kind": "Bounded native C-order 2D or 3-channel float32/float64 image (2..512 spatial extents, range in [0, 1]) with constant border, preserving dtype metadata. NumPy supplies range/std checks and exponent LUTs; C++ owns bilateral accumulation. Out-of-scope domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded native C-order 2D or 3-channel float32/float64 image (2..512 spatial extents, range in [0, 1]) with constant border, preserving dtype metadata. NumPy supplies range/std checks and exponent LUTs; C++ owns bilateral accumulation. Out-of-scope domains use compatibility."
     },
     {
       "api": "restoration.denoise_invariant",
@@ -9113,11 +7183,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.denoise_nl_means",
@@ -9130,11 +7196,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.denoise_tv_bregman",
@@ -9148,11 +7210,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "restoration.denoise_tv_chambolle",
@@ -9166,11 +7224,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_tv_chambolle_cursor_pipeline.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.denoise_wavelet",
@@ -9183,11 +7237,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.ellipsoid_kernel",
@@ -9199,11 +7249,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.estimate_sigma",
@@ -9216,11 +7262,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.inpaint_biharmonic",
@@ -9233,11 +7275,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.richardson_lucy",
@@ -9250,11 +7288,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.rolling_ball",
@@ -9278,11 +7312,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
       "benchmark": null,
-      "default_input_kind": "Actual requested image/dtype, explicit radius1 shared adapter; owned padding/min-plus/source NaN-row order and defaultball primitive. NumPy dtype/allocation/custom-kernel arithmetic/protocol providers; literal default100 separately saved1D. SDK float32/64, Windows/broaderFP/genuine/performance gaps explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Actual requested image/dtype, explicit radius1 shared adapter; owned padding/min-plus/source NaN-row order and defaultball primitive. NumPy dtype/allocation/custom-kernel arithmetic/protocol providers; literal default100 separately saved1D. SDK float32/64, Windows/broaderFP/genuine/performance gaps explicit."
     },
     {
       "api": "restoration.unsupervised_wiener",
@@ -9295,11 +7325,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.unwrap_phase",
@@ -9312,11 +7338,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_denoise_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "restoration.wiener",
@@ -9329,11 +7351,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_restoration_extra_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.active_contour",
@@ -9345,11 +7363,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.chan_vese",
@@ -9362,11 +7376,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.checkerboard_level_set",
@@ -9379,11 +7389,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "image-shape-only; uint8 is a descriptor carrier, not image-pixel or dtype-conversion coverage",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "image-shape-only; uint8 is a descriptor carrier, not image-pixel or dtype-conversion coverage"
     },
     {
       "api": "segmentation.clear_border",
@@ -9397,11 +7403,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_components_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.disk_level_set",
@@ -9414,11 +7416,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "image-shape-only; uint8 is a descriptor carrier, not image-pixel or dtype-conversion coverage",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "image-shape-only; uint8 is a descriptor carrier, not image-pixel or dtype-conversion coverage"
     },
     {
       "api": "segmentation.expand_labels",
@@ -9438,11 +7436,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded 1D\u20133D native-endian C-order integer labels with ordinary distance and spacing. Native ordered Euclidean expansion; unsupported requests use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded 1D\u20133D native-endian C-order integer labels with ordinary distance and spacing. Native ordered Euclidean expansion; unsupported requests use compatibility."
     },
     {
       "api": "segmentation.felzenszwalb",
@@ -9455,11 +7449,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_felzenszwalb_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.find_boundaries",
@@ -9479,11 +7469,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_find_boundaries_intake.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.flood",
@@ -9506,11 +7492,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_flood_fill_intake.py",
       "benchmark": null,
-      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit."
     },
     {
       "api": "segmentation.flood_fill",
@@ -9533,11 +7515,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_flood_fill_intake.py",
       "benchmark": null,
-      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "NumPy full-image image.min and full-mask count_nonzero reductions plus selected RHS cast/broadcast temporary; native serial BFS/current POD copy/final writes. Providers and broad domains/performance remain explicit."
     },
     {
       "api": "segmentation.inverse_gaussian_gradient",
@@ -9550,11 +7528,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.join_segmentations",
@@ -9574,11 +7548,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Frozen2x4binary integer fields; positive original factor only. Partial native stages/composedintegerSDK; NumPy scalar promotion and existing owned ArrayMap providers; nonpositive/floatingSDK/exactupstreamclass/genuineownership/performance gates remain open.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen2x4binary integer fields; positive original factor only. Partial native stages/composedintegerSDK; NumPy scalar promotion and existing owned ArrayMap providers; nonpositive/floatingSDK/exactupstreamclass/genuineownership/performance gates remain open."
     },
     {
       "api": "segmentation.mark_boundaries",
@@ -9601,11 +7571,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.morphological_chan_vese",
@@ -9618,11 +7584,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.morphological_geodesic_active_contour",
@@ -9635,11 +7597,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.quickshift",
@@ -9652,11 +7610,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_quickshift_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.random_walker",
@@ -9669,11 +7623,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.relabel_sequential",
@@ -9685,11 +7635,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.slic",
@@ -9702,11 +7648,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_slic_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "segmentation.watershed",
@@ -9719,11 +7661,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_watershed_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.AffineTransform",
@@ -9971,11 +7909,7 @@
         "frozen_contract": "tests/test_transform_class_contracts.py",
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.EssentialMatrixTransform",
@@ -10107,11 +8041,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.EuclideanTransform",
@@ -10335,11 +8265,7 @@
         "frozen_contract": "tests/test_transform_class_contracts.py",
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.FundamentalMatrixTransform",
@@ -10471,11 +8397,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.PiecewiseAffineTransform",
@@ -10596,11 +8518,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.PolynomialTransform",
@@ -10720,11 +8638,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.ProjectiveTransform",
@@ -10924,11 +8838,7 @@
         "frozen_contract": "tests/test_transform_class_contracts.py",
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.SimilarityTransform",
@@ -11164,11 +9074,7 @@
         "frozen_contract": "tests/test_transform_class_contracts.py",
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.ThinPlateSplineTransform",
@@ -11264,11 +9170,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      }
     },
     {
       "api": "transform.downscale_local_mean",
@@ -11282,11 +9184,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "transform.estimate_transform",
@@ -11298,11 +9196,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_estimate_transform_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.frt2",
@@ -11327,11 +9221,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_finite_radon_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.hough_circle",
@@ -11345,11 +9235,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image with extents through 512 and ordered integer radii 0\u201364. C++ owns Bresenham votes and normalization; unsupported radii, tags and layouts use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image with extents through 512 and ordered integer radii 0\u201364. C++ owns Bresenham votes and normalization; unsupported radii, tags and layouts use compatibility."
     },
     {
       "api": "transform.hough_circle_peaks",
@@ -11362,11 +9248,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 3D float64 accumulators (1..16 x 1..256 x 1..256) and matching finite 1D positive intp radii. C++ owns planar peak selection; NumPy sorting and optional SciPy cKDTree spatial suppression handle finish steps. Out-of-scope domains and tags use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 3D float64 accumulators (1..16 x 1..256 x 1..256) and matching finite 1D positive intp radii. C++ owns planar peak selection; NumPy sorting and optional SciPy cKDTree spatial suppression handle finish steps. Out-of-scope domains and tags use compatibility."
     },
     {
       "api": "transform.hough_ellipse",
@@ -11380,11 +9262,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image (max extent <= 64) with bounded integer/accuracy/size options. C++ owns serial ellipse pair accumulation; unsupported arguments and tags use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image (max extent <= 64) with bounded integer/accuracy/size options. C++ owns serial ellipse pair accumulation; unsupported arguments and tags use compatibility."
     },
     {
       "api": "transform.hough_line",
@@ -11398,11 +9276,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image with extents <= 4096 and bounded float64 theta. NumPy supplies default/trigonometric angles and distances; C++ owns finite-theta checks and Hough voting. Tagged carriers and unsupported domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image with extents <= 4096 and bounded float64 theta. NumPy supplies default/trigonometric angles and distances; C++ owns finite-theta checks and Hough voting. Tagged carriers and unsupported domains use compatibility."
     },
     {
       "api": "transform.hough_line_peaks",
@@ -11415,11 +9289,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order uint64 accumulator with fewer than 262144 cells and matching finite float64 angles and distances. C++ owns peak selection; NumPy provides capped ordering and coordinate gathers. Tagged carriers and unsupported requests use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order uint64 accumulator with fewer than 262144 cells and matching finite float64 angles and distances. C++ owns peak selection; NumPy provides capped ordering and coordinate gathers. Tagged carriers and unsupported requests use compatibility."
     },
     {
       "api": "transform.ifrt2",
@@ -11435,11 +9305,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_finite_radon_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.integral_image",
@@ -11453,11 +9319,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "transform.integrate",
@@ -11471,11 +9333,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "transform.iradon",
@@ -11487,11 +9345,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_tomography_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.iradon_sart",
@@ -11503,11 +9357,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_tomography_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.matrix_transform",
@@ -11521,11 +9371,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_matrix_transform_binding.py",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "transform.order_angles_golden_ratio",
@@ -11549,11 +9395,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_order_angles_golden_ratio_integration.py",
       "benchmark": null,
-      "default_input_kind": "Bounded finite angle order with lazy iteration and live supported ndarray storage. Larger and unsupported requests use compatibility on first resume.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded finite angle order with lazy iteration and live supported ndarray storage. Larger and unsupported requests use compatibility on first resume."
     },
     {
       "api": "transform.probabilistic_hough_line",
@@ -11567,11 +9409,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image (extents <= 256) with int/PCG64 rng and bounded theta/options. NumPy supplies angles and seeded shuffle permutation; C++ owns progressive line extraction. Tagged carriers and unsupported domains use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded untagged C-order 2D Boolean or uint8 image (extents <= 256) with int/PCG64 rng and bounded theta/options. NumPy supplies angles and seeded shuffle permutation; C++ owns progressive line extraction. Tagged carriers and unsupported domains use compatibility."
     },
     {
       "api": "transform.pyramid_expand",
@@ -11586,11 +9424,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded owning aligned C-order image. Existing C++ Gaussian and resize stages run in stock order. Unsupported layouts, options and values use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded owning aligned C-order image. Existing C++ Gaussian and resize stages run in stock order. Unsupported layouts, options and values use compatibility."
     },
     {
       "api": "transform.pyramid_gaussian",
@@ -11605,11 +9439,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded owning C-order image. Existing C++ Gaussian and resize stages with lazy stock-order yields. Benchmarks exhaust the iterator. Unsupported requests use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded owning C-order image. Existing C++ Gaussian and resize stages with lazy stock-order yields. Benchmarks exhaust the iterator. Unsupported requests use compatibility."
     },
     {
       "api": "transform.pyramid_laplacian",
@@ -11624,11 +9454,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded owning C-order image. Existing C++ Gaussian and resize stages with lazy stock-order yields. Benchmarks exhaust the iterator. Unsupported requests use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded owning C-order image. Existing C++ Gaussian and resize stages with lazy stock-order yields. Benchmarks exhaust the iterator. Unsupported requests use compatibility."
     },
     {
       "api": "transform.pyramid_reduce",
@@ -11643,11 +9469,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded owning aligned C-order image. Existing C++ Gaussian and resize stages run in stock order. Unsupported layouts, options and values use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded owning aligned C-order image. Existing C++ Gaussian and resize stages run in stock order. Unsupported layouts, options and values use compatibility."
     },
     {
       "api": "transform.radon",
@@ -11659,11 +9481,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_tomography_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.rescale",
@@ -11677,11 +9495,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_resize_native_pipeline.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.resize",
@@ -11695,11 +9509,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_resize_native_pipeline.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.resize_local_mean",
@@ -11712,11 +9522,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_resize_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.rotate",
@@ -11729,11 +9535,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rotate_swirl_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.swirl",
@@ -11746,11 +9548,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_rotate_swirl_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.warp",
@@ -11763,11 +9561,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_warp_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.warp_coords",
@@ -11779,11 +9573,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_warp_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "transform.warp_polar",
@@ -11796,11 +9586,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_warp_polar_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "util.FailedEstimationAccessError",
@@ -11990,187 +9776,7 @@
         "frozen_contract": null,
         "parity_evidence": null,
         "performance_evidence": null
-      },
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "util.PendingSkimage2Change",
-      "kind": "class",
-      "signature": null,
-      "implementation": "exception-metadata-provider",
-      "native_default_case_dtypes": [],
-      "execution_kind": "exception-metadata",
-      "parity_test": null,
-      "benchmark": null,
-      "members": [
-        {
-          "api": "util.PendingSkimage2Change.__getattribute__",
-          "kind": "method",
-          "signature": "(self, name, /)",
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.__init__",
-          "kind": "constructor",
-          "signature": "(self, /, *args, **kwargs)",
-          "defined_by": "builtins.PendingDeprecationWarning",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.__new__",
-          "kind": "method",
-          "signature": "(*args, **kwargs)",
-          "defined_by": "builtins.PendingDeprecationWarning",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.__reduce__",
-          "kind": "method",
-          "signature": "(self, /)",
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.__repr__",
-          "kind": "method",
-          "signature": "(self, /)",
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.__setstate__",
-          "kind": "method",
-          "signature": "(self, object, /)",
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.__str__",
-          "kind": "method",
-          "signature": "(self, /)",
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.add_note",
-          "kind": "method",
-          "signature": "(self, object, /)",
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.args",
-          "kind": "attribute",
-          "signature": null,
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        },
-        {
-          "api": "util.PendingSkimage2Change.with_traceback",
-          "kind": "method",
-          "signature": "(self, object, /)",
-          "defined_by": "builtins.BaseException",
-          "inherited": true,
-          "implementation": "exception-metadata-member",
-          "execution_kind": "python-pendingdeprecation-inheritance",
-          "parity_test": "tests/test_util_misc_public.py",
-          "benchmark": null
-        }
-      ],
-      "class_contract": {
-        "version": "pending-skimage2-change-v1",
-        "registered": true,
-        "implementation": "exception-metadata-provider",
-        "members": {
-          "__getattribute__": "python-pendingdeprecation-inheritance",
-          "__init__": "python-pendingdeprecation-inheritance",
-          "__new__": "python-pendingdeprecation-inheritance",
-          "__reduce__": "python-pendingdeprecation-inheritance",
-          "__repr__": "python-pendingdeprecation-inheritance",
-          "__setstate__": "python-pendingdeprecation-inheritance",
-          "__str__": "python-pendingdeprecation-inheritance",
-          "add_note": "python-pendingdeprecation-inheritance",
-          "args": "python-pendingdeprecation-inheritance",
-          "with_traceback": "python-pendingdeprecation-inheritance"
-        },
-        "state": {
-          "args": "inherited PendingDeprecationWarning constructor and pickle policy"
-        },
-        "providers": {
-          "exception": "Canonical skimage.util.PendingSkimage2Change when installed; own subclass when absent."
-        },
-        "workers": {
-          "exception": "Python metadata; no C++ workers"
-        },
-        "compatibility_boundaries": [
-          "Canonical warning identity preserved for warning filters and exception handlers."
-        ],
-        "public_parity_test": "tests/test_util_misc_public.py",
-        "frozen_contract": null,
-        "parity_evidence": null,
-        "performance_evidence": null
-      },
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Upstream skimage2 deprecation metadata class (WASM surface only)"
-    },
-    {
-      "api": "util.apply_parallel",
-      "kind": "callable",
-      "signature": "(function, array, chunks=None, depth=0, mode=None, extra_arguments=(), extra_keywords=None, *, dtype=None, compute=None, channel_axis=None)",
-      "implementation": "native-partial",
-      "native_default_case_dtypes": [
-        "uint8",
-        "float64"
-      ],
-      "execution_kind": "native",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Dask parallel adapter (zero heavy Python runtime dependencies)"
+      }
     },
     {
       "api": "util.compare_images",
@@ -12184,11 +9790,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "util.crop",
@@ -12214,11 +9816,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
       "benchmark": null,
-      "default_input_kind": "Bounded fixed metadata inputs with actual requested dtype; cached references authenticate actual source/arguments/options. Crop view/copy and serial grid arithmetic are partial native; coercion/allocation/object/scalar/FP providers, Windows/type domains and genuine/performance gates remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded fixed metadata inputs with actual requested dtype; cached references authenticate actual source/arguments/options. Crop view/copy and serial grid arithmetic are partial native; coercion/allocation/object/scalar/FP providers, Windows/type domains and genuine/performance gates remain explicit."
     },
     {
       "api": "util.dtype_limits",
@@ -12232,11 +9830,7 @@
       ],
       "execution_kind": "metadata",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.img_as_bool",
@@ -12250,11 +9844,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.img_as_float",
@@ -12268,11 +9858,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.img_as_float32",
@@ -12286,11 +9872,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.img_as_float64",
@@ -12304,11 +9886,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.img_as_int",
@@ -12322,11 +9900,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.img_as_ubyte",
@@ -12340,11 +9914,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.img_as_uint",
@@ -12358,11 +9928,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.invert",
@@ -12376,11 +9942,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_api.py::test_every_native_function",
-      "benchmark": "benchmarks/coverage.py",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": "benchmarks/coverage.py"
     },
     {
       "api": "util.label_points",
@@ -12394,27 +9956,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
-    },
-    {
-      "api": "util.lookfor",
-      "kind": "callable",
-      "signature": "(what)",
-      "implementation": "native-partial",
-      "native_default_case_dtypes": [
-        "float64"
-      ],
-      "execution_kind": "native",
-      "parity_test": null,
-      "benchmark": null,
-      "surfaces": [
-        "wasm"
-      ],
-      "python_omission_reason": "Interactive docstring search helper (WASM surface only)"
+      "benchmark": null
     },
     {
       "api": "util.map_array",
@@ -12426,11 +9968,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "util.montage",
@@ -12444,11 +9982,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "util.random_noise",
@@ -12463,11 +9997,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
       "benchmark": null,
-      "default_input_kind": "Bounded seeded Gaussian, speckle, salt-and-pepper and pepper routes. NumPy supplies conversion, RNG, range and clipping; C++ combines or replaces pixels. Other modes use compatibility.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded seeded Gaussian, speckle, salt-and-pepper and pepper routes. NumPy supplies conversion, RNG, range and clipping; C++ combines or replaces pixels. Other modes use compatibility."
     },
     {
       "api": "util.regular_grid",
@@ -12490,11 +10020,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
       "benchmark": null,
-      "default_input_kind": "Bounded fixed metadata inputs with actual requested dtype; cached references authenticate actual source/arguments/options. Crop view/copy and serial grid arithmetic are partial native; coercion/allocation/object/scalar/FP providers, Windows/type domains and genuine/performance gates remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Bounded fixed metadata inputs with actual requested dtype; cached references authenticate actual source/arguments/options. Crop view/copy and serial grid arithmetic are partial native; coercion/allocation/object/scalar/FP providers, Windows/type domains and genuine/performance gates remain explicit."
     },
     {
       "api": "util.regular_seeds",
@@ -12508,11 +10034,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "util.slice_along_axes",
@@ -12538,11 +10060,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen live4x5/4x6 ndarray requests in actual requested dtype; exact source/input/options saved references. Native integral geometry/POD slice copy; NumPy validation/base-chain/readonly/dtype/object/protocol providers and partial platform/performance scope remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen live4x5/4x6 ndarray requests in actual requested dtype; exact source/input/options saved references. Native integral geometry/POD slice copy; NumPy validation/base-chain/readonly/dtype/object/protocol providers and partial platform/performance scope remain explicit."
     },
     {
       "api": "util.unique_rows",
@@ -12556,11 +10074,7 @@
       ],
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
-      "benchmark": null,
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "benchmark": null
     },
     {
       "api": "util.view_as_blocks",
@@ -12586,11 +10100,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen live4x5/4x6 ndarray requests in actual requested dtype; exact source/input/options saved references. Native integral geometry/POD slice copy; NumPy validation/base-chain/readonly/dtype/object/protocol providers and partial platform/performance scope remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen live4x5/4x6 ndarray requests in actual requested dtype; exact source/input/options saved references. Native integral geometry/POD slice copy; NumPy validation/base-chain/readonly/dtype/object/protocol providers and partial platform/performance scope remain explicit."
     },
     {
       "api": "util.view_as_windows",
@@ -12616,11 +10126,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_util_public.py",
       "benchmark": null,
-      "default_input_kind": "Frozen live4x5/4x6 ndarray requests in actual requested dtype; exact source/input/options saved references. Native integral geometry/POD slice copy; NumPy validation/base-chain/readonly/dtype/object/protocol providers and partial platform/performance scope remain explicit.",
-      "surfaces": [
-        "python",
-        "wasm"
-      ]
+      "default_input_kind": "Frozen live4x5/4x6 ndarray requests in actual requested dtype; exact source/input/options saved references. Native integral geometry/POD slice copy; NumPy validation/base-chain/readonly/dtype/object/protocol providers and partial platform/performance scope remain explicit."
     }
   ]
 }

@@ -343,46 +343,24 @@ try {
     assert.ok(rag instanceof sdk.graph.RAG);
   });
 
-  // 15. util (incl metadata dtype_limits & 2 exception classes)
-  await check('util (invert, img_as_float64, crop, dtype_limits, error classes)', () => {
+  // 15. util (incl metadata dtype_limits & exception class)
+  await check('util (invert, img_as_float64, crop, dtype_limits, error class)', () => {
     assertArrayClose(sdk.util.invert(imgU8), ref['util.invert'], 'util.invert', 0);
     assertArrayClose(sdk.util.img_as_float64(imgU8), ref['util.img_as_float64'], 'util.img_as_float64', 1e-12);
     assertArrayClose(sdk.util.crop(imgF64, [[2, 3], [1, 4]]), ref['util.crop'], 'util.crop', 1e-12);
     assert.deepEqual(sdk.util.dtype_limits(imgU8), [0, 255]);
     assert.ok(new sdk.util.FailedEstimationAccessError('test') instanceof Error);
-    assert.ok(new sdk.util.PendingSkimage2Change('test') instanceof Error);
   });
 
-  // 16. data (4 procedural/hash + all 10 offline bundled assets)
-  await check('data (checkerboard, shepp_logan_phantom, binary_blobs, file_hash + 10 bundled assets)', async () => {
+  // 16. data (4 procedural/hash functions)
+  await check('data (checkerboard, shepp_logan_phantom, binary_blobs, file_hash)', async () => {
     assertArrayClose(sdk.data.checkerboard(), ref['data.checkerboard'], 'data.checkerboard', 0);
     const slp = sdk.data.shepp_logan_phantom();
     const slpCorner = new Float64Array(32 * 32);
     for (let r = 0; r < 32; ++r) for (let c = 0; c < 32; ++c) slpCorner[r * 32 + c] = Number(slp.data[r * 400 + c]);
     assert.ok(maxAbsDiff(new NDArray(slpCorner, [32, 32], 'float64'), ref['data.shepp_logan_phantom'].data) < 1e-10);
     assert.equal(sdk.data.binary_blobs({ length: 32, n_dim: 2, rng: 7 }).dtype, 'bool');
-    assert.equal(sdk.data.file_hash(path.join(__dirname, '..', 'dist', 'assets', 'camera.gray')).length, 64);
-
-    const cam = await sdk.data.camera();
-    assert.deepEqual(cam.shape, [512, 512]);
-    const camCorner = new Float64Array(16 * 16);
-    for (let r = 0; r < 16; ++r) for (let c = 0; c < 16; ++c) camCorner[r * 16 + c] = Number(cam.data[r * 512 + c]);
-    assert.equal(maxAbsDiff(new NDArray(camCorner, [16, 16], 'float64'), ref['data.camera_corner'].data), 0);
-
-    for (const [name, expShape] of [
-      ['brick', [512, 512]],
-      ['cat', [300, 451, 3]],
-      ['chelsea', [300, 451, 3]],
-      ['clock', [300, 400]],
-      ['coffee', [400, 600, 3]],
-      ['grass', [512, 512]],
-      ['gravel', [512, 512]],
-      ['horse', [328, 400]],
-      ['text', [172, 448]],
-    ]) {
-      const ds = await sdk.data[name]();
-      assert.deepEqual(ds.shape, expShape, `data.${name} shape mismatch`);
-    }
+    assert.equal(sdk.data.file_hash(path.join(__dirname, '..', 'package.json')).length, 64);
   });
 
   // 17. io (Netpbm P5 + BMP roundtrip, push/pop, ImageCollection, MultiImage)

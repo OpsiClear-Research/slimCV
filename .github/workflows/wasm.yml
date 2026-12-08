@@ -7,7 +7,6 @@ on:
       - 'wasm/**'
       - 'src/**'
       - 'include/**'
-      - 'python/slimcv/_data_assets/**'
       - 'third_party/pocketfft/**'
       - 'third_party/*-LICENSE.txt'
       - LICENSE
@@ -19,7 +18,6 @@ on:
       - 'wasm/**'
       - 'src/**'
       - 'include/**'
-      - 'python/slimcv/_data_assets/**'
       - 'third_party/pocketfft/**'
       - 'third_party/*-LICENSE.txt'
       - LICENSE

@@ -24,26 +24,18 @@ else:
 DRAW = ("bezier_curve", "circle_perimeter", "circle_perimeter_aa", "line", "rectangle", "disk",
         "ellipse", "ellipse_perimeter", "ellipsoid", "ellipsoid_stats", "polygon", "polygon2mask",
         "set_color", "line_aa", "line_nd", "polygon_perimeter", "random_shapes", "rectangle_perimeter")
-DATA = (
-    "binary_blobs", "brick", "camera", "cat", "checkerboard", "chelsea",
-    "clock", "coffee", "file_hash", "grass", "gravel", "horse",
-    "shepp_logan_phantom", "text",
-)
+DATA = ("binary_blobs", "checkerboard", "shepp_logan_phantom", "file_hash")
 
 
 def test_draw_and_data_catalog_entries():
     catalog = Path(__file__).resolve().parents[1] / "spec" / "api.json"
     entries = json.loads(catalog.read_text(encoding="utf-8"))["entries"]
     for name, module in [("draw", draw), ("data", data)]:
-        advertised = set()
-        for entry in entries:
-            owner, _, fn = entry["api"].partition(".")
-            if owner != name:
-                continue
-            if "python" not in entry.get("surfaces", ["python", "wasm"]):
-                assert not hasattr(module, fn)
-            else:
-                advertised.add(fn)
+        advertised = {
+            entry["api"].split(".", 1)[1]
+            for entry in entries
+            if entry["api"].startswith(f"{name}.")
+        }
         assert advertised == set(module.__all__)
 
 
@@ -87,8 +79,7 @@ calls = {
     'polygon2mask': ((5, 6), [[1, 1], [1, 5], [4, 2]]), 'polygon_perimeter': ([1, 1, 4], [1, 5, 2]),
     'set_color': (np.zeros((3, 4)), ([0, 1], [0, 1]), .5), 'line_nd': ((1, 2), (4, 5)),
     'random_shapes': ((16, 16), 2), 'binary_blobs': (16,), 'checkerboard': (), 'shepp_logan_phantom': (),
-    'file_hash': (Path('CMakeLists.txt'),), 'brick': (), 'camera': (), 'cat': (), 'chelsea': (),
-    'clock': (), 'coffee': (), 'grass': (), 'gravel': (), 'horse': (), 'text': (),
+    'file_hash': (Path('CMakeLists.txt'),),
 }
 for module in draw, data:
     for name in module.__all__:

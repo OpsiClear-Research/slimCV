@@ -1,11 +1,7 @@
 """Native dispatch entry points shared by runtime aliases and coverage tools."""
 
 NATIVE_FUNCTIONS = {
-    'data': (
-        'binary_blobs', 'brick', 'camera', 'cat', 'checkerboard', 'chelsea',
-        'clock', 'coffee', 'file_hash', 'grass', 'gravel', 'horse',
-        'shepp_logan_phantom', 'text',
-    ),
+    'data': ('binary_blobs', 'checkerboard', 'file_hash', 'shepp_logan_phantom'),
     'future': (
         'fit_segmenter', 'manual_lasso_segmentation', 'manual_polygon_segmentation', 'predict_segmenter',
     ),
@@ -152,17 +148,6 @@ def butterworth_contract():
         public_parity_test='tests/test_butterworth_public.py',
         component_evidence='Two runtime profiles, normal/scalar, 175 checks per mode; not whole-product qualification',
         performance_evidence=None, fully_native=False)
-
-
-PACKAGED_ASSET_FUNCTIONS = (
-    'data.astronaut', 'data.brain', 'data.brick', 'data.camera', 'data.cat', 'data.cell', 'data.cells3d',
-    'data.chelsea', 'data.clock', 'data.coffee', 'data.coins', 'data.colorwheel', 'data.download_all',
-    'data.eagle', 'data.grass', 'data.gravel', 'data.horse', 'data.hubble_deep_field', 'data.human_mitosis',
-    'data.immunohistochemistry', 'data.kidney', 'data.lbp_frontal_face_cascade_filename', 'data.lfw_subset',
-    'data.lily', 'data.logo', 'data.microaneurysms', 'data.moon', 'data.nickel_solidification', 'data.page',
-    'data.palisades_of_vogt', 'data.protein_transport', 'data.retina', 'data.rocket', 'data.skin',
-    'data.stereo_motorcycle', 'data.text', 'data.vortex',
-)
 
 
 RANK_CANONICAL_FUNCTIONS=tuple('filters.rank.'+name for name in NATIVE_FUNCTIONS['filters.rank'])
@@ -362,17 +347,6 @@ def class_contract(api):
             public_parity_test='tests/test_lpi_filter_public.py', frozen_contract='tests/lpi_filter_cases.py',
             parity_evidence=None, performance_evidence=None)
     _EXTRA_CLASS_SPECS = {
-        'util.PendingSkimage2Change': dict(
-            version='pending-skimage2-change-v1',
-            registered=api in class_metadata_providers(),
-            implementation='exception-metadata-provider',
-            members={m: 'python-pendingdeprecation-inheritance' for m in ('__getattribute__','__init__','__new__','__reduce__','__repr__','__setstate__','__str__','add_note','args','with_traceback')},
-            state=dict(args='inherited PendingDeprecationWarning constructor and pickle policy'),
-            providers=dict(exception='Canonical skimage.util.PendingSkimage2Change when installed; own subclass when absent.'),
-            workers=dict(exception='Python metadata; no C++ workers'),
-            compatibility_boundaries=['Canonical warning identity preserved for warning filters and exception handlers.'],
-            public_parity_test='tests/test_util_misc_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
-        ),
         'feature.BRIEF': dict(
             version='brief-class-v1', registered=api in native_classes(), implementation='native-class-partial',
             members={'__init__': 'owned-cpp-pair-offsets', 'extract': 'cpp-binary-descriptor-sampling'},
@@ -1193,17 +1167,6 @@ def default_call(api, image):
             return (image, image[:min(3, image.shape[0]), :min(3, image.shape[1])].copy()), {}
         if api == 'feature.multiscale_basic_features':
             return (image,), {'sigma_min': 0.5, 'sigma_max': 2.0, 'num_sigma': 2}
-        if api == 'feature.plot_matched_features':
-            import numpy as np
-            class _DummyAx:
-                def __init__(self):
-                    self.calls = []
-                def scatter(self, *a, **k): self.calls.append(('scatter', len(a), sorted(k.keys())))
-                def imshow(self, *a, **k): self.calls.append(('imshow', a[0].shape))
-                def axis(self, *a, **k): self.calls.append(('axis', a))
-                def plot(self, *a, **k): self.calls.append(('plot', len(a)))
-            pts = np.array([[1, 2], [3, 4]], dtype=np.intp)
-            return (image, image), {'keypoints0': pts, 'keypoints1': pts, 'matches': np.array([[0, 0], [1, 1]]), 'ax': _DummyAx()}
         if api in ('feature.fisher_vector', 'feature.learn_gmm'):
             import numpy as np
             rng = np.random.default_rng(7)
@@ -1217,8 +1180,6 @@ def default_call(api, image):
                 from slimcv.feature import learn_gmm
                 gmm = learn_gmm(desc, n_modes=2, gm_args={'covariance_type': 'diag', 'random_state': 0})
             return (desc, gmm), {}
-        if api == 'filters.try_all_threshold':
-            return (image,), {'figsize': (6, 4), 'verbose': False}
         if api in ('future.manual_polygon_segmentation', 'future.manual_lasso_segmentation'):
             return (image,), {}
         if api in ('future.fit_segmenter', 'future.predict_segmenter'):
@@ -1263,8 +1224,6 @@ def default_call(api, image):
                 return (labels, rag), {'in_place': False, 'rng': 739}
             if api == 'graph.merge_hierarchical':
                 return (labels, rag, 0.5, True, False, lambda g, s, d: {}, lambda g, s, d, n: {'weight': g[s][n].get('weight', 1.0)}), {}
-            if api == 'graph.show_rag':
-                return (labels, rag, rgb_costs), {}
         if api.startswith('io.'):
             from pathlib import Path
             import numpy as np
@@ -1412,11 +1371,6 @@ def default_call(api, image):
             import numpy as np
             sino = np.ones((min(image.shape), 6), dtype=np.float64)
             return (sino, np.linspace(0., 180., 6, endpoint=False)), {}
-        if api == 'util.apply_parallel':
-            import numpy as np
-            return (np.negative, image), {'chunks': image.shape}
-        if api == 'util.lookfor':
-            return ('sobel',), {}
         return None
     custom = _final477_default_call()
     if custom is not None:
@@ -1906,7 +1860,7 @@ def util_views_default_error(actual,expected):
 
 def _final477_assert_parity(api, dtype, actual, expected):
     import numpy as np
-    if api in ('data.file_hash', 'util.lookfor', 'feature.multiblock_lbp'):
+    if api in ('data.file_hash', 'feature.multiblock_lbp'):
         assert actual == expected
         return True
     if api == 'feature.learn_gmm':

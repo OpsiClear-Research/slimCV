@@ -76,12 +76,11 @@ _FINAL477_APIS = frozenset({
     'feature.canny', 'feature.peak_local_max', 'feature.corner_peaks', 'feature.corner_subpix',
     'feature.blob_dog', 'feature.blob_log', 'feature.blob_doh',
     'feature.hog', 'feature.daisy', 'feature.local_binary_pattern', 'feature.multiblock_lbp',
-    'feature.match_template', 'feature.multiscale_basic_features', 'feature.plot_matched_features',
+    'feature.match_template', 'feature.multiscale_basic_features',
     'feature.fisher_vector', 'feature.learn_gmm',
-    'filters.try_all_threshold',
     'future.fit_segmenter', 'future.manual_lasso_segmentation', 'future.manual_polygon_segmentation', 'future.predict_segmenter',
     'graph.central_pixel', 'graph.cut_normalized', 'graph.cut_threshold', 'graph.merge_hierarchical',
-    'graph.pixel_graph', 'graph.rag_boundary', 'graph.rag_mean_color', 'graph.route_through_array', 'graph.shortest_path', 'graph.show_rag',
+    'graph.pixel_graph', 'graph.rag_boundary', 'graph.rag_mean_color', 'graph.route_through_array', 'graph.shortest_path',
     'io.concatenate_images', 'io.imread', 'io.imread_collection', 'io.imread_collection_wrapper',
     'io.imsave', 'io.load_sift', 'io.load_surf', 'io.pop', 'io.push',
     'measure.marching_cubes', 'measure.ransac',
@@ -96,7 +95,6 @@ _FINAL477_APIS = frozenset({
     'segmentation.inverse_gaussian_gradient', 'segmentation.morphological_chan_vese', 'segmentation.morphological_geodesic_active_contour',
     'transform.resize_local_mean', 'transform.warp', 'transform.warp_coords', 'transform.rotate', 'transform.swirl',
     'transform.warp_polar', 'transform.estimate_transform', 'transform.radon', 'transform.iradon', 'transform.iradon_sart',
-    'util.apply_parallel', 'util.lookfor',
 })
 
 def _mod_name(mod):
@@ -165,8 +163,8 @@ def test_registry_matches_per_function_tests():
     assert set(class_metadata_providers()) == {'util.FailedEstimationAccessError'}
     assert inspect.isclass(xx.util.FailedEstimationAccessError)
     spec = json.loads((Path(__file__).resolve().parents[1] / 'spec/api.json').read_bytes())
-    expected = {entry['api'] for entry in spec['entries'] if 'python' in entry.get('surfaces', ())}
-    assert len(spec['entries']) == 477
+    expected = {entry['api'] for entry in spec['entries']}
+    assert len(spec['entries']) == len(expected) == 434
     assert expected == tested | tested_classes | set(class_metadata_providers())
 
 

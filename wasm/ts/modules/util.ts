@@ -13,19 +13,12 @@ import {
   withPooledVecDouble,
   withPooledVecInt,
 } from '../ndarray.js';
-import { AnyTypedArray, BorderMode, DTypeName, SlimCVWasmModule } from '../types.js';
+import { AnyTypedArray, DTypeName, SlimCVWasmModule } from '../types.js';
 
 export class FailedEstimationAccessError extends Error {
   constructor(message = 'Access to failed estimation result') {
     super(message);
     this.name = 'FailedEstimationAccessError';
-  }
-}
-
-export class PendingSkimage2Change extends Error {
-  constructor(message = 'API usage will silently change or break in skimage2') {
-    super(message);
-    this.name = 'PendingSkimage2Change';
   }
 }
 
@@ -61,17 +54,6 @@ export interface RandomNoiseOptions {
   local_vars?: ArrayLikeInput;
 }
 
-export interface ApplyParallelOptions {
-  chunks?: number | readonly number[] | readonly (readonly number[])[] | null;
-  depth?: number | readonly number[];
-  mode?: BorderMode | 'symmetric' | null;
-  extra_arguments?: readonly any[];
-  extra_keywords?: Record<string, any> | null;
-  dtype?: DTypeName | null;
-  compute?: boolean | null;
-  channel_axis?: number | null;
-}
-
 const DTYPE_LIMITS: Record<DTypeName, [number | boolean, number | boolean]> = {
   bool: [false, true],
   uint8: [0, 255],
@@ -95,80 +77,6 @@ function resolveDTypeName(input: ArrayLikeInput | DTypeName): DTypeName {
   }
   return asNDArray(input).dtype;
 }
-
-interface LookforEntry {
-  name: string;
-  doc: string;
-  summary: string;
-}
-
-const LOOKFOR_INDEX: readonly LookforEntry[] = [
-  { name: 'color.rgb2gray', doc: 'compute luminance of an rgb image grayscale convert', summary: 'Compute luminance of an RGB image.' },
-  { name: 'color.rgb2hsv', doc: 'rgb to hsv color space conversion hue saturation value', summary: 'RGB to HSV color space conversion.' },
-  { name: 'color.rgb2lab', doc: 'rgb to cie lab perceptual color space conversion', summary: 'RGB to CIE Lab color space conversion.' },
-  { name: 'color.label2rgb', doc: 'return an rgb image where color-coded labels are painted over the image', summary: 'Return an RGB image where color-coded labels are painted over the image.' },
-  { name: 'data.camera', doc: 'gray-level camera image cameraman sample dataset', summary: 'Gray-level "camera" image.' },
-  { name: 'data.chelsea', doc: 'chelsea the cat rgb sample image', summary: 'Chelsea the cat.' },
-  { name: 'data.checkerboard', doc: 'checkerboard 200x200 uint8 sample image', summary: 'Checkerboard image.' },
-  { name: 'data.shepp_logan_phantom', doc: 'shepp logan phantom tomography medical test image', summary: 'Shepp Logan Phantom.' },
-  { name: 'data.binary_blobs', doc: 'generate synthetic binary image with several rounded blob-like objects', summary: 'Generate synthetic binary image with rounded blobs.' },
-  { name: 'draw.line', doc: 'generate line pixel coordinates bresenham', summary: 'Generate line pixel coordinates.' },
-  { name: 'draw.disk', doc: 'generate coordinates of pixels within a circle disk', summary: 'Generate coordinates of pixels within circle.' },
-  { name: 'draw.polygon', doc: 'generate coordinates of pixels inside a polygon', summary: 'Generate coordinates of pixels inside polygon.' },
-  { name: 'exposure.equalize_hist', doc: 'return image after histogram equalization contrast', summary: 'Return image after histogram equalization.' },
-  { name: 'exposure.adjust_gamma', doc: 'performs gamma correction on the input image', summary: 'Performs Gamma Correction on the input image.' },
-  { name: 'exposure.rescale_intensity', doc: 'return image after stretching or shrinking its intensity levels', summary: 'Return image after stretching or shrinking intensity levels.' },
-  { name: 'feature.canny', doc: 'edge filter an image using the canny algorithm edges', summary: 'Edge filter an image using the Canny algorithm.' },
-  { name: 'feature.hog', doc: 'extract histogram of oriented gradients features', summary: 'Extract Histogram of Oriented Gradients (HOG) for a given image.' },
-  { name: 'feature.multiscale_basic_features', doc: 'local intensity edges texture features at multiple scales', summary: 'Local intensity, edge, and texture features at multiple scales.' },
-  { name: 'filters.gaussian', doc: 'multi-dimensional gaussian filter blur smoothing', summary: 'Multi-dimensional Gaussian filter.' },
-  { name: 'filters.sobel', doc: 'find edges in an image using the sobel filter gradient', summary: 'Find edges in an image using the Sobel filter.' },
-  { name: 'filters.threshold_otsu', doc: 'return threshold value based on otsu method binary', summary: "Return threshold value based on Otsu's method." },
-  { name: 'filters.median', doc: 'return local median of an image rank filter denoise', summary: 'Return local median of an image.' },
-  { name: 'future.TrainableSegmenter', doc: 'trainable pixel segmentation classifier fit predict', summary: 'Estimator for classifying pixels using local features.' },
-  { name: 'future.fit_segmenter', doc: 'fit segmentation classifier on labeled pixels and features', summary: 'Segmentation using labeled pixels and a classifier.' },
-  { name: 'future.predict_segmenter', doc: 'segmentation of images using a trained classifier', summary: 'Segmentation of images using a trained classifier.' },
-  { name: 'future.manual_lasso_segmentation', doc: 'return a label image based on freeform lasso selections', summary: 'Return a label image based on freeform selections.' },
-  { name: 'future.manual_polygon_segmentation', doc: 'return a label image based on polygon selections', summary: 'Return a label image based on polygon selections.' },
-  { name: 'graph.route_through_array', doc: 'simple example of how to use the mcp and mcp_geometric classes shortest path', summary: 'Find minimum-cost path through an N-D array.' },
-  { name: 'io.imread', doc: 'load an image from file or buffer netpbm bmp pgm ppm', summary: 'Load an image from file or byte buffer.' },
-  { name: 'io.imsave', doc: 'save an image to file or buffer netpbm bmp pgm ppm', summary: 'Save an image to file or byte buffer.' },
-  { name: 'io.concatenate_images', doc: 'concatenate all images in the image collection into an array', summary: 'Concatenate all images in the collection into an array.' },
-  { name: 'measure.label', doc: 'label connected regions of an integer array components', summary: 'Label connected regions of an integer array.' },
-  { name: 'measure.regionprops', doc: 'measure properties of labeled image regions', summary: 'Measure properties of labeled image regions.' },
-  { name: 'metrics.structural_similarity', doc: 'compute the mean structural similarity index ssim between two images', summary: 'Compute the mean structural similarity index between two images.' },
-  { name: 'morphology.binary_erosion', doc: 'return fast binary morphological erosion of an image', summary: 'Return fast binary morphological erosion of an image.' },
-  { name: 'morphology.skeletonize', doc: 'compute the skeleton of a binary image thinning', summary: 'Compute the skeleton of a binary image.' },
-  { name: 'registration.phase_cross_correlation', doc: 'efficient subpixel image translation registration by cross-correlation fft', summary: 'Efficient subpixel image translation registration by cross-correlation.' },
-  { name: 'restoration.denoise_tv_chambolle', doc: 'perform total-variation denoising on n-dimensional images', summary: 'Perform total-variation denoising on n-dimensional images.' },
-  { name: 'segmentation.watershed', doc: 'find watershed basins in image flooded from given markers', summary: 'Find watershed basins in image flooded from given markers.' },
-  { name: 'segmentation.slic', doc: 'segments image using k-means clustering in color space superpixels', summary: 'Segments image using k-means clustering in Color-(x,y,z) space.' },
-  { name: 'transform.resize', doc: 'resize image to match a certain size interpolation', summary: 'Resize image to match a certain size.' },
-  { name: 'transform.radon', doc: 'calculate the radon transform of an image given specified projection angles', summary: 'Calculate the radon transform of an image.' },
-  { name: 'util.compare_images', doc: 'return an image showing the differences between two images diff blend checkerboard', summary: 'Return an image showing the differences between two images.' },
-  { name: 'util.crop', doc: 'crop array ar by crop_width along each dimension', summary: 'Crop array ar by crop_width along each dimension.' },
-  { name: 'util.dtype_limits', doc: 'return intensity limits i.e. min max tuple of the image dtype', summary: 'Return intensity limits (min, max) of the image dtype.' },
-  { name: 'util.img_as_bool', doc: 'convert an image to boolean format', summary: 'Convert an image to boolean format.' },
-  { name: 'util.img_as_float', doc: 'convert an image to floating point format', summary: 'Convert an image to floating point format.' },
-  { name: 'util.img_as_float32', doc: 'convert an image to single-precision floating point format', summary: 'Convert an image to single-precision floating point format.' },
-  { name: 'util.img_as_float64', doc: 'convert an image to double-precision floating point format', summary: 'Convert an image to double-precision floating point format.' },
-  { name: 'util.img_as_int', doc: 'convert an image to 16-bit signed integer format', summary: 'Convert an image to 16-bit signed integer format.' },
-  { name: 'util.img_as_ubyte', doc: 'convert an image to unsigned byte format uint8', summary: 'Convert an image to unsigned byte format.' },
-  { name: 'util.img_as_uint', doc: 'convert an image to 16-bit unsigned integer format', summary: 'Convert an image to 16-bit unsigned integer format.' },
-  { name: 'util.invert', doc: 'invert an image complement', summary: 'Invert an image.' },
-  { name: 'util.label_points', doc: 'assign unique integer labels to coordinates on an image mask', summary: 'Assign unique integer labels to coordinates on an image mask.' },
-  { name: 'util.lookfor', doc: 'do a keyword search on scikit-image docstrings and print results', summary: 'Do a keyword search on scikit-image docstrings.' },
-  { name: 'util.map_array', doc: 'map values from input array from input_vals to output_vals', summary: 'Map values from input array from input_vals to output_vals.' },
-  { name: 'util.montage', doc: 'create a montage of several single- or multichannel images grid', summary: 'Create a montage of several single- or multichannel images.' },
-  { name: 'util.random_noise', doc: 'function to add random noise of various types to a floating-point image', summary: 'Add random noise of various types to an image.' },
-  { name: 'util.regular_grid', doc: 'find n_points regularly spaced along ar_shape', summary: 'Find n_points regularly spaced along ar_shape.' },
-  { name: 'util.regular_seeds', doc: 'return an image with regularly spaced seed points', summary: 'Return an image with regularly spaced seed points.' },
-  { name: 'util.slice_along_axes', doc: 'slice an image along given axes', summary: 'Slice an image along given axes.' },
-  { name: 'util.unique_rows', doc: 'return a matrix with the unique rows of a 2d array', summary: 'Return a matrix with the unique rows of a 2D array.' },
-  { name: 'util.view_as_blocks', doc: 'block view of the input n-dimensional array', summary: 'Block view of the input n-dimensional array.' },
-  { name: 'util.view_as_windows', doc: 'rolling window view of the input n-dimensional array', summary: 'Rolling window view of the input n-dimensional array.' },
-  { name: 'util.apply_parallel', doc: 'map a function in parallel across an array using overlapping chunks', summary: 'Map a function across an array using overlapping chunks.' },
-];
 
 function sampleNormalArray(n: number, mean: number, std: number, rng: () => number): Float64Array {
   const out = new Float64Array(n);
@@ -231,48 +139,6 @@ function lgamma(z: number): number {
     ser += cof[j] / y;
   }
   return -tmp + Math.log(2.5066282746310005 * ser / x);
-}
-
-function defaultChunks(shape: readonly number[], workers: number): number[][] {
-  const subdivisions = Math.max(1, Math.ceil(Math.pow(workers, 1.0 / Math.max(1, shape.length))));
-  const chunks: number[][] = [];
-  let used = 1;
-  for (const length of shape) {
-    const regular = Math.floor(length / subdivisions);
-    const remainder = length % subdivisions;
-    if (used < workers && regular > 0) {
-      const part: number[] = [];
-      for (let i = 0; i < subdivisions - 1; ++i) part.push(regular);
-      part.push(regular + remainder);
-      chunks.push(part);
-    } else {
-      chunks.push([length]);
-    }
-    used *= subdivisions;
-  }
-  return chunks;
-}
-
-function reflectCoord(idx: number, len: number, mode: string): number {
-  if (len <= 1) return 0;
-  if (mode === 'nearest' || mode === 'edge') {
-    return Math.max(0, Math.min(len - 1, idx));
-  }
-  if (mode === 'wrap' || mode === 'periodic') {
-    const r = idx % len;
-    return r < 0 ? r + len : r;
-  }
-  if (mode === 'mirror') {
-    const period = 2 * (len - 1);
-    let r = idx % period;
-    if (r < 0) r += period;
-    return r < len ? r : period - r;
-  }
-  // 'reflect' / 'symmetric'
-  const period = 2 * len;
-  let r = idx % period;
-  if (r < 0) r += period;
-  return r < len ? r : period - 1 - r;
 }
 
 export function createUtilModule(mod: SlimCVWasmModule) {
@@ -936,223 +802,8 @@ export function createUtilModule(mod: SlimCVWasmModule) {
     );
   }
 
-  function lookfor(what: string): string {
-    const words = String(what).toLowerCase().split(/\s+/).filter(Boolean);
-    if (words.length === 0) return '';
-    const [first, ...rest] = words;
-    const hits: Array<[number, string]> = [];
-    for (const entry of LOOKFOR_INDEX) {
-      const normalized = `${entry.name.toLowerCase()} ${entry.doc}`;
-      if (normalized.includes(first) && rest.every((w) => normalized.includes(w))) {
-        let score = -entry.name.length * 5 - (entry.name.split('.').length - 1) * 10 + 1000;
-        for (const w of words) {
-          if (entry.summary.toLowerCase().includes(w)) score += 200;
-          if (entry.name.toLowerCase().includes(w)) score += 30;
-        }
-        hits.push([score, `${entry.name}\n    ${entry.summary}`]);
-      }
-    }
-    hits.sort((a, b) => b[0] - a[0]);
-    const heading = `Search results for '${words.join(' ')}'`;
-    const lines = [heading, '-'.repeat(heading.length)];
-    if (hits.length === 0) {
-      lines.push('Nothing found.');
-    } else {
-      for (const [, summary] of hits) lines.push(summary);
-    }
-    const output = lines.join('\n');
-    console.log(output);
-    return output;
-  }
-
-  function apply_parallel(
-    fn: (block: NDArray, ...args: any[]) => ArrayLikeInput,
-    array: ArrayLikeInput,
-    chunks: number | readonly number[] | readonly (readonly number[])[] | null = null,
-    depth: number | readonly number[] = 0,
-    mode: BorderMode | 'symmetric' | null = null,
-    extra_arguments: readonly any[] = [],
-    extra_keywords: Record<string, any> | null = null,
-    options?: ApplyParallelOptions,
-  ): NDArray {
-    let chunkSpec = chunks;
-    let depthSpec = depth;
-    let borderMode = mode;
-    let extraArgs = extra_arguments;
-    let extraKw = extra_keywords;
-    let outDtype = options?.dtype ?? null;
-    let channelAxis = options?.channel_axis ?? null;
-
-    if (
-      typeof chunks === 'object' &&
-      chunks !== null &&
-      !Array.isArray(chunks)
-    ) {
-      const opts = chunks as ApplyParallelOptions;
-      chunkSpec = opts.chunks ?? null;
-      depthSpec = opts.depth ?? 0;
-      borderMode = opts.mode ?? null;
-      extraArgs = opts.extra_arguments ?? [];
-      extraKw = opts.extra_keywords ?? null;
-      outDtype = opts.dtype ?? null;
-      channelAxis = opts.channel_axis ?? null;
-    }
-
-    const arr = asNDArray(array);
-    const ndim = arr.ndim;
-    const normChannelAxis = channelAxis !== null && channelAxis !== undefined
-      ? ((channelAxis % ndim) + ndim) % ndim
-      : null;
-
-    let chunkSizes: number[][];
-    if (chunkSpec === null || chunkSpec === undefined) {
-      const workers = Math.max(1, mod.getNumThreads?.() ?? 4);
-      if (normChannelAxis === null) {
-        chunkSizes = defaultChunks(arr.shape, workers);
-      } else {
-        const spatialShape = arr.shape.filter((_, idx) => idx !== normChannelAxis);
-        const spatialChunks = defaultChunks(spatialShape, workers);
-        chunkSizes = [
-          ...spatialChunks.slice(0, normChannelAxis),
-          [arr.shape[normChannelAxis]],
-          ...spatialChunks.slice(normChannelAxis),
-        ];
-      }
-    } else if (typeof chunkSpec === 'number') {
-      chunkSizes = arr.shape.map((len, ax) => {
-        if (ax === normChannelAxis) return [len];
-        const parts: number[] = [];
-        let rem = len;
-        while (rem > 0) {
-          const take = Math.min(rem, chunkSpec);
-          parts.push(take);
-          rem -= take;
-        }
-        return parts;
-      });
-    } else if (Array.isArray(chunkSpec) && typeof chunkSpec[0] === 'number') {
-      const cNums = [...(chunkSpec as readonly number[])];
-      if (normChannelAxis !== null && cNums.length === ndim - 1) {
-        cNums.splice(normChannelAxis, 0, arr.shape[normChannelAxis]);
-      }
-      chunkSizes = arr.shape.map((len, ax) => {
-        const sz = cNums[ax];
-        const parts: number[] = [];
-        let rem = len;
-        while (rem > 0) {
-          const take = Math.min(rem, sz);
-          parts.push(take);
-          rem -= take;
-        }
-        return parts;
-      });
-    } else {
-      chunkSizes = (chunkSpec as readonly (readonly number[])[]).map((p) => [...p]);
-    }
-
-    let depthPerAxis: number[];
-    if (typeof depthSpec === 'number') {
-      depthPerAxis = Array.from({ length: ndim }, (_, ax) => (ax === normChannelAxis ? 0 : depthSpec));
-    } else {
-      depthPerAxis = [...depthSpec];
-      if (normChannelAxis !== null && depthPerAxis.length === ndim - 1) {
-        depthPerAxis.splice(normChannelAxis, 0, 0);
-      }
-    }
-    const resolvedMode = borderMode ?? 'reflect';
-
-    const chunkStarts: number[][] = chunkSizes.map((axisChunks) => {
-      const starts: number[] = [];
-      let pos = 0;
-      for (const sz of axisChunks) {
-        starts.push(pos);
-        pos += sz;
-      }
-      return starts;
-    });
-
-    const totalTiles = chunkSizes.reduce((acc, axisChunks) => acc * axisChunks.length, 1);
-    let outputArr: NDArray | null = null;
-    const multiCoord = new Array<number>(ndim).fill(0);
-
-    for (let tileIdx = 0; tileIdx < totalTiles; ++tileIdx) {
-      let rem = tileIdx;
-      for (let d = ndim - 1; d >= 0; --d) {
-        const nChunks = chunkSizes[d].length;
-        multiCoord[d] = rem % nChunks;
-        rem = Math.floor(rem / nChunks);
-      }
-
-      const paddedShape = new Array<number>(ndim);
-      const coreShape = new Array<number>(ndim);
-      const coreStarts = new Array<number>(ndim);
-      for (let d = 0; d < ndim; ++d) {
-        const cLen = chunkSizes[d][multiCoord[d]];
-        coreStarts[d] = chunkStarts[d][multiCoord[d]];
-        coreShape[d] = cLen;
-        paddedShape[d] = cLen + 2 * depthPerAxis[d];
-      }
-
-      const tileSize = paddedShape.reduce((a, b) => a * b, 1);
-      const tileBuf = allocTypedArray(arr.dtype, tileSize);
-      const tileCoord = new Array<number>(ndim).fill(0);
-      for (let i = 0; i < tileSize; ++i) {
-        let outsideConst = false;
-        let srcOff = 0;
-        for (let d = 0; d < ndim; ++d) {
-          const globalIdx = coreStarts[d] - depthPerAxis[d] + tileCoord[d];
-          if (resolvedMode === 'constant' && (globalIdx < 0 || globalIdx >= arr.shape[d])) {
-            outsideConst = true;
-            break;
-          }
-          const clamped = reflectCoord(globalIdx, arr.shape[d], resolvedMode);
-          srcOff += clamped * arr.strides[d];
-        }
-        (tileBuf as any)[i] = outsideConst ? 0 : (arr.data as any)[srcOff];
-        for (let d = ndim - 1; d >= 0; --d) {
-          if (++tileCoord[d] < paddedShape[d]) break;
-          tileCoord[d] = 0;
-        }
-      }
-
-      const tileND = new NDArray(tileBuf, paddedShape, arr.dtype);
-      const callArgs = [...extraArgs];
-      if (extraKw && Object.keys(extraKw).length > 0) {
-        callArgs.push(extraKw);
-      }
-      let tileOut = asNDArray(fn(tileND, ...callArgs));
-      if (outDtype && tileOut.dtype !== outDtype) {
-        tileOut = tileOut.astype(outDtype);
-      }
-      if (!outputArr) {
-        outputArr = NDArray.zeros(arr.shape, outDtype ?? tileOut.dtype);
-      }
-
-      // Copy interior [depth, depth + coreShape) into outputArr at coreStarts
-      const coreCount = coreShape.reduce((a, b) => a * b, 1);
-      const cCoord = new Array<number>(ndim).fill(0);
-      for (let i = 0; i < coreCount; ++i) {
-        let srcOff = 0;
-        let dstOff = 0;
-        for (let d = 0; d < ndim; ++d) {
-          srcOff += (cCoord[d] + depthPerAxis[d]) * tileOut.strides[d];
-          dstOff += (coreStarts[d] + cCoord[d]) * outputArr.strides[d];
-        }
-        (outputArr.data as any)[dstOff] = (tileOut.data as any)[srcOff];
-        for (let d = ndim - 1; d >= 0; --d) {
-          if (++cCoord[d] < coreShape[d]) break;
-          cCoord[d] = 0;
-        }
-      }
-    }
-
-    return outputArr ?? NDArray.zeros(arr.shape, outDtype ?? arr.dtype);
-  }
-
   return {
     FailedEstimationAccessError,
-    PendingSkimage2Change,
-    apply_parallel,
     compare_images,
     crop,
     dtype_limits,
@@ -1165,7 +816,6 @@ export function createUtilModule(mod: SlimCVWasmModule) {
     img_as_uint,
     invert,
     label_points,
-    lookfor,
     map_array,
     montage,
     random_noise,

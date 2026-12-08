@@ -285,17 +285,11 @@ def test_no_shadowed_top_level_definitions_in_python_scripts():
 def test_api_spec_minimal_tree_and_locators():
     spec = json.loads((ROOT / "spec" / "api.json").read_text(encoding="utf-8"))
     entries = spec["entries"]
-    assert len(entries) == 477
-
-    py_entries = [e for e in entries if "python" in e.get("surfaces", ())]
-    wasm_only = [e for e in entries if "python" not in e.get("surfaces", ())]
-    assert len(py_entries) == 444
-    assert len(wasm_only) == 33
-    for e in wasm_only:
-        assert e.get("surfaces") == ["wasm"], e["api"]
-        assert e.get("python_omission_reason"), e["api"]
+    assert len(entries) == 434
+    assert not (ROOT / "python" / "slimcv" / "_data_assets").exists()
 
     for e in entries:
+        assert "surfaces" not in e and "python_omission_reason" not in e, e["api"]
         for key in ("parity_test", "benchmark"):
             loc = e.get(key)
             if loc is None:
@@ -321,7 +315,7 @@ def test_api_spec_minimal_tree_and_locators():
             if m_cls:
                 stub_apis.add(f"{mod_name}.{m_cls.group(1)}")
 
-    expected_apis = {e["api"] for e in py_entries}
+    expected_apis = {e["api"] for e in entries}
     assert stub_apis == expected_apis
 
     heavy_re = re.compile(

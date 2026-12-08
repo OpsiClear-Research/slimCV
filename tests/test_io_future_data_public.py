@@ -1,5 +1,4 @@
-"""Standalone tests for slimcv.io, slimcv.future, and bundled offline slimcv.data."""
-import hashlib
+"""Standalone tests for slimcv.io, slimcv.future, and procedural slimcv.data."""
 import io as pyio
 import os
 import subprocess
@@ -13,36 +12,23 @@ import slimcv
 from slimcv import data, future, io
 
 
-OFFLINE_ASSETS = (
-    ("brick", (512, 512), np.uint8, "664a145c5253f0d66db1a12776785f0ea35a44cc7447ffc933f6d6118dc58643"),
-    ("camera", (512, 512), np.uint8, "5cb24482a53416f99052258be2b1ee38cd31c559a70c8a8b321cba231b332e21"),
-    ("chelsea", (300, 451, 3), np.uint8, "416b729128bfb2c3d1eb69bf9b1734a796293abc17939267b2dc94f8a5784031"),
-    ("cat", (300, 451, 3), np.uint8, "416b729128bfb2c3d1eb69bf9b1734a796293abc17939267b2dc94f8a5784031"),
-    ("clock", (300, 400), np.uint8, "ad313afa739ea86c00ce55d190f1fa284c1982e9bc70eb4c9b21ac29c5c7a85c"),
-    ("coffee", (400, 600, 3), np.uint8, "0ce2b51640b9c95f19617f03eabf40c3f0368589cc1ee1190b70966165ac184f"),
-    ("grass", (512, 512), np.uint8, "b18dae4c68bf850a7a7b28a29d1846c76be890665117b57fd125fe29c4d4ede6"),
-    ("gravel", (512, 512), np.uint8, "3d51ad45f789cd8b98534b7af6bce774e499ead45421135afd757358c7230009"),
-    ("horse", (328, 400), np.bool_, "1c40c41499d11d4864907189c6d278bf0cb47e7dbf889ae1f5fb0359659a24ab"),
-    ("text", (172, 448), np.uint8, "6705caed21e6281799a52591c27498da5526cace39f2b6af3141b2ff11e2e517"),
-)
+def test_io_optional_local_assets_roundtrip(tmp_path):
+    assets_dir = Path(__file__).resolve().parents[1] / "build" / "test-assets"
+    camera_path = assets_dir / "camera.gray"
+    chelsea_path = assets_dir / "chelsea.rgb"
+    if not camera_path.is_file() or not chelsea_path.is_file():
+        pytest.skip("Optional local sample assets not present under build/test-assets")
 
+    camera = np.fromfile(camera_path, dtype=np.uint8).reshape(512, 512)
+    chelsea = np.fromfile(chelsea_path, dtype=np.uint8).reshape(300, 451, 3)
 
-@pytest.mark.parametrize("name,shape,dtype,digest", OFFLINE_ASSETS)
-def test_offline_data_loaders(name, shape, dtype, digest):
-    loader = getattr(data, name)
-    arr = loader()
-    assert isinstance(arr, np.ndarray)
-    assert arr.shape == shape
-    assert arr.dtype == np.dtype(dtype)
-    assert arr.flags.c_contiguous
-    assert hashlib.sha256(arr.tobytes()).hexdigest() == digest
-    arr_copy = arr.copy()
-    arr.fill(0)
-    assert np.array_equal(loader(), arr_copy)
+    cam_bmp = tmp_path / "camera.bmp"
+    io.imsave(cam_bmp, camera, check_contrast=False)
+    np.testing.assert_array_equal(io.imread(cam_bmp), camera)
 
-
-def test_cat_matches_chelsea():
-    np.testing.assert_array_equal(data.cat(), data.chelsea(), strict=True)
+    cat_ppm = tmp_path / "chelsea.ppm"
+    io.imsave(cat_ppm, chelsea, check_contrast=False)
+    np.testing.assert_array_equal(io.imread(cat_ppm), chelsea)
 
 
 def test_io_bmp_netpbm_npy_roundtrip(tmp_path):
@@ -173,8 +159,7 @@ sys.meta_path.insert(0, BlockHeavy())
 
 import numpy as np
 import slimcv
-assert slimcv.data.camera().shape == (512, 512)
-assert slimcv.data.horse().dtype == np.bool_
+assert slimcv.data.checkerboard().shape == (200, 200)
 p = sys.argv[1] + '/sample.bmp'
 img = np.arange(48, dtype=np.uint8).reshape(4, 4, 3)
 slimcv.io.imsave(p, img, check_contrast=False)

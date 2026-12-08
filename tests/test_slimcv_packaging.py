@@ -207,26 +207,16 @@ def test_api_spec_matches_the_public_namespace_and_registries():
     assert spec_path.is_file()
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     entries = {entry["api"]: entry for entry in spec["entries"]}
-    assert len(spec["entries"]) == len(entries) == 477
-
-    py_entries = {api: entry for api, entry in entries.items() if "python" in entry.get("surfaces", ())}
-    wasm_only = {api: entry for api, entry in entries.items() if "python" not in entry.get("surfaces", ())}
-    assert len(py_entries) == 444
-    assert len(wasm_only) == 33
+    assert len(spec["entries"]) == len(entries) == 434
 
     modules = {name: import_module(f"slimcv.{name}") for name in spec["modules"]}
-    for api, entry in wasm_only.items():
-        mod_name, obj_name = api.rsplit(".", 1)
-        assert not hasattr(modules[mod_name], obj_name), f"WASM-only API unexpectedly exposed in Python: {api}"
-        assert entry.get("python_omission_reason"), f"Missing python_omission_reason on {api}"
-
-    assert {api.rsplit(".", 1)[0] for api in py_entries} == set(modules)
+    assert {api.rsplit(".", 1)[0] for api in entries} == set(modules)
     functions = set(native_functions())
     classes = set(native_classes()) | set(class_metadata_providers())
-    assert {api for api, entry in py_entries.items() if entry["kind"] == "callable"} == functions
-    assert {api for api, entry in py_entries.items() if entry["kind"] == "class"} == classes
+    assert {api for api, entry in entries.items() if entry["kind"] == "callable"} == functions
+    assert {api for api, entry in entries.items() if entry["kind"] == "class"} == classes
 
-    for api, entry in py_entries.items():
+    for api, entry in entries.items():
         module, name = api.rsplit(".", 1)
         value = getattr(modules[module], name)
         assert callable(value), api
