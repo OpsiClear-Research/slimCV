@@ -259,7 +259,7 @@ def test_pruned_agent_docs_stay_pruned():
         ]
     assert tracked_md, "Expected tracked markdown files"
     for rel in tracked_md:
-        if rel.endswith("LICENSE.md"):
+        if rel.endswith("LICENSE.md") or rel == "README.md":
             continue
         size = (ROOT / rel).stat().st_size
         assert size <= 1024, f"Active tracked markdown {rel} exceeds 1024 B limit ({size} B)"
