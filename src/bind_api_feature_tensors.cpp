@@ -147,8 +147,11 @@ object tensor(object image, object sigma, object mode, double cval, std::string 
         throw nb::value_error(("order " + order + " is invalid. Must be either \"rc\" or \"xy\"").c_str());
     if (a.dtype().kind() == 'c')
         floating(a);
-    if (a.dtype().char_() == 'g')
-        throw std::runtime_error("array type dtype('float64') not supported");
+    if (a.dtype().char_() == 'g') {
+        if (a.itemsize() == 8)
+            throw std::runtime_error("array type dtype('float64') not supported");
+        a = contiguous(a, NPY_DOUBLE);
+    }
     if (PyArray_Check(sigma.ptr()) && !sb::as_array(sigma).ndim())
         throw nb::type_error("iteration over a 0-d array");
     axes(sigma, int(a.ndim()), "sigma must have as many elements as image has axes");
@@ -274,15 +277,16 @@ object response(object image, object sigma, int method, object param) {
         if (method == 2)
             return ((a + c) - n.attr("sqrt")(n.attr("square")(a - c) + nb::int_(4) * n.attr("square")(b))) /
                    nb::int_(2);
-        auto det = a * c - n.attr("square")(b), tr = a + c;
+        auto det = a * c - (b * b), tr = a + c;
         if (method == 0)
-            return det - param * n.attr("square")(tr);
+            return det - param * (tr * tr);
         if (method == 1)
             return nb::int_(2) * det / (tr + param);
         auto w = np().attr("zeros_like")(image, "dtype"_a = a.attr("dtype")), q = w.attr("copy")();
         auto mask = np().attr("not_equal")(tr, 0);
         w[mask] = det[mask] / tr[mask];
-        q[mask] = nb::int_(4) * det[mask] / n.attr("square")(tr[mask]);
+        auto trm = tr[mask];
+        q[mask] = nb::int_(4) * det[mask] / (trm * trm);
         return nb::make_tuple(w, q);
     }
     if (method == 3)
@@ -299,8 +303,11 @@ object kitchen(object image, object mode, double cval) {
     }
     if (a.dtype().kind() == 'c')
         throw nb::value_error("complex valued input is not supported");
-    if (a.dtype().char_() == 'g')
-        throw std::runtime_error("array type dtype('float64') not supported");
+    if (a.dtype().char_() == 'g') {
+        if (a.itemsize() == 8)
+            throw std::runtime_error("array type dtype('float64') not supported");
+        a = contiguous(a, NPY_DOUBLE);
+    }
     auto modes = borders(mode, 2);
     object result = core().attr("kitchen_rosenfeld")(a, modes, cval);
     if (result.is_none()) {

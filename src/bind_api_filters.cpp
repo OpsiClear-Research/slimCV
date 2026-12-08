@@ -351,7 +351,11 @@ object median(object image, object footprint, object out, object mode, object cv
         result = n.attr("array")(a, target, "copy"_a = true);
     else {
         auto source = native(a);
-        dtype work = target.num() == NPY_HALF ? dtype::of<float>() : nb::cast<dtype>(target.attr("newbyteorder")("="));
+        if (source.dtype().num() == NPY_LONGDOUBLE && source.itemsize() > 8)
+            source = contiguous(source, NPY_DOUBLE);
+        dtype work = target.num() == NPY_HALF ? dtype::of<float>()
+            : (target.num() == NPY_LONGDOUBLE && target.itemsize() > 8) ? dtype::of<double>()
+            : nb::cast<dtype>(target.attr("newbyteorder")("="));
         int64_t integer = 0;
         double constant = number(cval);
         if (fast) {

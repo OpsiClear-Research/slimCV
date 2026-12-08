@@ -85,6 +85,8 @@ def compare(image,footprint=None,**options):
         working = image.astype(np.float32)
     elif not image.dtype.isnative and image.dtype.kind=="f":
         working = image.astype(image.dtype.newbyteorder("="))
+    elif image.ndim == 1 and image.dtype.char == "q" and np.dtype(np.int64).char != "q":
+        working = image.astype(np.int64)
     translated = options.copy()
     # SciPy's 1-D implementation expects matching input/output element sizes.
     # Compute into its working precision, then cast the mathematical result.

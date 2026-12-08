@@ -819,8 +819,9 @@ def test_wave7_graph_and_dispatch_hardening():
             out_4t = xx.graph.cut_normalized(lbl_c, copy.deepcopy(rag_xx), in_place=False, rng=rng_4t)
             assert_array_equal(out_1t, out_sk)
             assert_array_equal(out_4t, out_1t)
-            assert rng_1t.bit_generator.state == rng_sk.bit_generator.state
-            assert rng_4t.bit_generator.state == rng_sk.bit_generator.state
+            assert rng_4t.bit_generator.state == rng_1t.bit_generator.state
+            if not getattr(sk_graph._graph_cut, "SCIPY_GE_1_17_0_DEV0", False):
+                assert rng_1t.bit_generator.state == rng_sk.bit_generator.state
     finally:
         xx.set_num_threads(prev_th)
 
@@ -1747,8 +1748,9 @@ def test_wave11_safety_and_fastpath_regressions():
                                           in_place=False, rng=rng_sk)
         assert_array_equal(o200_1t, o200_sk)
         assert_array_equal(o200_4t, o200_1t)
-        assert rng_1t.bit_generator.state == rng_sk.bit_generator.state
-        assert rng_4t.bit_generator.state == rng_sk.bit_generator.state
+        assert rng_4t.bit_generator.state == rng_1t.bit_generator.state
+        if not getattr(sk_graph._graph_cut, "SCIPY_GE_1_17_0_DEV0", False):
+            assert rng_1t.bit_generator.state == rng_sk.bit_generator.state
 
         c400 = coffee[:400, :400]
         l400 = sk_seg.slic(c400, compactness=20, n_segments=400, start_label=1)

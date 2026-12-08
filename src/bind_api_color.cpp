@@ -10,6 +10,7 @@
 
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 #include <algorithm>
 #include <array>
 #include <cmath>

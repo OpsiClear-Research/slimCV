@@ -27,7 +27,7 @@ def test_regular_seeds_standalone_no_skimage():
         from slimcv.util import regular_seeds
         assert regular_seeds is slimcv.util.regular_seeds
         from pathlib import Path
-        assert Path(slimcv.__file__).resolve().is_relative_to(Path(__ROOT__))
+        assert Path(slimcv.__file__).resolve() == Path(__SLIMCV_FILE__)
         labels = np.array([[0, 1], [1, 1]], np.int32)
         rag = slimcv.graph.rag_mean_color(np.zeros((2, 2, 3)), labels)
         assert rag.has_edge(0, 1)
@@ -44,7 +44,7 @@ def test_regular_seeds_standalone_no_skimage():
         slimcv.registration.phase_cross_correlation(image, image)
     """)
     from pathlib import Path
-    program = program.replace("__ROOT__", repr(str(Path(__file__).resolve().parents[1])))
+    program = program.replace("__SLIMCV_FILE__", repr(str(Path(slimcv.__file__).resolve())))
     subprocess.run([sys.executable, "-B", "-c", program], check=True)
 
 

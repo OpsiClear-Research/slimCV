@@ -6,7 +6,7 @@ std::vector<array> image_derivatives(array, int, double);
 namespace {
 array peak_image(object im) {
     auto a = packed(im);
-    if (a.dtype().char_() == 'g')
+    if (a.dtype().char_() == 'g' && a.itemsize() == 8)
         throw std::runtime_error("array type dtype('float64') not supported");
     if (a.dtype().num() != NPY_UINT8 && a.dtype().num() != NPY_FLOAT && a.dtype().num() != NPY_DOUBLE)
         a = contiguous(a, NPY_DOUBLE);
@@ -70,7 +70,7 @@ object peaks(object im, int distance, object absolute, object relative, object e
              double cap, object footprint, object labels, double per_label, double p, bool corner) {
     auto a = packed(im);
     if (a.dtype().char_() == 'g')
-        throw std::runtime_error("array type dtype('float64') not supported");
+        throw std::runtime_error("array type " + nb::cast<std::string>(nb::repr(a.dtype())) + " not supported");
     a = canonical(a);
     auto n = np();
     std::vector<int> widths;
