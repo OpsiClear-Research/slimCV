@@ -128,4 +128,4 @@ kernelverify run
 - `python/slimcv/__init__.py` — Minimal Python wrapper exposing compiled submodules
 - `wasm/scripts/build.sh` — Emscripten C++20/SIMD128/pthreads build & TypeScript wrapper
 - `formal/run_formal.py` & [kernelverify.toml](kernelverify.toml) — Lean 4 proofs, Z3 LLVM-IR checks, and performance gates
-- [Third-Party Notices](third_party/README.md) · [License (BSD-3-Clause)](LICENSE)
+- **License & Attribution:** SlimCV is licensed under **Apache-2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE)). Upstream API interfaces (`scikit-image 0.26.0`), vendored `pocketfft`, and reference notices retain their original BSD/MIT licenses under [third_party/README.md](third_party/README.md).

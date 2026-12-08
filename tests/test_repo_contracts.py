@@ -148,15 +148,18 @@ def test_vendor_provenance_and_license_packaging():
             assert s in text, f"Missing notice substring {s!r} in {rel}"
 
     pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproj["project"]["license"] == "Apache-2.0"
     lic_files = set(pyproj["project"]["license-files"])
-    assert {"LICENSE", "third_party/pocketfft/LICENSE.md", "third_party/scikit-image-LICENSE.txt",
+    assert {"LICENSE", "NOTICE", "third_party/pocketfft/LICENSE.md", "third_party/scikit-image-LICENSE.txt",
             "third_party/numpy-LICENSE.txt", "third_party/scipy-ndimage-LICENSE.txt"} <= lic_files
 
     cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "NOTICE" in cmake_text
     assert "third_party/pocketfft/LICENSE.md" in cmake_text
     assert "third_party/scikit-image-LICENSE.txt" in cmake_text
 
     wasm_build = (ROOT / "wasm" / "scripts" / "build.sh").read_text(encoding="utf-8")
+    assert "NOTICE" in wasm_build
     assert "pocketfft/LICENSE.md" in wasm_build
     assert "-LICENSE.txt" in wasm_build
 

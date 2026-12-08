@@ -1,0 +1,31 @@
+SlimCV
+Copyright 2026 OpsiClear Research / SlimCV contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+SlimCV implements compatible API interfaces and reference semantics derived
+from, or incorporates third-party software and test data from, the following
+projects, whose original permissive licenses (BSD-3-Clause, BSD-2-Clause, MIT)
+remain in full effect and are distributed under third_party/:
+
+- scikit-image 0.26.0 (API interface, compatibility contracts, and reference
+  behavior; BSD-3-Clause, BSD-2-Clause, MIT — including Karel Zuiderveld CLAHE
+  attribution): see third_party/scikit-image-LICENSE.txt
+
+- pocketfft (vendored FFT headers under third_party/pocketfft/,
+  https://github.com/scipy/pocketfft commit 9367142748fcc9696a1c9e5a99b76ed9897c9daa;
+  Max-Planck-Society, BSD-3-Clause): see third_party/pocketfft/LICENSE.md
+
+- NumPy and Intel SVML-derived math notices (array/dtype semantics and SVML
+  constants; BSD-3-Clause): see third_party/numpy-LICENSE.txt and
+  third_party/svml-LICENSE.txt
+
+- SciPy (scipy.ndimage, rank1d, and scipy.sparse reference behavior and notices;
+  BSD-3-Clause / MIT): see third_party/scipy-ndimage-LICENSE.txt,
+  third_party/scipy-rank1d-LICENSE.txt, and third_party/scipy-sparse-LICENSE.txt
+
+- LAPACK (linear algebra reference algorithms; Modified BSD):
+  see third_party/lapack-LICENSE.txt
+
+- Gaurav Sharma CIEDE2000 test data (tests/data/ciede2000-sharma.txt,
+  DOI 10.1002/col.20070)

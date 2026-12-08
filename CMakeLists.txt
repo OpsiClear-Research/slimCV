@@ -1082,7 +1082,7 @@ if(BUILD_TESTING)
     add_test(NAME graph_algebra_proof_native COMMAND test_graph_algebra_proof)
 endif()
 
-set(SLIMCV_LICENSE_FILES LICENSE third_party/scikit-image-LICENSE.txt third_party/svml-LICENSE.txt third_party/numpy-LICENSE.txt third_party/scipy-ndimage-LICENSE.txt third_party/scipy-rank1d-LICENSE.txt third_party/scipy-sparse-LICENSE.txt third_party/lapack-LICENSE.txt)
+set(SLIMCV_LICENSE_FILES LICENSE NOTICE third_party/scikit-image-LICENSE.txt third_party/svml-LICENSE.txt third_party/numpy-LICENSE.txt third_party/scipy-ndimage-LICENSE.txt third_party/scipy-rank1d-LICENSE.txt third_party/scipy-sparse-LICENSE.txt third_party/lapack-LICENSE.txt)
 install(FILES ${SLIMCV_LICENSE_FILES} DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/slimcv COMPONENT runtime)
 install(FILES third_party/pocketfft/LICENSE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/slimcv RENAME pocketfft-LICENSE.md COMPONENT runtime)
 

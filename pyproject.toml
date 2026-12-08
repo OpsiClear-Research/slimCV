@@ -8,9 +8,10 @@ version = "0.1.0"
 description = "C++20 image processing with AVX2, OpenMP, and lean Python bindings"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
-license = "BSD-3-Clause"
+license = "Apache-2.0"
 license-files = [
     "LICENSE",
+    "NOTICE",
     "third_party/lapack-LICENSE.txt",
     "third_party/numpy-LICENSE.txt",
     "third_party/pocketfft/LICENSE.md",

@@ -63,7 +63,7 @@ if compgen -G "$BUILD_DIR/slimcv*.worker.*" >/dev/null; then
   cp -f "$BUILD_DIR"/slimcv*.worker.* "$WASM_DIR/dist/"
 fi
 
-cp -f "$REPO_DIR/LICENSE" "$REPO_DIR/third_party/"*-LICENSE.txt "$WASM_DIR/dist/licenses/"
+cp -f "$REPO_DIR/LICENSE" "$REPO_DIR/NOTICE" "$REPO_DIR/third_party/"*-LICENSE.txt "$WASM_DIR/dist/licenses/"
 cp -f "$REPO_DIR/third_party/pocketfft/LICENSE.md" "$WASM_DIR/dist/licenses/pocketfft-LICENSE.md"
 
 cd "$WASM_DIR"
