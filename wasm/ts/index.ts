@@ -31,8 +31,6 @@ export { HeapNDArray, NDArray, asNDArray, translateWasmError };
 export type { AnyTypedArray, BorderMode, DTypeName, NDArrayInput, SlimCVWasmModule, WasmDType };
 
 export interface InitSlimCVOptions {
-  /** Base URL or path for bundled/downloaded datasets (passed to data module). */
-  assetBaseUrl?: string;
   /** Number of worker threads to configure on startup (default: keep 1; set >1 up to 4 for parallel dispatch). */
   numThreads?: number;
   /** Custom locateFile handler passed to Emscripten createSlimCVModule. */
@@ -105,7 +103,7 @@ export async function initSlimCV(options: InitSlimCVOptions = {}): Promise<SlimC
   }
 
   const color = createColorModule(mod);
-  const data = createDataModule(mod, { assetBaseUrl: options.assetBaseUrl });
+  const data = createDataModule(mod);
   const draw = createDrawModule(mod);
   const exposure = createExposureModule(mod);
   const feature = createFeatureModule(mod);

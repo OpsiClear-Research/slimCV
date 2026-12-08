@@ -7,10 +7,6 @@ import {
 } from '../ndarray.js';
 import { SlimCVWasmModule } from '../types.js';
 
-export interface DataModuleOptions {
-  assetBaseUrl?: string;
-}
-
 export interface BinaryBlobsOptions {
   length?: number;
   blob_size_fraction?: number;
@@ -20,7 +16,7 @@ export interface BinaryBlobsOptions {
   boundary_mode?: 'nearest' | 'wrap';
 }
 
-export function createDataModule(mod: SlimCVWasmModule, _options: DataModuleOptions = {}) {
+export function createDataModule(mod: SlimCVWasmModule) {
   function sha256Bytes(bytes: Uint8Array): string {
     const ptr = bytes.byteLength > 0 ? mod._malloc(bytes.byteLength) : 0;
     if (bytes.byteLength > 0 && !ptr) {

@@ -32,9 +32,10 @@ if [ -n "$WASM_OPT_BIN" ]; then
 fi
 
 emcmake cmake -S "$WASM_DIR" -B "$BUILD_DIR" -G Ninja
-cmake --build "$BUILD_DIR" -j"$(nproc)"
+BUILD_JOBS="${SLIMCV_WASM_BUILD_JOBS:-8}"
+cmake --build "$BUILD_DIR" -j"$BUILD_JOBS"
 
-mkdir -p "$WASM_DIR/dist/assets" "$WASM_DIR/dist/licenses"
+mkdir -p "$WASM_DIR/dist/licenses"
 cp -f "$BUILD_DIR/slimcv.mjs" "$WASM_DIR/dist/"
 
 if [ -n "$WASM_OPT_BIN" ]; then

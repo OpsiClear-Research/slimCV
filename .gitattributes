@@ -440,14 +440,4 @@ third_party/** -text
 # Preserve raw historical source identities on Windows checkouts.
 /.gitignore -text
 /LICENSE -text
-
-# Exact raw image bytes from admitted public data resources.
-python/slimcv/_data_assets/brick.gray binary
-python/slimcv/_data_assets/chelsea.rgb binary
-python/slimcv/_data_assets/clock.gray binary
-python/slimcv/_data_assets/grass.gray binary
-python/slimcv/_data_assets/gravel.gray binary
-python/slimcv/_data_assets/horse.bool binary
-python/slimcv/_data_assets/text.gray binary
-python/slimcv/_data_assets/camera.gray binary
-python/slimcv/_data_assets/coffee.rgb binary
+wasm/scripts/*.sh text eol=lf
