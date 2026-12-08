@@ -226,6 +226,37 @@ flowchart LR
     end
 ```
 
+## Speed Comparison vs. scikit-image
+
+Measured single-threaded (`1` thread on both sides, `OPENBLAS/MKL/OMP/BLIS_NUM_THREADS=1`), allocation-inclusive warmed Python calls on `256x256` inputs (`repeat=5`, Windows 11 x86-64 Intel AVX2, Python 3.13, NumPy 2.5.4, SciPy 1.18.1, `scikit-image 0.26.0`, pre-Wave-4 `v0.1.0` benchmark baseline). Across `395` measured functions from the current `434`-API surface: **`381` faster (`>= 1.0x`), `14` slower (`< 1.0x`), median `3.70x`, geometric mean `4.46x`** (`0.62x`–`706.93x`).
+
+| API (`256x256`, 1 thread) | Dtype | `scikit-image` 0.26.0 | SlimCV | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| `graph.rag_mean_color` | `float64` | 129.80 ms | 0.18 ms | **706.9x** |
+| `morphology.thin` | `uint8` | 136.85 ms | 1.33 ms | **103.3x** |
+| `restoration.unwrap_phase` | `float64` | 13.80 ms | 0.18 ms | **76.2x** |
+| `transform.hough_circle_peaks` | `float64` | 490.97 ms | 6.49 ms | **75.6x** |
+| `exposure.equalize_hist` | `uint8` | 2.41 ms | 0.035 ms | **68.5x** |
+| `graph.pixel_graph` | `float64` | 19.72 ms | 0.31 ms | **62.9x** |
+| `graph.route_through_array` | `float64` | 11.34 ms | 0.58 ms | **19.6x** |
+| `filters.median` | `float64` | 7.21 ms | 0.40 ms | **18.0x** |
+| `metrics.hausdorff_distance` | `uint8` | 0.109 ms | 0.006 ms | **17.5x** |
+| `feature.hog` | `float64` | 31.67 ms | 2.52 ms | **12.6x** |
+| `morphology.reconstruction` | `float64` | 6.71 ms | 0.54 ms | **12.4x** |
+| `filters.sobel` | `float64` | 0.685 ms | 0.075 ms | **9.1x** |
+| `filters.gaussian` | `float64` | 0.592 ms | 0.080 ms | **7.4x** |
+| `registration.phase_cross_correlation` | `float64` | 1.68 ms | 0.32 ms | **5.3x** |
+| `transform.resize` | `float64` | 1.16 ms | 0.23 ms | **5.1x** |
+| `metrics.structural_similarity` | `float64` | 3.52 ms | 0.94 ms | **3.8x** |
+| `segmentation.watershed` | `float64` | 7.12 ms | 2.41 ms | **3.0x** |
+| `feature.canny` | `float64` | 8.23 ms | 3.46 ms | **2.4x** |
+| `color.rgb2lab` | `float64` | 9.82 ms | 4.68 ms | **2.1x** |
+| `segmentation.slic` | `float64` | 13.18 ms | 9.24 ms | **1.4x** |
+| `draw.polygon` *(micro-call)* | `float64` | 0.014 ms | 0.021 ms | 0.68x |
+| `util.slice_along_axes` *(micro-call)* | `float64` | 0.001 ms | 0.002 ms | 0.62x |
+
+> **Notes:** Results depend on CPU, image size, dtype, and thread count (`slimcv.set_num_threads`). Thin microsecond-scale helpers (`14 / 395` functions `< 1.0x`, such as `util.slice_along_axes` and `draw.polygon`) can be slower than pure-Python/NumPy calls due to binding dispatch overhead. Reproduce locally with `python benchmarks/run_slimcv_bench.py`.
+
 ## Verification & Testing
 
 ```bash
