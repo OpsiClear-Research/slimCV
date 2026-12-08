@@ -107,6 +107,125 @@ try {
 
 See [spec/api.json](spec/api.json) for exact signatures and test mappings.
 
+## Function & Class Graph
+
+### Module Pipeline & Example Functions
+
+```mermaid
+flowchart TB
+    subgraph Intake["Input, Synthetic Data & Utilities"]
+        IO["io (11)\nimread, imsave, ImageCollection"]
+        DATA["data (4)\ncheckerboard, binary_blobs, shepp_logan_phantom"]
+        UTIL["util (22)\ncrop, montage, view_as_windows, img_as_float64"]
+    end
+
+    subgraph Preprocess["Color, Exposure & Geometry"]
+        COLOR["color (41)\nrgb2gray, rgb2lab, rgb2hsv, label2rgb"]
+        EXPOSURE["exposure (10)\nequalize_hist, equalize_adapthist, adjust_gamma"]
+        TRANSFORM["transform (38)\nresize, warp, radon, hough_line, AffineTransform"]
+    end
+
+    subgraph Signal["Filtering, Restoration & Morphology"]
+        FILTERS["filters (99)\ngaussian, sobel, median, frangi, threshold_otsu"]
+        RESTORATION["restoration (17)\ndenoise_tv_chambolle, denoise_bilateral, richardson_lucy"]
+        MORPH["morphology (47)\nbinary_erosion, skeletonize, reconstruction, disk"]
+    end
+
+    subgraph Vision["Features, Registration & Segmentation"]
+        FEATURE["feature (40)\ncanny, corner_harris, ORB, SIFT, hog, peak_local_max"]
+        REG["registration (3)\nphase_cross_correlation, optical_flow_ilk, optical_flow_tvl1"]
+        SEG["segmentation (20) & future (5)\nslic, watershed, felzenszwalb, TrainableSegmenter"]
+    end
+
+    subgraph GraphMeasure["Graph, Measurement, Metrics & Drawing"]
+        GRAPH["graph (14)\nMCP, RAG, rag_mean_color, cut_normalized, pixel_graph"]
+        MEASURE["measure (35)\nlabel, regionprops, find_contours, marching_cubes, ransac"]
+        METRICS["metrics (10)\nstructural_similarity, hausdorff_distance, adapted_rand_error"]
+        DRAW["draw (18)\nline, polygon, disk, bezier_curve"]
+    end
+
+    IO --> COLOR
+    DATA --> COLOR
+    UTIL --> COLOR
+    COLOR --> EXPOSURE
+    COLOR --> FILTERS
+    COLOR --> RESTORATION
+    EXPOSURE --> FILTERS
+    TRANSFORM --> FILTERS
+    TRANSFORM --> REG
+    RESTORATION --> FILTERS
+    FILTERS --> MORPH
+    FILTERS --> FEATURE
+    FILTERS --> SEG
+    MORPH --> SEG
+    MORPH --> MEASURE
+    FEATURE --> REG
+    FEATURE --> TRANSFORM
+    FEATURE --> MEASURE
+    SEG --> GRAPH
+    SEG --> MEASURE
+    SEG --> COLOR
+    GRAPH --> SEG
+    GRAPH --> MEASURE
+    MEASURE --> METRICS
+    MEASURE --> DRAW
+    DRAW --> IO
+```
+
+### `slimcv.graph` Classes & Connected Functions
+
+All `slimcv.graph` classes and algorithms run natively in C++20 without `networkx` or `scipy.sparse`:
+
+```mermaid
+flowchart LR
+    subgraph MCPFamily["Minimum-Cost Path (C++ GraphPathsGrid)"]
+        GRID["GraphPathsGrid\nshape, strides, offsets, move_mask"]
+        MCP["MCP\nfind_costs, traceback, goal_reached"]
+        MCPG["MCP_Geometric\nEuclidean offset weighting"]
+        MCPC["MCP_Connect\ncreate_connection"]
+        MCPF["MCP_Flexible\ntravel_cost, examine_neighbor, update_node"]
+        RTA["route_through_array()"]
+        SP["shortest_path()"]
+
+        MCP -->|"lattice backend"| GRID
+        MCPG -->|"inherits"| MCP
+        MCPC -->|"inherits"| MCP
+        MCPF -->|"inherits"| MCP
+        RTA -->|"uses"| MCPG
+        RTA -->|"uses"| MCP
+        SP -->|"uses"| GRID
+    end
+
+    subgraph RAGFamily["Region Adjacency Graph (NetworkX-compatible)"]
+        RMC["rag_mean_color()"]
+        RB["rag_boundary()"]
+        RAG["RAG\nnodes, edges, degree, adj, merge_nodes, copy"]
+        VIEWS["NodeView / EdgeView / DegreeView"]
+        CT["cut_threshold()"]
+        CN["cut_normalized()"]
+        MH["merge_hierarchical()"]
+
+        RMC -->|"builds"| RAG
+        RB -->|"builds"| RAG
+        RAG -->|"exposes"| VIEWS
+        RAG -->|"partition"| CT
+        RAG -->|"spectral cut"| CN
+        RAG -->|"merge"| MH
+    end
+
+    subgraph SparseFamily["Sparse Pixel Graph (SciPy CSR-compatible)"]
+        PG["pixel_graph()"]
+        CSRA["csr_array\ndata, indptr, indices, shape, toarray"]
+        CSRM["csr_matrix"]
+        CP["central_pixel()"]
+
+        CSRM -->|"inherits"| CSRA
+        PG -->|"builds"| CSRM
+        PG -->|"builds"| CSRA
+        CSRA -->|"queried by"| CP
+    end
+```
+
 ## Verification & Testing
 
 ```bash
