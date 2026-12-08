@@ -2,6 +2,7 @@
 
 #include "slimcv/contrast.hpp"
 #include "slimcv/data_checkerboard.hpp"
+#include "slimcv/data_loaders_a.hpp"
 #include "slimcv/data_shepp_logan_phantom.hpp"
 #include "slimcv/gaussian_nd.hpp"
 #include <nanobind/stl/string.h>
@@ -9,7 +10,10 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <span>
+#include <vector>
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
@@ -247,6 +251,52 @@ std::string file_hash(nb::handle fname, const std::string& alg) {
     if (other.is_valid()) return nb::cast<std::string>(other.attr("hexdigest")());
     return alg == "sha256" ? sha256.finish() : sha512.finish();
 }
+std::filesystem::path resolve_asset_path(const char* filename) {
+    auto slimcv_mod = nb::module_::import_("slimcv");
+    if (nb::hasattr(slimcv_mod, "__file__") && !slimcv_mod.attr("__file__").is_none()) {
+        std::filesystem::path pkg_dir = std::filesystem::path(nb::cast<std::string>(slimcv_mod.attr("__file__"))).parent_path();
+        auto candidate = pkg_dir / "_data_assets" / filename;
+        if (std::filesystem::exists(candidate)) return candidate;
+    }
+    std::filesystem::path fallback = std::filesystem::path("python") / "slimcv" / "_data_assets" / filename;
+    if (std::filesystem::exists(fallback)) return fallback;
+    throw std::runtime_error(std::string("Bundled data asset not found: ") + filename);
+}
+
+b::array load_sample_asset(const char* filename, std::initializer_list<Py_ssize_t> shape, int typenum) {
+    std::size_t count = 1;
+    for (Py_ssize_t dim : shape) count *= static_cast<std::size_t>(dim);
+    const auto path = resolve_asset_path(filename);
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) throw std::runtime_error(std::string("Unable to open data asset: ") + path.string());
+    const auto file_size = input.tellg();
+    if (file_size < 0 || static_cast<std::size_t>(file_size) != count)
+        throw std::runtime_error(std::string("Unexpected data asset byte size for ") + filename);
+    std::vector<std::uint8_t> raw(count);
+    input.seekg(0, std::ios::beg);
+    if (!input.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(count)))
+        throw std::runtime_error(std::string("Failed reading data asset: ") + filename);
+    auto dt = nb::steal<b::dtype>(reinterpret_cast<PyObject*>(PyArray_DescrFromType(typenum)));
+    if (!dt.is_valid()) throw nb::python_error();
+    std::vector<Py_ssize_t> shape_vec(shape);
+    auto out = b::empty_c_array(dt, shape_vec.data(), static_cast<int>(shape_vec.size()));
+    {
+        nb::gil_scoped_release release;
+        slimcv::copy_sample_data_into(raw.data(), count, out.mutable_data(), count);
+    }
+    return out;
+}
+
+b::array brick() { return load_sample_asset("brick.gray", {512, 512}, NPY_UINT8); }
+b::array camera() { return load_sample_asset("camera.gray", {512, 512}, NPY_UINT8); }
+b::array chelsea() { return load_sample_asset("chelsea.rgb", {300, 451, 3}, NPY_UINT8); }
+b::array cat() { return chelsea(); }
+b::array clock_img() { return load_sample_asset("clock.gray", {300, 400}, NPY_UINT8); }
+b::array coffee() { return load_sample_asset("coffee.rgb", {400, 600, 3}, NPY_UINT8); }
+b::array grass() { return load_sample_asset("grass.gray", {512, 512}, NPY_UINT8); }
+b::array gravel() { return load_sample_asset("gravel.gray", {512, 512}, NPY_UINT8); }
+b::array horse() { return load_sample_asset("horse.bool", {328, 400}, NPY_BOOL); }
+b::array text_img() { return load_sample_asset("text.gray", {172, 448}, NPY_UINT8); }
 } // namespace
 
 void bind_api_data(nb::module_& m) {
@@ -255,8 +305,21 @@ void bind_api_data(nb::module_& m) {
     sub.attr("__file__") = nb::none();
     sub.def("binary_blobs", &binary_blobs, "length"_a = 512, "blob_size_fraction"_a = 0.1, "n_dim"_a = 2,
             "volume_fraction"_a = 0.5, "rng"_a = nb::none(), nb::kw_only(), "boundary_mode"_a = "nearest");
+    sub.def("brick", &brick);
+    sub.def("camera", &camera);
+    sub.def("cat", &cat);
     sub.def("checkerboard", &checkerboard);
-    sub.def("shepp_logan_phantom", &shepp_logan_phantom);
+    sub.def("chelsea", &chelsea);
+    sub.def("clock", &clock_img);
+    sub.def("coffee", &coffee);
     sub.def("file_hash", &file_hash, "fname"_a, "alg"_a = "sha256");
-    sub.attr("__all__") = nb::make_tuple("binary_blobs", "checkerboard", "shepp_logan_phantom", "file_hash");
+    sub.def("grass", &grass);
+    sub.def("gravel", &gravel);
+    sub.def("horse", &horse);
+    sub.def("shepp_logan_phantom", &shepp_logan_phantom);
+    sub.def("text", &text_img);
+    sub.attr("__all__") = nb::make_tuple(
+        "binary_blobs", "brick", "camera", "cat", "checkerboard", "chelsea",
+        "clock", "coffee", "file_hash", "grass", "gravel", "horse",
+        "shepp_logan_phantom", "text");
 }

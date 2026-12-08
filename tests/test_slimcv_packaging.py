@@ -209,34 +209,25 @@ def test_api_spec_matches_the_public_namespace_and_registries():
     entries = {entry["api"]: entry for entry in spec["entries"]}
     assert len(spec["entries"]) == len(entries) == 477
 
-    retired_modules = {"io", "future"}
-    retired_apis = {
-        "filters.try_all_threshold",
-        "feature.plot_matched_features",
-        "graph.show_rag",
-        "util.apply_parallel",
-        "util.lookfor",
-    }
-    active_spec_modules = [name for name in spec["modules"] if name not in retired_modules]
-    modules = {name: import_module(f"slimcv.{name}") for name in active_spec_modules}
-    for api in tuple(entries):
-        mod_name = api.rsplit(".", 1)[0]
-        if mod_name in retired_modules or api in retired_apis:
-            del entries[api]
-        elif api.startswith("data.") and entries[api]["execution_kind"] == "packaged-asset":
-            assert not hasattr(slimcv.data, api.split(".", 1)[1])
-            del entries[api]
+    py_entries = {api: entry for api, entry in entries.items() if "python" in entry.get("surfaces", ())}
+    wasm_only = {api: entry for api, entry in entries.items() if "python" not in entry.get("surfaces", ())}
+    assert len(py_entries) == 444
+    assert len(wasm_only) == 33
 
-    assert {api.rsplit(".", 1)[0] for api in entries} == set(modules)
+    modules = {name: import_module(f"slimcv.{name}") for name in spec["modules"]}
+    for api, entry in wasm_only.items():
+        mod_name, obj_name = api.rsplit(".", 1)
+        assert not hasattr(modules[mod_name], obj_name), f"WASM-only API unexpectedly exposed in Python: {api}"
+        assert entry.get("python_omission_reason"), f"Missing python_omission_reason on {api}"
+
+    assert {api.rsplit(".", 1)[0] for api in py_entries} == set(modules)
     functions = set(native_functions())
     classes = set(native_classes()) | set(class_metadata_providers())
-    assert {api for api, entry in entries.items() if entry["kind"] == "callable"} == functions
-    assert {api for api, entry in entries.items() if entry["kind"] == "class"} == classes
+    assert {api for api, entry in py_entries.items() if entry["kind"] == "callable"} == functions
+    assert {api for api, entry in py_entries.items() if entry["kind"] == "class"} == classes
 
-    for api, entry in entries.items():
+    for api, entry in py_entries.items():
         module, name = api.rsplit(".", 1)
-        if api == "util.PendingSkimage2Change":
-            continue
         value = getattr(modules[module], name)
         assert callable(value), api
         assert isinstance(value, type) == (entry["kind"] == "class"), api

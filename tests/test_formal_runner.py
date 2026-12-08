@@ -95,10 +95,13 @@ def test_hermetic_runner_schema_drift_and_failure_gates(tmp_path):
     fake_bin.mkdir()
     fake_repo = tmp_path / "repo"
     (fake_repo / "src").mkdir(parents=True)
-    shutil.copy2(ROOT / "src" / "execution.cpp", fake_repo / "src" / "execution.cpp")
-    shutil.copy2(ROOT / "src" / "pixel_ops.cpp", fake_repo / "src" / "pixel_ops.cpp")
     pins_copy = tmp_path / "source_pins.json"
     shutil.copy2(ROOT / "formal" / "source_pins.json", pins_copy)
+    for pin in json.loads(pins_copy.read_text(encoding="utf-8"))["pins"]:
+        src_file = ROOT / pin["path"]
+        dst_file = fake_repo / pin["path"]
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_file, dst_file)
 
     lean_dir = tmp_path / "lean"
     lean_dir.mkdir()

@@ -137,3 +137,5 @@ void bind_api_feature(nanobind::module_& m);
 void bind_api_segmentation(nanobind::module_& m);
 void bind_api_restoration(nanobind::module_& m);
 void bind_api_graph(nanobind::module_& m);
+void bind_api_io(nanobind::module_& m);
+void bind_api_future(nanobind::module_& m);

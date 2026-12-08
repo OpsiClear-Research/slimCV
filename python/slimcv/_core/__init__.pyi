@@ -9,7 +9,9 @@ from slimcv._core import (
     exposure as exposure,
     feature as feature,
     filters as filters,
+    future as future,
     graph as graph,
+    io as io,
     measure as measure,
     metrics as metrics,
     morphology as morphology,
@@ -198,24 +200,6 @@ def find_contours_finite(*args, **kwargs) -> Any:
     find_contours_finite(image: object | None, level: object | None, fully_connected: object | None, positive_orientation: object | None, mask: object | None) -> object
     """
 
-def random_noise_round_to_nearest(*args, **kwargs) -> Any:
-    """random_noise_round_to_nearest() -> bool"""
-
-def random_noise_apply_normal(*args, **kwargs) -> Any:
-    """
-    random_noise_apply_normal(image: numpy.ndarray, noise: numpy.ndarray, speckle: bool) -> numpy.ndarray
-    """
-
-def random_noise_apply_impulse(*args, **kwargs) -> Any:
-    """
-    random_noise_apply_impulse(image: numpy.ndarray, flipped: object | None, salted: object | None, amount: float, salt_ratio: float, low: float) -> numpy.ndarray
-    """
-
-def random_shapes_paint(*args, **kwargs) -> Any:
-    """
-    random_shapes_paint(image: numpy.ndarray, occupied: numpy.ndarray, rows: numpy.ndarray, columns: numpy.ndarray, color: numpy.ndarray, allow_overlap: bool) -> bool
-    """
-
 def match_descriptors_bool(*args, **kwargs) -> Any:
     """
     match_descriptors_bool(left: object | None, right: object | None, max_distance: float, cross_check: bool, max_ratio: float) -> object
@@ -309,16 +293,6 @@ def corner_moravec_u8(*args, **kwargs) -> Any:
     corner_moravec_u8(image: object | None, window_size: object | None) -> object
     """
 
-def pearson_f64(*args, **kwargs) -> Any:
-    """
-    pearson_f64(left: numpy.ndarray, right: numpy.ndarray, mask: object | None, beta_tail: collections.abc.Callable) -> object
-    """
-
-def hausdorff_mask(*args, **kwargs) -> Any:
-    """
-    hausdorff_mask(image0: numpy.ndarray, image1: numpy.ndarray, mode: int) -> object
-    """
-
 def expand_labels_integer(*args, **kwargs) -> Any:
     """
     expand_labels_integer(label_image: numpy.ndarray, distance: float, spacing: collections.abc.Sequence[float]) -> object
@@ -382,7 +356,7 @@ def footprint_dense_into(*args, **kwargs) -> Any:
 
 def footprint_sphere_counts(*args, **kwargs) -> Any:
     """
-    footprint_sphere_counts(arg0: int, arg1: int, /) -> std::array<unsigned char,3>
+    footprint_sphere_counts(arg0: int, arg1: int, /) -> std::array<unsigned char, 3ul>
     """
 
 def footprint_cross_costs(*args, **kwargs) -> Any:
@@ -439,80 +413,6 @@ def footprint_shapes_cross_plan(*args, **kwargs) -> Any:
 def footprint_shapes_dilate(*args, **kwargs) -> Any:
     """
     footprint_shapes_dilate(image: numpy.ndarray, footprint: numpy.ndarray, output: numpy.ndarray) -> None
-    """
-
-class ColocalizationGuards:
-    def __init__(self) -> None: ...
-
-    def add(self, array: numpy.ndarray) -> None: ...
-
-    def check(self) -> None: ...
-
-colocalization_interface: str = 'colocalization-stages-v1'
-
-def coloc_contiguous_intersection(*args, **kwargs) -> Any:
-    """
-    coloc_contiguous_intersection(arg0: object | None, arg1: object | None, /) -> object
-    """
-
-def coloc_contiguous_manders(*args, **kwargs) -> Any:
-    """
-    coloc_contiguous_manders(arg0: object | None, arg1: object | None, arg2: int, arg3: int, arg4: bool, /) -> object
-    """
-
-def coloc_dense_intersection(*args, **kwargs) -> Any:
-    """
-    coloc_dense_intersection(image0: numpy.ndarray, image1: numpy.ndarray, mask: object | None) -> object
-    """
-
-def coloc_dense_manders_coloc(*args, **kwargs) -> Any:
-    """
-    coloc_dense_manders_coloc(image0: numpy.ndarray, image1: numpy.ndarray, mask: object | None, profile: int, buffer_elements: int) -> object
-    """
-
-def coloc_dense_manders_overlap(*args, **kwargs) -> Any:
-    """
-    coloc_dense_manders_overlap(image0: numpy.ndarray, image1: numpy.ndarray, mask: object | None, profile: int, buffer_elements: int) -> object
-    """
-
-def coloc_binary(*args, **kwargs) -> Any:
-    """
-    coloc_binary(guards: slimcv._core.ColocalizationGuards, array: numpy.ndarray) -> object
-    """
-
-def coloc_count(*args, **kwargs) -> Any:
-    """
-    coloc_count(guards: slimcv._core.ColocalizationGuards, array: numpy.ndarray) -> int
-    """
-
-def coloc_joint_count(*args, **kwargs) -> Any:
-    """
-    coloc_joint_count(guards: slimcv._core.ColocalizationGuards, image0: numpy.ndarray, image1: numpy.ndarray) -> int
-    """
-
-def coloc_min_negative(*args, **kwargs) -> Any:
-    """
-    coloc_min_negative(guards: slimcv._core.ColocalizationGuards, array: numpy.ndarray) -> object
-    """
-
-def coloc_gather(*args, **kwargs) -> Any:
-    """
-    coloc_gather(guards: slimcv._core.ColocalizationGuards, array: numpy.ndarray, mask: numpy.ndarray) -> object
-    """
-
-def coloc_sum(*args, **kwargs) -> Any:
-    """
-    coloc_sum(guards: slimcv._core.ColocalizationGuards, array: numpy.ndarray, profile: int, buffer_elements: int) -> object
-    """
-
-def coloc_product_sum(*args, **kwargs) -> Any:
-    """
-    coloc_product_sum(guards: slimcv._core.ColocalizationGuards, image0: numpy.ndarray, image1: object | None, profile: int, buffer_elements: int) -> object
-    """
-
-def coloc_product(*args, **kwargs) -> Any:
-    """
-    coloc_product(guards: slimcv._core.ColocalizationGuards, image0: numpy.ndarray, image1: object | None = None) -> object
     """
 
 def fft_check(*args, **kwargs) -> Any:
@@ -609,29 +509,6 @@ def level_set_disk(*args, **kwargs) -> Any:
     level_set_disk(shape: tuple, center: tuple, radius: float, workers: int) -> object
     """
 
-def map_array_apply(*args, **kwargs) -> Any:
-    """
-    map_array_apply(indices: numpy.ndarray, output: numpy.ndarray, keys: numpy.ndarray, values: numpy.ndarray, workers: int) -> numpy.ndarray
-    """
-
-def label_points_apply(*args, **kwargs) -> Any:
-    """
-    label_points_apply(indices: tuple, shape: tuple, workers: int) -> object
-    """
-
-def unique_rows_apply(*args, **kwargs) -> Any:
-    """unique_rows_apply(array: numpy.ndarray, workers: int) -> object"""
-
-def regular_seeds_apply(*args, **kwargs) -> Any:
-    """
-    regular_seeds_apply(output: numpy.ndarray, grid: tuple, workers: int) -> bool
-    """
-
-def montage_apply(*args, **kwargs) -> Any:
-    """
-    montage_apply(input: numpy.ndarray, fill: numpy.ndarray, output: numpy.ndarray, grid: collections.abc.Sequence[int], workers: int) -> bool
-    """
-
 def ball_kernel_apply(*args, **kwargs) -> Any:
     """
     ball_kernel_apply(axes: tuple, radius: float, radius_squared: float, output: numpy.ndarray, workers: int) -> bool
@@ -645,34 +522,6 @@ def ellipsoid_kernel_apply(*args, **kwargs) -> Any:
 def approximate_polygon_apply(*args, **kwargs) -> Any:
     """
     approximate_polygon_apply(coordinates: numpy.ndarray, tolerance: float, keep: numpy.ndarray, distances: numpy.ndarray, workers: int, trig: collections.abc.Callable) -> bool
-    """
-
-def subdivide_polygon_apply(*args, **kwargs) -> Any:
-    """
-    subdivide_polygon_apply(coordinates: numpy.ndarray, degree: int, circular: bool, preserve_ends: bool, workers: int) -> object
-    """
-
-def draw_line(*args, **kwargs) -> Any:
-    """draw_line(r0: int, c0: int, r1: int, c1: int, workers: int) -> object"""
-
-def draw_rectangle(*args, **kwargs) -> Any:
-    """
-    draw_rectangle(top_left: numpy.ndarray, bottom_right: numpy.ndarray, workers: int) -> object
-    """
-
-def draw_ellipse(*args, **kwargs) -> Any:
-    """
-    draw_ellipse(bounding_shape: numpy.ndarray, shifted_center: numpy.ndarray, radii: numpy.ndarray, sin_alpha: float, cos_alpha: float, upper_left: numpy.ndarray, workers: int) -> object
-    """
-
-def draw_circle_perimeter(*args, **kwargs) -> Any:
-    """
-    draw_circle_perimeter(row: int, column: int, radius: int, method: int, shape: object | None, workers: int) -> object
-    """
-
-def draw_line_aa(*args, **kwargs) -> Any:
-    """
-    draw_line_aa(r0: int, c0: int, r1: int, c1: int, workers: int) -> object
     """
 
 def regionprops_state_coords_scaled_local(*args, **kwargs) -> Any:
@@ -729,16 +578,6 @@ def regionprops_state_coords(*args, **kwargs) -> Any:
     regionprops_state_coords(state: slimcv._core._RegionPropsState, index: int, labels: numpy.ndarray, mask: numpy.ndarray, output: numpy.ndarray) -> object
     """
 
-def draw_circle_perimeter_aa(*args, **kwargs) -> Any:
-    """
-    draw_circle_perimeter_aa(row: int, column: int, radius: int, shape: object | None, workers: int) -> object
-    """
-
-def draw_line_nd(*args, **kwargs) -> Any:
-    """
-    draw_line_nd(start: object | None, stop: object | None, endpoint: bool, integer: bool, workers: int, scalar_modulo_native: bool) -> object
-    """
-
 def draw_ellipsoid(*args, **kwargs) -> Any:
     """
     draw_ellipsoid(axes: collections.abc.Sequence[float], spacing: collections.abc.Sequence[float], levelset: bool, workers: int) -> object
@@ -765,14 +604,6 @@ def draw_polygon_coords_into(*args, **kwargs) -> Any:
 def draw_polygon_mask_into(*args, **kwargs) -> Any:
     """
     draw_polygon_mask_into(plan: slimcv._core._DrawPolygonPlan, output: numpy.ndarray, workers: int) -> bool
-    """
-
-def bezier_curve_weight(*args, **kwargs) -> Any:
-    """bezier_curve_weight(value: object | None) -> float"""
-
-def draw_bezier_curve(*args, **kwargs) -> Any:
-    """
-    draw_bezier_curve(r0: int, c0: int, r1: int, c1: int, r2: int, c2: int, weight: float, clipped: bool, height: float, width: float, workers: int) -> object
     """
 
 def draw_set_color(*args, **kwargs) -> Any:
@@ -830,46 +661,6 @@ def crop_view(*args, **kwargs) -> Any:
 def crop_copy_into(*args, **kwargs) -> Any:
     """crop_copy_into(input: numpy.ndarray, output: numpy.ndarray) -> None"""
 
-class RegularGridPrepared:
-    @property
-    def space_size(self) -> float: ...
-
-    @property
-    def ndim(self) -> int: ...
-
-def regular_grid_prepare(*args, **kwargs) -> Any:
-    """
-    regular_grid_prepare(arg0: numpy.ndarray, arg1: int, /) -> slimcv._core.RegularGridPrepared
-    """
-
-def regular_grid_suffix_product(*args, **kwargs) -> Any:
-    """
-    regular_grid_suffix_product(arg0: slimcv._core.RegularGridPrepared, arg1: int, /) -> float
-    """
-
-def regular_grid_finish(*args, **kwargs) -> Any:
-    """
-    regular_grid_finish(arg0: slimcv._core.RegularGridPrepared, arg1: float, /) -> tuple
-    """
-
-def util_view_as_blocks(*args, **kwargs) -> Any:
-    """
-    util_view_as_blocks(array: numpy.ndarray, block: collections.abc.Sequence[int]) -> tuple
-    """
-
-def util_view_as_windows(*args, **kwargs) -> Any:
-    """
-    util_view_as_windows(array: numpy.ndarray, window: collections.abc.Sequence[int], step: collections.abc.Sequence[int]) -> tuple
-    """
-
-def util_slice_view(*args, **kwargs) -> Any:
-    """util_slice_view(array: numpy.ndarray, slices: tuple) -> object"""
-
-def util_slice_copy_into(*args, **kwargs) -> Any:
-    """
-    util_slice_copy_into(input: numpy.ndarray, output: numpy.ndarray) -> None
-    """
-
 def mark_boundaries_color(*args, **kwargs) -> Any:
     """
     mark_boundaries_color(arg0: object | None, arg1: numpy.dtype, /) -> numpy.ndarray
@@ -907,11 +698,6 @@ def frt2(*args, **kwargs) -> Any:
 def ifrt2(*args, **kwargs) -> Any:
     """
     ifrt2(a: numpy.ndarray, accumulator_bits: int, weak_scalar: bool, signed_sum: bool) -> numpy.ndarray
-    """
-
-def variation_of_information_csr(*args, **kwargs) -> Any:
-    """
-    variation_of_information_csr(data: numpy.ndarray, indices: numpy.ndarray, indptr: numpy.ndarray, rows: int, columns: int, workers: int = 0, log2_provider: object | None = None, matmul_provider: object | None = None) -> object
     """
 
 def flood_mask(*args, **kwargs) -> Any:
@@ -1374,16 +1160,6 @@ def corner_orientations_apply(*args, **kwargs) -> Any:
 def data_checkerboard(*args, **kwargs) -> Any:
     """data_checkerboard() -> numpy.ndarray"""
 
-def data_loaders_a_copy(*args, **kwargs) -> Any:
-    """
-    data_loaders_a_copy(payload: bytes, dtype: numpy.dtype, shape: collections.abc.Sequence[int]) -> numpy.ndarray
-    """
-
-def data_loaders_b_materialize(*args, **kwargs) -> Any:
-    """
-    data_loaders_b_materialize(pixels: bytes, dtype: numpy.dtype, shape: collections.abc.Sequence[int]) -> numpy.ndarray
-    """
-
 def data_shepp_logan_phantom(*args, **kwargs) -> Any:
     """data_shepp_logan_phantom() -> numpy.ndarray"""
 
@@ -1438,19 +1214,6 @@ def multiscale_basic_features_native(*args, **kwargs) -> Any:
 def felzenszwalb_prepared(*args, **kwargs) -> Any:
     """
     felzenszwalb_prepared(image: numpy.ndarray, scale: float, min_size: int, byte_gray: bool = False) -> object
-    """
-
-def segment_gather_training(*args, **kwargs) -> Any:
-    """
-    segment_gather_training(labels: numpy.ndarray, features: numpy.ndarray) -> object
-    """
-
-def threshold_panel_histogram(*args, **kwargs) -> Any:
-    """threshold_panel_histogram(image: numpy.ndarray) -> object"""
-
-def segment_stamp_polygon(*args, **kwargs) -> Any:
-    """
-    segment_stamp_polygon(rows: collections.abc.Sequence[float], columns: collections.abc.Sequence[float], first: collections.abc.Sequence[int], last: collections.abc.Sequence[int], output: numpy.ndarray, label: int) -> bool
     """
 
 def measure_geometric_fit(*args, **kwargs) -> Any:
@@ -1600,28 +1363,6 @@ def graycoprops_apply(*args, **kwargs) -> Any:
     """
     graycoprops_apply(P: numpy.ndarray, prop: object | None, workers: int = 0, policy: object | None = None) -> numpy.ndarray
     """
-
-def io_stack_api(*args, **kwargs) -> Any:
-    """
-    io_stack_api(arg0: list, arg1: type, arg2: object | None, arg3: object | None, /) -> tuple
-    """
-
-def io_concatenate(*args, **kwargs) -> Any:
-    """
-    io_concatenate(arg0: collections.abc.Sequence, arg1: type, arg2: bool, /) -> object
-    """
-
-def io_gray_png_low_contrast(*args, **kwargs) -> Any:
-    """io_gray_png_low_contrast(array: numpy.ndarray) -> object"""
-
-def io_decode_netpbm(*args, **kwargs) -> Any:
-    """io_decode_netpbm(arg0: bytes, arg1: int, /) -> object"""
-
-def io_netpbm_header(*args, **kwargs) -> Any:
-    """io_netpbm_header(arg0: numpy.ndarray, arg1: bool, /) -> object"""
-
-def io_read_features(*args, **kwargs) -> Any:
-    """io_read_features(arg0: bytes, arg1: bool, /) -> object"""
 
 def line_model_nd_two_point(*args, **kwargs) -> Any:
     """line_model_nd_two_point(arg: object | None, /) -> object"""

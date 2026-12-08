@@ -1,7 +1,18 @@
 """Native dispatch entry points shared by runtime aliases and coverage tools."""
 
 NATIVE_FUNCTIONS = {
-    'data': ('binary_blobs', 'checkerboard', 'file_hash', 'shepp_logan_phantom'),
+    'data': (
+        'binary_blobs', 'brick', 'camera', 'cat', 'checkerboard', 'chelsea',
+        'clock', 'coffee', 'file_hash', 'grass', 'gravel', 'horse',
+        'shepp_logan_phantom', 'text',
+    ),
+    'future': (
+        'fit_segmenter', 'manual_lasso_segmentation', 'manual_polygon_segmentation', 'predict_segmenter',
+    ),
+    'io': (
+        'concatenate_images', 'imread', 'imread_collection', 'imread_collection_wrapper',
+        'imsave', 'load_sift', 'load_surf', 'pop', 'push',
+    ),
     'draw': ('line','rectangle','disk','ellipse','circle_perimeter','line_aa','circle_perimeter_aa','line_nd','ellipsoid','ellipsoid_stats','ellipse_perimeter','polygon','polygon2mask','bezier_curve','set_color','random_shapes','polygon_perimeter','rectangle_perimeter'),
     'restoration': ('denoise_tv_chambolle', 'denoise_tv_bregman', 'ball_kernel', 'ellipsoid_kernel', 'rolling_ball', 'denoise_bilateral',
                     'denoise_nl_means', 'denoise_wavelet', 'estimate_sigma', 'inpaint_biharmonic', 'unwrap_phase', 'richardson_lucy',
@@ -278,7 +289,9 @@ def rank_contract(api):
 NATIVE_CLASSES = {
     'feature': ('BRIEF', 'CENSURE', 'Cascade', 'ORB', 'SIFT'),
     'filters': ('LPIFilter2D',),
+    'future': ('TrainableSegmenter',),
     'graph': ('MCP', 'MCP_Connect', 'MCP_Flexible', 'MCP_Geometric', 'RAG'),
+    'io': ('ImageCollection', 'MultiImage'),
     'measure': ('CircleModel', 'EllipseModel', 'LineModelND', 'RansacModelProtocol'),
     'transform': (
         'ProjectiveTransform', 'AffineTransform', 'EuclideanTransform', 'SimilarityTransform',
@@ -286,7 +299,7 @@ NATIVE_CLASSES = {
         'PolynomialTransform', 'ThinPlateSplineTransform',
     ),
 }
-CLASS_METADATA_PROVIDERS = {'util': ('FailedEstimationAccessError', 'PendingSkimage2Change')}
+CLASS_METADATA_PROVIDERS = {'util': ('FailedEstimationAccessError',)}
 _CLASS_BASE_MEMBERS = ('__init__','__call__','__array__','__add__','__repr__','__nice__',
                        '__str__','identity','inverse','estimate','from_estimate',
                        'residuals','dimensionality')
@@ -412,7 +425,7 @@ def class_contract(api):
             providers=dict(gather='C++ positive-label index gather', classifier='User estimator or lazy sklearn RandomForestClassifier when available'),
             workers=dict(fit='Shared process-global worker limit, default 1'),
             compatibility_boundaries=['Default classifier requires optional scikit-learn; custom estimators and C++ gather work without sklearn.'],
-            public_parity_test='tests/test_future_filters_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+            public_parity_test='tests/test_io_future_data_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
         ),
         'graph.MCP': dict(
             version='mcp-class-v1', registered=api in native_classes(), implementation='native-class-partial',
@@ -466,7 +479,7 @@ def class_contract(api):
             providers=dict(concatenation='C++ io_concatenate contiguous/strided fast path', collection='Inherited skimage.io.ImageCollection indexing and plugin loading'),
             workers=dict(concatenate='Shared process-global worker limit, default 1'),
             compatibility_boundaries=['Fallback for ragged/unaligned frames and custom loader subclasses.'],
-            public_parity_test='tests/test_io_suite_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+            public_parity_test='tests/test_io_future_data_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
         ),
         'io.MultiImage': dict(
             version='io-multiimage-v1', registered=api in native_classes(), implementation='native-class-partial',
@@ -475,7 +488,7 @@ def class_contract(api):
             providers=dict(concatenation='C++ io_concatenate via ImageCollection', loader='Inherited skimage.io.MultiImage'),
             workers=dict(concatenate='Shared process-global worker limit, default 1'),
             compatibility_boundaries=['Inherits ImageCollection concatenation and stock MultiImage reading.'],
-            public_parity_test='tests/test_io_suite_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
+            public_parity_test='tests/test_io_future_data_public.py', frozen_contract=None, parity_evidence=None, performance_evidence=None,
         ),
         'measure.CircleModel': dict(
             version='circle-model-v1', registered=api in native_classes(), implementation='native-class-partial',

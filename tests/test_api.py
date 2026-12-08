@@ -154,20 +154,20 @@ _DIAMETER_REFERENCES = {}
 
 def test_registry_matches_per_function_tests():
     tested = {_mod_name(module)+'.'+name for module, _, name in FUNCTIONS}
-    # The standalone draw/data suite exercises the direct nanobind exports.
-    tested.update(f'{name}.{fn}' for name in ('draw', 'data') for fn in getattr(xx, name).__all__)
+    # The standalone suites exercise direct nanobind exports for draw, data, io, and future.
+    tested.update(f'{name}.{fn}' for name in ('draw', 'data', 'io', 'future') for fn in getattr(xx, name).__all__
+                  if not isinstance(getattr(getattr(xx, name), fn), type))
     assert tested == set(native_functions())
-    tested_classes={_mod_name(module)+'.'+name for module,_,name in CLASSES}
-    assert tested_classes==set(native_classes())
-    assert set(class_metadata_providers())=={'util.FailedEstimationAccessError', 'util.PendingSkimage2Change'}
+    tested_classes = {_mod_name(module)+'.'+name for module, _, name in CLASSES}
+    tested_classes.update(f'{name}.{fn}' for name in ('io', 'future') for fn in getattr(xx, name).__all__
+                          if isinstance(getattr(getattr(xx, name), fn), type))
+    assert tested_classes == set(native_classes())
+    assert set(class_metadata_providers()) == {'util.FailedEstimationAccessError'}
     assert inspect.isclass(xx.util.FailedEstimationAccessError)
     spec = json.loads((Path(__file__).resolve().parents[1] / 'spec/api.json').read_bytes())
-    expected = {entry['api'] for entry in spec['entries']}
-    retired = {e['api'] for e in spec['entries'] if e['api'].startswith(('data.', 'io.', 'future.'))
-               and (e['api'].startswith(('io.', 'future.')) or e['execution_kind'] == 'packaged-asset')}
-    retired |= {'filters.try_all_threshold', 'feature.plot_matched_features', 'graph.show_rag', 'util.apply_parallel', 'util.lookfor'}
-    assert len(spec['entries']) == len(expected) == 477
-    assert expected - retired == tested | tested_classes | set(class_metadata_providers())
+    expected = {entry['api'] for entry in spec['entries'] if 'python' in entry.get('surfaces', ())}
+    assert len(spec['entries']) == 477
+    assert expected == tested | tested_classes | set(class_metadata_providers())
 
 
 def test_level_set_default_shape_adapter_and_exact_checker():

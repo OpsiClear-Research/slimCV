@@ -17,3 +17,17 @@ import SlimCVProofs
 #print axioms SlimCVProofs.normalizeAxis_neg
 #print axioms SlimCVProofs.normalizeAxis_oob_pos
 #print axioms SlimCVProofs.normalizeAxis_oob_neg
+#print axioms SlimCVProofs.blocks_mod8_eq_zero
+#print axioms SlimCVProofs.blocks_le
+#print axioms SlimCVProofs.blocks_plus_tail
+#print axioms SlimCVProofs.tail_lt_eight
+#print axioms SlimCVProofs.lane_lt_of_block
+#print axioms SlimCVProofs.splitMid_pos_and_lt
+#print axioms SlimCVProofs.clipCoord_bounds
+#print axioms SlimCVProofs.clipStart_nonneg
+#print axioms SlimCVProofs.clipStop_bounds
+#print axioms SlimCVProofs.crop_extent_eq_stop
+#print axioms SlimCVProofs.crop_index_lt_size
+#print axioms SlimCVProofs.crop_len_le_size
+#print axioms SlimCVProofs.multiOffset_le_occupied
+#print axioms SlimCVProofs.distinct_indices_disjoint

@@ -16,6 +16,30 @@
       "sha256": "1a101f28c4d96cf3ea323165e3d5074dcba1099eaaedc1fa7c88064d9fec3311",
       "bytes": 582,
       "lean_module": "SlimCVProofs/CheckOverlap.lean"
+    },
+    {
+      "path": "src/numpy_pairwise.hpp",
+      "start_marker": "inline Acc pairwise_sum_impl(std::size_t begin, std::size_t count, Read& read) {",
+      "end_marker": "return Acc(lhs + rhs);",
+      "sha256": "1933c320f2b2230e49e5c1fcdc4c382f7aca62b3d19352e4be216de1cb35ce82",
+      "bytes": 1031,
+      "lean_module": "SlimCVProofs/PairwiseTiling.lean"
+    },
+    {
+      "path": "src/crop.cpp",
+      "start_marker": "std::ptrdiff_t clip(std::ptrdiff_t value,std::ptrdiff_t size) {",
+      "end_marker": "if(!empty && offset)result.view.data=static_cast<const char*>(input.data)+offset;",
+      "sha256": "8c7ba217194eac7bb57013851aa42cbb9f1c8fd0a02ac8c62606d1e7b11e5035",
+      "bytes": 1009,
+      "lean_module": "SlimCVProofs/CropBounds.lean"
+    },
+    {
+      "path": "src/tv_chambolle.cpp",
+      "start_marker": "if(writable && !planes) {",
+      "end_marker": "occupied+=extra;",
+      "sha256": "9aab80968f256a12dfca99a66c39af658565f53e38af0865a4031db7f7a2e80c",
+      "bytes": 842,
+      "lean_module": "SlimCVProofs/StrideNonOverlap.lean"
     }
   ]
 }

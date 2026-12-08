@@ -195,7 +195,7 @@ endif()
 if(MSVC)
     set_source_files_properties(src/fft.cpp src/bind_fft.cpp src/window.cpp src/bind_window.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/color.cpp src/bind_color_status.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/colocalization.cpp src/bind_colocalization.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/colocalization.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/moments.cpp src/moments_hu.cpp src/moments_normalized.cpp src/inertia.cpp src/coords.cpp src/bind_moments.cpp src/bind_moments_derived.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/footprint_shapes.cpp src/bind_footprint_shapes.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/h_extrema.cpp src/bind_h_extrema.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
@@ -203,21 +203,21 @@ if(MSVC)
     set_source_files_properties(src/compare_images.cpp src/bind_compare_images.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/find_boundaries.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/level_set.cpp src/bind_level_set.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/map_array.cpp src/bind_map_array.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/label_points.cpp src/bind_label_points.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/unique_rows.cpp src/bind_unique_rows.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/map_array.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/label_points.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/unique_rows.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/rolling_ball_kernels.cpp src/bind_rolling_ball_kernels.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/approximate_polygon.cpp src/bind_approximate_polygon.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/subdivide_polygon.cpp src/bind_subdivide_polygon.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/draw_coordinates.cpp src/bind_draw_coordinates.cpp src/line_aa.cpp src/bind_line_aa.cpp src/circle_perimeter_aa.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/regular_seeds.cpp src/bind_regular_seeds.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/subdivide_polygon.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/draw_coordinates.cpp src/line_aa.cpp src/circle_perimeter_aa.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/regular_seeds.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/polygon.cpp src/bind_polygon.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/bind_profile_line.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/adaptive.cpp src/bind_uniform_filter.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/draw_haar_like_feature.cpp src/haar_like_features.cpp
         src/bind_draw_haar_like_feature.cpp src/bind_haar_like_features.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/find_contours.cpp src/random_noise.cpp src/random_shapes.cpp
-        src/bind_find_contours.cpp src/bind_random_noise.cpp src/bind_random_shapes.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+        src/bind_find_contours.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(
         src/match_descriptors.cpp src/thin.cpp src/skeletonize.cpp
         src/hough_circle.cpp src/hough_line_peaks.cpp
@@ -245,9 +245,9 @@ if(MSVC)
     src/watershed.cpp
     src/bind_active_contour.cpp src/bind_blob_detectors.cpp src/bind_brief.cpp src/bind_canny.cpp src/bind_cascade.cpp
     src/bind_censure.cpp src/bind_chan_vese.cpp src/bind_corner_fast.cpp src/bind_corner_orientations.cpp src/bind_data_checkerboard.cpp
-    src/bind_data_loaders_a.cpp src/bind_data_loaders_b.cpp src/bind_data_shepp_logan_phantom.cpp src/bind_epipolar.cpp src/bind_feature_descriptors.cpp
-    src/bind_felzenszwalb.cpp src/bind_fisher_vector.cpp src/bind_future_filters.cpp src/bind_geometric_models.cpp src/bind_graph_paths.cpp
-    src/bind_graph_rag.cpp src/bind_gray_texture.cpp src/bind_io_suite.cpp src/bind_line_model_nd.cpp src/bind_marching_cubes.cpp
+      src/bind_data_shepp_logan_phantom.cpp src/bind_epipolar.cpp src/bind_feature_descriptors.cpp
+    src/bind_felzenszwalb.cpp src/bind_fisher_vector.cpp src/bind_geometric_models.cpp src/bind_graph_paths.cpp
+    src/bind_graph_rag.cpp src/bind_gray_texture.cpp src/bind_line_model_nd.cpp src/bind_marching_cubes.cpp
     src/bind_morphological_snakes.cpp src/bind_orb.cpp src/bind_peak_local_max.cpp src/bind_phase_cross_correlation.cpp src/bind_piecewise_affine.cpp
     src/bind_polygon_perimeter.cpp src/bind_polynomial.cpp src/bind_quickshift.cpp src/bind_random_walker.cpp src/bind_rectangle_perimeter.cpp
     src/bind_registration_flows.cpp src/bind_remove_objects_by_distance.cpp src/bind_resize_local_mean.cpp src/bind_restoration_denoise.cpp src/bind_restoration_extra.cpp
@@ -256,9 +256,9 @@ if(MSVC)
         PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/structural_similarity.cpp src/bind_structural_similarity.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/order_angles_golden_ratio.cpp src/bind_order_angles_golden_ratio.cpp
-        src/pearson.cpp src/bind_pearson.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/hausdorff.cpp src/bind_hausdorff.cpp
-        src/ellipsoid_stats.cpp src/bind_ellipsoid_stats.cpp src/expand_labels.cpp src/bind_expand_labels.cpp
+        src/pearson.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/hausdorff.cpp
+        src/ellipsoid_stats.cpp src/expand_labels.cpp src/bind_expand_labels.cpp
         PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/mesh_surface_area.cpp src/bind_mesh_surface_area.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/euler_number.cpp src/bind_euler_number.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
@@ -286,7 +286,7 @@ else()
     # Preserve the separate rounding steps used by the upstream array operations.
     set_source_files_properties(src/farid.cpp src/local_threshold.cpp src/perceptual.cpp src/small_edge.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-    set_source_files_properties(src/colocalization.cpp src/bind_colocalization.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/colocalization.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/moments.cpp src/moments_hu.cpp src/moments_normalized.cpp src/inertia.cpp src/coords.cpp src/bind_moments.cpp src/bind_moments_derived.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/footprint_shapes.cpp src/bind_footprint_shapes.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/h_extrema.cpp src/bind_h_extrema.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
@@ -294,14 +294,14 @@ else()
     set_source_files_properties(src/compare_images.cpp src/bind_compare_images.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/find_boundaries.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/level_set.cpp src/bind_level_set.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/map_array.cpp src/bind_map_array.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/label_points.cpp src/bind_label_points.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/unique_rows.cpp src/bind_unique_rows.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/map_array.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/label_points.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/unique_rows.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/rolling_ball_kernels.cpp src/bind_rolling_ball_kernels.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/approximate_polygon.cpp src/bind_approximate_polygon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/subdivide_polygon.cpp src/bind_subdivide_polygon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/draw_coordinates.cpp src/bind_draw_coordinates.cpp src/line_aa.cpp src/bind_line_aa.cpp src/circle_perimeter_aa.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/regular_seeds.cpp src/bind_regular_seeds.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/subdivide_polygon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/draw_coordinates.cpp src/line_aa.cpp src/circle_perimeter_aa.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/regular_seeds.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/polygon.cpp src/bind_polygon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/mesh_surface_area.cpp src/bind_mesh_surface_area.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/euler_number.cpp src/bind_euler_number.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
@@ -317,7 +317,7 @@ else()
     set_source_files_properties(src/draw_haar_like_feature.cpp src/haar_like_features.cpp
         src/bind_draw_haar_like_feature.cpp src/bind_haar_like_features.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/find_contours.cpp src/random_noise.cpp src/random_shapes.cpp
-        src/bind_find_contours.cpp src/bind_random_noise.cpp src/bind_random_shapes.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+        src/bind_find_contours.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(
         src/match_descriptors.cpp src/thin.cpp src/skeletonize.cpp
         src/hough_circle.cpp src/hough_line_peaks.cpp
@@ -345,9 +345,9 @@ else()
     src/watershed.cpp
     src/bind_active_contour.cpp src/bind_blob_detectors.cpp src/bind_brief.cpp src/bind_canny.cpp src/bind_cascade.cpp
     src/bind_censure.cpp src/bind_chan_vese.cpp src/bind_corner_fast.cpp src/bind_corner_orientations.cpp src/bind_data_checkerboard.cpp
-    src/bind_data_loaders_a.cpp src/bind_data_loaders_b.cpp src/bind_data_shepp_logan_phantom.cpp src/bind_epipolar.cpp src/bind_feature_descriptors.cpp
-    src/bind_felzenszwalb.cpp src/bind_fisher_vector.cpp src/bind_future_filters.cpp src/bind_geometric_models.cpp src/bind_graph_paths.cpp
-    src/bind_graph_rag.cpp src/bind_gray_texture.cpp src/bind_io_suite.cpp src/bind_line_model_nd.cpp src/bind_marching_cubes.cpp
+      src/bind_data_shepp_logan_phantom.cpp src/bind_epipolar.cpp src/bind_feature_descriptors.cpp
+    src/bind_felzenszwalb.cpp src/bind_fisher_vector.cpp src/bind_geometric_models.cpp src/bind_graph_paths.cpp
+    src/bind_graph_rag.cpp src/bind_gray_texture.cpp src/bind_line_model_nd.cpp src/bind_marching_cubes.cpp
     src/bind_morphological_snakes.cpp src/bind_orb.cpp src/bind_peak_local_max.cpp src/bind_phase_cross_correlation.cpp src/bind_piecewise_affine.cpp
     src/bind_polygon_perimeter.cpp src/bind_polynomial.cpp src/bind_quickshift.cpp src/bind_random_walker.cpp src/bind_rectangle_perimeter.cpp
     src/bind_registration_flows.cpp src/bind_remove_objects_by_distance.cpp src/bind_resize_local_mean.cpp src/bind_restoration_denoise.cpp src/bind_restoration_extra.cpp
@@ -357,10 +357,10 @@ else()
     set_source_files_properties(src/structural_similarity.cpp src/bind_structural_similarity.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/order_angles_golden_ratio.cpp src/bind_order_angles_golden_ratio.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math;-fno-builtin-pow")
-    set_source_files_properties(src/pearson.cpp src/bind_pearson.cpp
+    set_source_files_properties(src/pearson.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/hausdorff.cpp src/bind_hausdorff.cpp
-        src/ellipsoid_stats.cpp src/bind_ellipsoid_stats.cpp src/expand_labels.cpp src/bind_expand_labels.cpp
+    set_source_files_properties(src/hausdorff.cpp
+        src/ellipsoid_stats.cpp src/expand_labels.cpp src/bind_expand_labels.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     target_compile_options(slimcv PRIVATE -Wall -Wextra -Wpedantic -ffunction-sections -fdata-sections)
 endif()
@@ -384,12 +384,12 @@ if(SLIMCV_BUILD_PYTHON)
     target_sources(_core PRIVATE src/bind_api_morphology.cpp src/bind_api_morphology_footprints.cpp)
     target_sources(_core PRIVATE src/bind_api_transform.cpp src/bind_api_transform_geom.cpp src/bind_api_transform_nonlinear.cpp src/bind_api_transform_radon_hough.cpp src/bind_api_transform_resample.cpp src/bind_api_transform_warp.cpp)
     target_sources(_core PRIVATE src/bind_api_feature.cpp src/bind_api_feature_tensors.cpp src/bind_api_feature_peaks.cpp src/bind_api_feature_descriptors.cpp src/bind_api_feature_texture.cpp src/bind_api_feature_detectors.cpp src/bind_api_feature_orb.cpp src/bind_api_feature_sift.cpp src/bind_api_feature_sift_stages.cpp src/bind_api_feature_fisher.cpp)
-    target_sources(_core PRIVATE src/bind_api_segmentation.cpp src/bind_api_segmentation_algorithms.cpp src/bind_api_restoration.cpp src/bind_api_restoration_extra.cpp src/bind_api_graph.cpp src/bind_api_graph_rag.cpp)
+    target_sources(_core PRIVATE src/bind_api_segmentation.cpp src/bind_api_segmentation_algorithms.cpp src/bind_api_restoration.cpp src/bind_api_restoration_extra.cpp src/bind_api_graph.cpp src/bind_api_graph_rag.cpp src/bind_api_io.cpp src/bind_api_future.cpp)
     target_link_libraries(_core PRIVATE slimcv Python::NumPy)
     target_sources(_core PRIVATE src/bind_tv_chambolle.cpp src/bind_tv_bregman.cpp src/bind_max_tree.cpp src/bind_matrix_transform.cpp src/bind_reconstruction.cpp)
     target_sources(_core PRIVATE src/bind_normalized_mutual_information.cpp)
     target_sources(_core PRIVATE src/bind_draw_haar_like_feature.cpp src/bind_haar_like_features.cpp)
-    target_sources(_core PRIVATE src/bind_find_contours.cpp src/bind_random_noise.cpp src/bind_random_shapes.cpp)
+    target_sources(_core PRIVATE src/bind_find_contours.cpp )
     target_sources(_core PRIVATE
         src/bind_match_descriptors.cpp src/bind_thin.cpp src/bind_skeletonize.cpp
         src/bind_hough_circle.cpp src/bind_hough_line_peaks.cpp
@@ -400,34 +400,28 @@ if(SLIMCV_BUILD_PYTHON)
         src/bind_isotropic_morphology.cpp src/bind_corner_moravec.cpp
     src/bind_active_contour.cpp src/bind_blob_detectors.cpp src/bind_brief.cpp src/bind_canny.cpp src/bind_cascade.cpp
     src/bind_censure.cpp src/bind_chan_vese.cpp src/bind_corner_fast.cpp src/bind_corner_orientations.cpp src/bind_data_checkerboard.cpp
-    src/bind_data_loaders_a.cpp src/bind_data_loaders_b.cpp src/bind_data_shepp_logan_phantom.cpp src/bind_epipolar.cpp src/bind_feature_descriptors.cpp
-    src/bind_felzenszwalb.cpp src/bind_fisher_vector.cpp src/bind_future_filters.cpp src/bind_geometric_models.cpp src/bind_graph_paths.cpp
-    src/bind_graph_rag.cpp src/bind_gray_texture.cpp src/bind_io_suite.cpp src/bind_line_model_nd.cpp src/bind_marching_cubes.cpp
+      src/bind_data_shepp_logan_phantom.cpp src/bind_epipolar.cpp src/bind_feature_descriptors.cpp
+    src/bind_felzenszwalb.cpp src/bind_fisher_vector.cpp src/bind_geometric_models.cpp src/bind_graph_paths.cpp
+    src/bind_graph_rag.cpp src/bind_gray_texture.cpp src/bind_line_model_nd.cpp src/bind_marching_cubes.cpp
     src/bind_morphological_snakes.cpp src/bind_orb.cpp src/bind_peak_local_max.cpp src/bind_phase_cross_correlation.cpp src/bind_piecewise_affine.cpp
     src/bind_polygon_perimeter.cpp src/bind_polynomial.cpp src/bind_quickshift.cpp src/bind_random_walker.cpp src/bind_rectangle_perimeter.cpp
     src/bind_registration_flows.cpp src/bind_remove_objects_by_distance.cpp src/bind_resize_local_mean.cpp src/bind_restoration_denoise.cpp src/bind_restoration_extra.cpp
     src/bind_sift.cpp src/bind_slic.cpp src/bind_thin_plate_spline.cpp src/bind_tomography.cpp src/bind_warp.cpp
     src/bind_watershed.cpp)
     target_sources(_core PRIVATE src/bind_structural_similarity.cpp src/bind_local_extrema.cpp
-        src/bind_order_angles_golden_ratio.cpp src/bind_pearson.cpp src/bind_hausdorff.cpp
-        src/bind_ellipsoid_stats.cpp src/bind_expand_labels.cpp)
+        src/bind_order_angles_golden_ratio.cpp
+         src/bind_expand_labels.cpp)
     target_sources(_core PRIVATE src/bind_polygon.cpp)
     target_sources(_core PRIVATE src/bind_profile_line.cpp)
     target_sources(_core PRIVATE src/bind_uniform_filter.cpp)
     target_sources(_core PRIVATE src/bind_compare_images.cpp)
     target_sources(_core PRIVATE src/bind_level_set.cpp)
-    target_sources(_core PRIVATE src/bind_map_array.cpp)
-    target_sources(_core PRIVATE src/bind_label_points.cpp)
-    target_sources(_core PRIVATE src/bind_unique_rows.cpp)
-    target_sources(_core PRIVATE src/bind_regular_seeds.cpp)
-    target_sources(_core PRIVATE src/bind_montage.cpp)
     target_sources(_core PRIVATE src/bind_rolling_ball_kernels.cpp)
     target_sources(_core PRIVATE src/bind_approximate_polygon.cpp)
-    target_sources(_core PRIVATE src/bind_subdivide_polygon.cpp)
-    target_sources(_core PRIVATE src/bind_draw_coordinates.cpp src/bind_circle_perimeter.cpp src/bind_line_aa.cpp src/bind_regionprops_state.cpp src/bind_circle_perimeter_aa.cpp src/bind_line_nd.cpp src/bind_draw_ellipsoid.cpp src/bind_draw_ellipse_perimeter.cpp src/bind_draw_polygon.cpp src/bind_bezier_curve.cpp)
+    target_sources(_core PRIVATE src/bind_regionprops_state.cpp src/bind_draw_ellipsoid.cpp src/bind_draw_ellipse_perimeter.cpp src/bind_draw_polygon.cpp )
     target_sources(_core PRIVATE src/bind_draw_set_color.cpp src/bind_label_pair_metrics.cpp src/bind_find_boundaries.cpp)
-    target_sources(_core PRIVATE src/bind_join_segmentations.cpp src/bind_crop.cpp src/bind_regular_grid.cpp src/bind_util_views.cpp)
-    target_sources(_core PRIVATE src/bind_mark_boundaries.cpp src/bind_draw_multiblock_lbp.cpp src/bind_finite_radon.cpp src/bind_variation_of_information.cpp src/bind_flood_fill.cpp src/bind_rolling_ball.cpp)
+    target_sources(_core PRIVATE src/bind_join_segmentations.cpp src/bind_crop.cpp )
+    target_sources(_core PRIVATE src/bind_mark_boundaries.cpp src/bind_draw_multiblock_lbp.cpp src/bind_finite_radon.cpp src/bind_flood_fill.cpp src/bind_rolling_ball.cpp)
     target_sources(_core PRIVATE src/bind_mesh_surface_area.cpp)
     target_sources(_core PRIVATE src/bind_euler_number.cpp)
     target_sources(_core PRIVATE src/bind_perimeter.cpp)
@@ -436,7 +430,6 @@ if(SLIMCV_BUILD_PYTHON)
     target_sources(_core PRIVATE src/bind_shannon_entropy.cpp)
     target_sources(_core PRIVATE src/bind_h_extrema.cpp)
     target_sources(_core PRIVATE src/bind_footprint_shapes.cpp)
-    target_sources(_core PRIVATE src/bind_colocalization.cpp)
     target_sources(_core PRIVATE src/bind_fft.cpp src/bind_array_storage.cpp)
     target_sources(_core PRIVATE src/bind_window.cpp src/bind_color_status.cpp)
     target_sources(_core PRIVATE src/bind_moments.cpp src/bind_moments_derived.cpp)
@@ -466,18 +459,18 @@ endif()
 if(MSVC)
     set_source_files_properties(src/label_pair_metrics.cpp src/bind_label_pair_metrics.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/join_segmentations.cpp src/bind_join_segmentations.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/regular_grid.cpp src/bind_regular_grid.cpp src/crop.cpp src/bind_crop.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/util_views.cpp src/bind_util_views.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/regular_grid.cpp src/crop.cpp src/bind_crop.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/util_views.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_property(SOURCE src/mark_boundaries.cpp src/bind_mark_boundaries.cpp src/draw_multiblock_lbp.cpp src/bind_draw_multiblock_lbp.cpp APPEND PROPERTY COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/finite_radon.cpp src/bind_finite_radon.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/variation_of_information.cpp src/bind_variation_of_information.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/variation_of_information.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/flood_fill.cpp src/bind_flood_fill.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/rolling_ball.cpp src/bind_rolling_ball.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/regionprops_state.cpp src/bind_regionprops_state.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/line_nd.cpp src/bind_line_nd.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/line_nd.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/draw_ellipse_perimeter.cpp src/bind_draw_ellipse_perimeter.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/draw_polygon.cpp src/bind_draw_polygon.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
-    set_source_files_properties(src/bezier_curve.cpp src/bind_bezier_curve.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    set_source_files_properties(src/bezier_curve.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/draw_set_color.cpp src/bind_draw_set_color.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     set_source_files_properties(src/draw_ellipsoid.cpp src/bind_draw_ellipsoid.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
 
@@ -492,18 +485,18 @@ if(MSVC)
 else()
     set_source_files_properties(src/label_pair_metrics.cpp src/bind_label_pair_metrics.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/join_segmentations.cpp src/bind_join_segmentations.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/regular_grid.cpp src/bind_regular_grid.cpp src/crop.cpp src/bind_crop.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/util_views.cpp src/bind_util_views.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/regular_grid.cpp src/crop.cpp src/bind_crop.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/util_views.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_property(SOURCE src/mark_boundaries.cpp src/bind_mark_boundaries.cpp src/draw_multiblock_lbp.cpp src/bind_draw_multiblock_lbp.cpp APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/finite_radon.cpp src/bind_finite_radon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/variation_of_information.cpp src/bind_variation_of_information.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/variation_of_information.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/flood_fill.cpp src/bind_flood_fill.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/rolling_ball.cpp src/bind_rolling_ball.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/regionprops_state.cpp src/bind_regionprops_state.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/line_nd.cpp src/bind_line_nd.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
+    set_source_files_properties(src/line_nd.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
     set_source_files_properties(src/draw_ellipse_perimeter.cpp src/bind_draw_ellipse_perimeter.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
     set_source_files_properties(src/draw_polygon.cpp src/bind_draw_polygon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    set_source_files_properties(src/bezier_curve.cpp src/bind_bezier_curve.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    set_source_files_properties(src/bezier_curve.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/draw_set_color.cpp src/bind_draw_set_color.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
     set_source_files_properties(src/draw_ellipsoid.cpp src/bind_draw_ellipsoid.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
 endif()

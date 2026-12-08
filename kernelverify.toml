@@ -22,6 +22,30 @@ sha256 = "1a101f28c4d96cf3ea323165e3d5074dcba1099eaaedc1fa7c88064d9fec3311"
 bytes = 582
 lean_module = "SlimCVProofs/CheckOverlap.lean"
 
+[[structural.pins]]
+path = "src/numpy_pairwise.hpp"
+start_marker = "inline Acc pairwise_sum_impl(std::size_t begin, std::size_t count, Read& read) {"
+end_marker = "return Acc(lhs + rhs);"
+sha256 = "1933c320f2b2230e49e5c1fcdc4c382f7aca62b3d19352e4be216de1cb35ce82"
+bytes = 1031
+lean_module = "SlimCVProofs/PairwiseTiling.lean"
+
+[[structural.pins]]
+path = "src/crop.cpp"
+start_marker = "std::ptrdiff_t clip(std::ptrdiff_t value,std::ptrdiff_t size) {"
+end_marker = "if(!empty && offset)result.view.data=static_cast<const char*>(input.data)+offset;"
+sha256 = "8c7ba217194eac7bb57013851aa42cbb9f1c8fd0a02ac8c62606d1e7b11e5035"
+bytes = 1009
+lean_module = "SlimCVProofs/CropBounds.lean"
+
+[[structural.pins]]
+path = "src/tv_chambolle.cpp"
+start_marker = "if(writable && !planes) {"
+end_marker = "occupied+=extra;"
+sha256 = "9aab80968f256a12dfca99a66c39af658565f53e38af0865a4031db7f7a2e80c"
+bytes = 842
+lean_module = "SlimCVProofs/StrideNonOverlap.lean"
+
 [refinement]
 scripts = [
   "formal/smt/verify_resize_cast.py",
@@ -32,7 +56,7 @@ require_negative_controls = 3
 
 [boundary]
 commands = [
-  ["{python}", "-m", "pytest", "-q", "tests/test_repo_contracts.py", "tests/test_formal_runner.py", "tests/test_verify_tool.py"],
+  ["{python}", "-m", "pytest", "-q", "tests/test_repo_contracts.py", "tests/test_formal_runner.py", "tests/test_verify_tool.py", "tests/test_verification_profiles.py", "tests/test_release_receipts.py", "tests/test_llvm_ir_range.py"],
 ]
 
 [boundary.sanitizer]
@@ -42,9 +66,10 @@ cmake -S . -B "{tmpdir}/asan" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DCMAKE_CXX_COMPILER=g++ -DCMAKE_C_COMPILER=gcc \
   -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" && \
 cmake --build "{tmpdir}/asan" --parallel --target test_pixel_ops_native test_bezier_curve_native \
-  test_graph_algebra_proof test_profile_coordinates_native && \
+  test_graph_algebra_proof test_profile_coordinates_native test_tv_chambolle_native \
+  test_fft_angle_native test_resize_clip_native test_image_layout_stats_native test_windowed_resample_native && \
 ctest --test-dir "{tmpdir}/asan" --output-on-failure \
-  -R "^(pixel_ops_native|bezier_curve_native|graph_algebra_proof|profile_coordinates_native)"
+  -R "^(pixel_ops_native|bezier_curve_native|graph_algebra_proof|profile_coordinates_native|tv_chambolle_native|fft_angle_native|resize_clip_native|image_layout_stats_native|windowed_resample_native)"
 """]
 env = { ASAN_OPTIONS = "detect_leaks=0", UBSAN_OPTIONS = "print_stacktrace=1:halt_on_error=1" }
 

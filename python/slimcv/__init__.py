@@ -5,8 +5,8 @@ from . import _core
 from ._core import get_num_threads, has_avx2, set_num_threads
 
 _NATIVE_SUBMODULES = (
-    'color', 'data', 'draw', 'exposure', 'feature', 'filters', 'graph',
-    'measure', 'metrics', 'morphology', 'registration', 'restoration',
+    'color', 'data', 'draw', 'exposure', 'feature', 'filters', 'future', 'graph',
+    'io', 'measure', 'metrics', 'morphology', 'registration', 'restoration',
     'segmentation', 'transform', 'util',
 )
 for _subname in _NATIVE_SUBMODULES:

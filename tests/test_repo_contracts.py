@@ -184,8 +184,8 @@ def test_zero_python_logic_thin_nanobind_surface():
     assert not hasattr(slimcv, "set_fallback_enabled")
     assert not hasattr(slimcv, "FallbackWarning")
     submodules = (
-        "color", "data", "draw", "exposure", "feature", "filters", "graph",
-        "measure", "metrics", "morphology", "registration", "restoration",
+        "color", "data", "draw", "exposure", "feature", "filters", "future", "graph",
+        "io", "measure", "metrics", "morphology", "registration", "restoration",
         "segmentation", "transform", "util",
         "filters.rank", "filters.rank.generic", "filters.rank.bilateral",
     )
@@ -280,3 +280,54 @@ def test_no_shadowed_top_level_definitions_in_python_scripts():
                         f"(lines {seen[node.name]} and {node.lineno})"
                     )
                     seen[node.name] = node.lineno
+
+
+def test_api_spec_minimal_tree_and_locators():
+    spec = json.loads((ROOT / "spec" / "api.json").read_text(encoding="utf-8"))
+    entries = spec["entries"]
+    assert len(entries) == 477
+
+    py_entries = [e for e in entries if "python" in e.get("surfaces", ())]
+    wasm_only = [e for e in entries if "python" not in e.get("surfaces", ())]
+    assert len(py_entries) == 444
+    assert len(wasm_only) == 33
+    for e in wasm_only:
+        assert e.get("surfaces") == ["wasm"], e["api"]
+        assert e.get("python_omission_reason"), e["api"]
+
+    for e in entries:
+        for key in ("parity_test", "benchmark"):
+            loc = e.get(key)
+            if loc is None:
+                continue
+            rel = loc.split("::", 1)[0]
+            assert (ROOT / rel).is_file(), f"Missing {key} locator {loc!r} for {e['api']}"
+
+    core_dir = ROOT / "python" / "slimcv" / "_core"
+    stub_apis: set[str] = set()
+    for pyi in sorted(core_dir.rglob("*.pyi")):
+        rel = pyi.relative_to(core_dir).with_suffix("")
+        mod_name = ".".join(rel.parts[:-1] if rel.name == "__init__" else rel.parts)
+        if not mod_name or mod_name == "color.rgb_colors":
+            continue
+        text = pyi.read_text(encoding="utf-8")
+        m_all = re.search(r"^__all__\s*(?::\s*\w+\s*)?=\s*(\[[^\]]*\]|\([^)]*\))", text, re.MULTILINE | re.DOTALL)
+        if m_all:
+            for item in ast.literal_eval(m_all.group(1)):
+                if isinstance(item, str):
+                    stub_apis.add(f"{mod_name}.{item}")
+        for line in text.splitlines():
+            m_cls = re.match(r"^class\s+(FailedEstimationAccessError)\b", line)
+            if m_cls:
+                stub_apis.add(f"{mod_name}.{m_cls.group(1)}")
+
+    expected_apis = {e["api"] for e in py_entries}
+    assert stub_apis == expected_apis
+
+    heavy_re = re.compile(
+        r'module_::import_\(\s*"(skimage|scipy|matplotlib|dask|networkx|sklearn|PIL|imageio)\b'
+    )
+    for src_path in sorted((ROOT / "src").glob("*.[ch]pp")):
+        text = src_path.read_text(encoding="utf-8", errors="replace")
+        m = heavy_re.search(text)
+        assert m is None, f"Forbidden heavy Python import {m.group(0)!r} in {src_path.name}"

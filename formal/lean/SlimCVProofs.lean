@@ -1,3 +1,6 @@
 import SlimCVProofs.PartitionOmp
 import SlimCVProofs.CheckOverlap
 import SlimCVProofs.NormalizeIndex
+import SlimCVProofs.PairwiseTiling
+import SlimCVProofs.CropBounds
+import SlimCVProofs.StrideNonOverlap
