@@ -1,0 +1,425 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1054" viewBox="0 0 1280 1054" role="img" aria-label="SlimCV Functional Architecture">
+  <defs>
+    <linearGradient id="canvasBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090E1C"/>
+      <stop offset="55%" stop-color="#0D1528"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#131E35" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0C1324" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="spineGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="25%" stop-color="#A78BFA"/>
+      <stop offset="50%" stop-color="#34D399"/>
+      <stop offset="75%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1.0" fill="#475569" fill-opacity="0.28"/>
+    </pattern>
+    <clipPath id="canvasClip">
+      <rect x="8" y="8" width="1264" height="1038" rx="20"/>
+    </clipPath>
+    <linearGradient id="grad-cyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+    <radialGradient id="glow-cyan" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow-cyan" viewBox="0 0 10 8" refX="8.5" refY="4" markerWidth="7" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0.8 L 8.5 4 L 0 7.2 L 2.1 4 Z" fill="#7DD3FC"/>
+    </marker>
+    <marker id="inherit-cyan" viewBox="0 0 12 10" refX="10.5" refY="5" markerWidth="9" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10.5 5 L 1 9 Z" fill="#0D1528" stroke="#7DD3FC" stroke-width="1.6"/>
+    </marker>
+    <linearGradient id="grad-violet" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#C4B5FD"/>
+    </linearGradient>
+    <radialGradient id="glow-violet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow-violet" viewBox="0 0 10 8" refX="8.5" refY="4" markerWidth="7" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0.8 L 8.5 4 L 0 7.2 L 2.1 4 Z" fill="#C4B5FD"/>
+    </marker>
+    <marker id="inherit-violet" viewBox="0 0 12 10" refX="10.5" refY="5" markerWidth="9" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10.5 5 L 1 9 Z" fill="#0D1528" stroke="#C4B5FD" stroke-width="1.6"/>
+    </marker>
+    <linearGradient id="grad-emerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#6EE7B7"/>
+    </linearGradient>
+    <radialGradient id="glow-emerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow-emerald" viewBox="0 0 10 8" refX="8.5" refY="4" markerWidth="7" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0.8 L 8.5 4 L 0 7.2 L 2.1 4 Z" fill="#6EE7B7"/>
+    </marker>
+    <marker id="inherit-emerald" viewBox="0 0 12 10" refX="10.5" refY="5" markerWidth="9" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10.5 5 L 1 9 Z" fill="#0D1528" stroke="#6EE7B7" stroke-width="1.6"/>
+    </marker>
+    <linearGradient id="grad-amber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#FDE68A"/>
+    </linearGradient>
+    <radialGradient id="glow-amber" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FBBF24" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FBBF24" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow-amber" viewBox="0 0 10 8" refX="8.5" refY="4" markerWidth="7" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0.8 L 8.5 4 L 0 7.2 L 2.1 4 Z" fill="#FDE68A"/>
+    </marker>
+    <marker id="inherit-amber" viewBox="0 0 12 10" refX="10.5" refY="5" markerWidth="9" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10.5 5 L 1 9 Z" fill="#0D1528" stroke="#FDE68A" stroke-width="1.6"/>
+    </marker>
+    <linearGradient id="grad-rose" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FB7185"/>
+      <stop offset="100%" stop-color="#FDA4AF"/>
+    </linearGradient>
+    <radialGradient id="glow-rose" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FB7185" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FB7185" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow-rose" viewBox="0 0 10 8" refX="8.5" refY="4" markerWidth="7" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0.8 L 8.5 4 L 0 7.2 L 2.1 4 Z" fill="#FDA4AF"/>
+    </marker>
+    <marker id="inherit-rose" viewBox="0 0 12 10" refX="10.5" refY="5" markerWidth="9" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10.5 5 L 1 9 Z" fill="#0D1528" stroke="#FDA4AF" stroke-width="1.6"/>
+    </marker>
+    <linearGradient id="flow-cyan-violet" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="flow-violet-emerald" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#A78BFA"/><stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="flow-emerald-amber" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/><stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <linearGradient id="flow-amber-rose" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24"/><stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+    <linearGradient id="flow-rose-cyan" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#FB7185"/><stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="1264" height="1038" rx="20" fill="url(#canvasBg)"/>
+  <g clip-path="url(#canvasClip)">
+    <rect x="8" y="8" width="1264" height="1038" fill="url(#dotGrid)"/>
+    <circle cx="340" cy="210" r="240" fill="url(#glow-cyan)"/>
+    <circle cx="1020" cy="460" r="260" fill="url(#glow-emerald)"/>
+    <circle cx="380" cy="760" r="260" fill="url(#glow-amber)"/>
+    <circle cx="1020" cy="914" r="240" fill="url(#glow-rose)"/>
+    <rect x="28" y="28" width="5" height="52" rx="2.5" fill="url(#spineGrad)"/>
+    <text x="46" y="51" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="-0.3" fill="#F8FAFC">SlimCV Functional Architecture</text>
+    <text x="46" y="74" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#94A3B8">17 domain modules organized as an end-to-end native vision pipeline (zero Python/SciPy logic layer)</text>
+    <rect x="1105.5" y="38" width="146.5" height="28" rx="14" fill="#0B2922" stroke="#165B48" stroke-width="1.1"/>
+    <text x="1178.8" y="56" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#6EE7B7">C++20 / SIMD / WASM</text>
+    <rect x="1008.0" y="38" width="87.5" height="28" rx="14" fill="#1B1638" stroke="#3E2F7A" stroke-width="1.1"/>
+    <text x="1051.8" y="56" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#C4B5FD">17 Modules</text>
+    <rect x="923.6" y="38" width="74.4" height="28" rx="14" fill="#0C2238" stroke="#1E4B70" stroke-width="1.1"/>
+    <text x="960.8" y="56" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#7DD3FC">434 APIs</text>
+    <line x1="28" y1="96" x2="1252" y2="96" stroke="#1E293B" stroke-width="1"/>
+    <line x1="48.0" y1="193.2" x2="48.0" y2="895.2" stroke="url(#spineGrad)" stroke-width="2.5" stroke-opacity="0.65"/>
+    <circle cx="48.0" cy="193.2" r="18" fill="#38BDF8" fill-opacity="0.16"/>
+    <circle cx="48.0" cy="193.2" r="14" fill="#0B1222" stroke="#38BDF8" stroke-width="1.8"/>
+    <text x="48.0" y="197.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11.5" font-weight="700" fill="#7DD3FC">01</text>
+    <text x="74" y="189.2" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7DD3FC">Input &amp;</text>
+    <text x="74" y="206.2" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7DD3FC">Utilities</text>
+    <line x1="194" y1="193.2" x2="214.0" y2="193.2" stroke="#38BDF8" stroke-width="1.5" stroke-opacity="0.65"/>
+    <rect x="214.0" y="132.0" width="954.0" height="122.5" rx="14" fill="#0C2238" fill-opacity="0.26" stroke="#1E4B70" stroke-opacity="0.68" stroke-width="1"/>
+    <rect x="226.0" y="144.0" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#1E4B70" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 237.0 144.0 L 514.3 144.0" stroke="url(#grad-cyan)" stroke-width="3" stroke-linecap="round"/>
+    <text x="238.0" y="167.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">io</text>
+    <rect x="464.2" y="153.5" width="51.1" height="18.5" rx="9.2" fill="#38BDF8" fill-opacity="0.16" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="489.8" y="166.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#7DD3FC">11 APIs</text>
+    <rect x="237.0" y="179.5" width="48.8" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="261.4" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">imread</text>
+    <rect x="290.8" y="179.5" width="48.8" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="315.2" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">imsave</text>
+    <rect x="344.6" y="179.5" width="105.6" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="397.4" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">ImageCollection</text>
+    <rect x="541.3" y="144.0" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#1E4B70" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 552.3 144.0 L 829.7 144.0" stroke="url(#grad-cyan)" stroke-width="3" stroke-linecap="round"/>
+    <text x="553.3" y="167.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">data</text>
+    <rect x="785.2" y="153.5" width="45.5" height="18.5" rx="9.2" fill="#38BDF8" fill-opacity="0.16" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="807.9" y="166.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#7DD3FC">4 APIs</text>
+    <rect x="552.3" y="179.5" width="86.7" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="595.7" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">checkerboard</text>
+    <rect x="644.0" y="179.5" width="86.7" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="687.4" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">binary_blobs</text>
+    <rect x="552.3" y="205.5" width="130.8" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="617.7" y="219.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">shepp_logan_phantom</text>
+    <rect x="856.7" y="144.0" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#1E4B70" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 867.7 144.0 L 1145.0 144.0" stroke="url(#grad-cyan)" stroke-width="3" stroke-linecap="round"/>
+    <text x="868.7" y="167.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">util</text>
+    <rect x="1094.9" y="153.5" width="51.1" height="18.5" rx="9.2" fill="#38BDF8" fill-opacity="0.16" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="1120.5" y="166.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#7DD3FC">22 APIs</text>
+    <rect x="867.7" y="179.5" width="36.2" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="885.8" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">crop</text>
+    <rect x="908.9" y="179.5" width="55.1" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="936.4" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">montage</text>
+    <rect x="969.0" y="179.5" width="105.6" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="1021.8" y="193.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">view_as_windows</text>
+    <rect x="867.7" y="205.5" width="99.3" height="20.5" rx="5.5" fill="#0C2238" fill-opacity="0.88" stroke="#1E4B70" stroke-width="1"/>
+    <text x="917.3" y="219.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">img_as_float64</text>
+    <circle cx="48.0" cy="359.8" r="18" fill="#A78BFA" fill-opacity="0.16"/>
+    <circle cx="48.0" cy="359.8" r="14" fill="#0B1222" stroke="#A78BFA" stroke-width="1.8"/>
+    <text x="48.0" y="363.8" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11.5" font-weight="700" fill="#C4B5FD">02</text>
+    <text x="74" y="355.8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#C4B5FD">Color, Exposure</text>
+    <text x="74" y="372.8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#C4B5FD">&amp; Geometry</text>
+    <line x1="194" y1="359.8" x2="214.0" y2="359.8" stroke="#A78BFA" stroke-width="1.5" stroke-opacity="0.65"/>
+    <rect x="214.0" y="298.5" width="954.0" height="122.5" rx="14" fill="#1B1638" fill-opacity="0.26" stroke="#3E2F7A" stroke-opacity="0.68" stroke-width="1"/>
+    <rect x="226.0" y="310.5" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#3E2F7A" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 237.0 310.5 L 514.3 310.5" stroke="url(#grad-violet)" stroke-width="3" stroke-linecap="round"/>
+    <text x="238.0" y="334.0" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">color</text>
+    <rect x="464.2" y="320.0" width="51.1" height="18.5" rx="9.2" fill="#A78BFA" fill-opacity="0.16" stroke="#A78BFA" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="489.8" y="332.5" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#C4B5FD">41 APIs</text>
+    <rect x="237.0" y="346.0" width="61.4" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="267.7" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">rgb2gray</text>
+    <rect x="303.4" y="346.0" width="55.1" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="330.9" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">rgb2lab</text>
+    <rect x="363.5" y="346.0" width="55.1" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="391.1" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">rgb2hsv</text>
+    <rect x="423.6" y="346.0" width="67.7" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="457.5" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">label2rgb</text>
+    <rect x="541.3" y="310.5" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#3E2F7A" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 552.3 310.5 L 829.7 310.5" stroke="url(#grad-violet)" stroke-width="3" stroke-linecap="round"/>
+    <text x="553.3" y="334.0" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">exposure</text>
+    <rect x="779.6" y="320.0" width="51.1" height="18.5" rx="9.2" fill="#A78BFA" fill-opacity="0.16" stroke="#A78BFA" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="805.1" y="332.5" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#C4B5FD">10 APIs</text>
+    <rect x="552.3" y="346.0" width="93.0" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="598.8" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">equalize_hist</text>
+    <rect x="650.3" y="346.0" width="124.5" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="712.6" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">equalize_adapthist</text>
+    <rect x="552.3" y="372.0" width="86.7" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="595.7" y="385.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">adjust_gamma</text>
+    <rect x="856.7" y="310.5" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#3E2F7A" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 867.7 310.5 L 1145.0 310.5" stroke="url(#grad-violet)" stroke-width="3" stroke-linecap="round"/>
+    <text x="868.7" y="334.0" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">transform</text>
+    <rect x="1094.9" y="320.0" width="51.1" height="18.5" rx="9.2" fill="#A78BFA" fill-opacity="0.16" stroke="#A78BFA" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="1120.5" y="332.5" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#C4B5FD">38 APIs</text>
+    <rect x="867.7" y="346.0" width="48.8" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="892.1" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">resize</text>
+    <rect x="921.5" y="346.0" width="36.2" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="939.6" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">warp</text>
+    <rect x="962.7" y="346.0" width="42.5" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="983.9" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">radon</text>
+    <rect x="1010.2" y="346.0" width="74.0" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="1047.2" y="359.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">hough_line</text>
+    <rect x="867.7" y="372.0" width="105.6" height="20.5" rx="5.5" fill="#1B1638" fill-opacity="0.88" stroke="#3E2F7A" stroke-width="1"/>
+    <text x="920.5" y="385.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">AffineTransform</text>
+    <circle cx="48.0" cy="532.2" r="18" fill="#34D399" fill-opacity="0.16"/>
+    <circle cx="48.0" cy="532.2" r="14" fill="#0B1222" stroke="#34D399" stroke-width="1.8"/>
+    <text x="48.0" y="536.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11.5" font-weight="700" fill="#6EE7B7">03</text>
+    <text x="74" y="528.2" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#6EE7B7">Filtering, Restore</text>
+    <text x="74" y="545.2" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#6EE7B7">&amp; Morphology</text>
+    <line x1="194" y1="532.2" x2="214.0" y2="532.2" stroke="#34D399" stroke-width="1.5" stroke-opacity="0.65"/>
+    <rect x="214.0" y="465.0" width="954.0" height="134.5" rx="14" fill="#0B2922" fill-opacity="0.26" stroke="#165B48" stroke-opacity="0.68" stroke-width="1"/>
+    <rect x="226.0" y="477.0" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#165B48" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 237.0 477.0 L 514.3 477.0" stroke="url(#grad-emerald)" stroke-width="3" stroke-linecap="round"/>
+    <text x="238.0" y="500.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">filters</text>
+    <rect x="464.2" y="486.5" width="51.1" height="18.5" rx="9.2" fill="#34D399" fill-opacity="0.16" stroke="#34D399" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="489.8" y="499.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#6EE7B7">99 APIs</text>
+    <rect x="237.0" y="512.5" width="61.4" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="267.7" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">gaussian</text>
+    <rect x="303.4" y="512.5" width="42.5" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="324.6" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">sobel</text>
+    <rect x="350.9" y="512.5" width="48.8" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="375.3" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">median</text>
+    <rect x="404.7" y="512.5" width="48.8" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="429.1" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">frangi</text>
+    <rect x="237.0" y="538.5" width="99.3" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="286.6" y="552.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">threshold_otsu</text>
+    <rect x="541.3" y="477.0" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#165B48" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 552.3 477.0 L 829.7 477.0" stroke="url(#grad-emerald)" stroke-width="3" stroke-linecap="round"/>
+    <text x="553.3" y="500.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">restoration</text>
+    <rect x="779.6" y="486.5" width="51.1" height="18.5" rx="9.2" fill="#34D399" fill-opacity="0.16" stroke="#34D399" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="805.1" y="499.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#6EE7B7">17 APIs</text>
+    <rect x="552.3" y="512.5" width="137.1" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="620.9" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">denoise_tv_chambolle</text>
+    <rect x="694.4" y="512.5" width="118.2" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="753.5" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">denoise_bilateral</text>
+    <rect x="552.3" y="538.5" width="105.6" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="605.1" y="552.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">richardson_lucy</text>
+    <rect x="856.7" y="477.0" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#165B48" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 867.7 477.0 L 1145.0 477.0" stroke="url(#grad-emerald)" stroke-width="3" stroke-linecap="round"/>
+    <text x="868.7" y="500.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">morphology</text>
+    <rect x="1094.9" y="486.5" width="51.1" height="18.5" rx="9.2" fill="#34D399" fill-opacity="0.16" stroke="#34D399" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="1120.5" y="499.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#6EE7B7">47 APIs</text>
+    <rect x="867.7" y="512.5" width="99.3" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="917.3" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">binary_erosion</text>
+    <rect x="972.0" y="512.5" width="80.4" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="1012.2" y="526.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">skeletonize</text>
+    <rect x="867.7" y="538.5" width="99.3" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="917.3" y="552.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">reconstruction</text>
+    <rect x="972.0" y="538.5" width="36.2" height="20.5" rx="5.5" fill="#0B2922" fill-opacity="0.88" stroke="#165B48" stroke-width="1"/>
+    <text x="990.1" y="552.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">disk</text>
+    <circle cx="48.0" cy="704.8" r="18" fill="#FBBF24" fill-opacity="0.16"/>
+    <circle cx="48.0" cy="704.8" r="14" fill="#0B1222" stroke="#FBBF24" stroke-width="1.8"/>
+    <text x="48.0" y="708.8" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11.5" font-weight="700" fill="#FDE68A">04</text>
+    <text x="74" y="700.8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FDE68A">Features, Reg.</text>
+    <text x="74" y="717.8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FDE68A">&amp; Segmentation</text>
+    <line x1="194" y1="704.8" x2="214.0" y2="704.8" stroke="#FBBF24" stroke-width="1.5" stroke-opacity="0.65"/>
+    <rect x="214.0" y="643.5" width="954.0" height="122.5" rx="14" fill="#2B1E0D" fill-opacity="0.26" stroke="#684517" stroke-opacity="0.68" stroke-width="1"/>
+    <rect x="226.0" y="655.5" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#684517" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 237.0 655.5 L 514.3 655.5" stroke="url(#grad-amber)" stroke-width="3" stroke-linecap="round"/>
+    <text x="238.0" y="679.0" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">feature</text>
+    <rect x="464.2" y="665.0" width="51.1" height="18.5" rx="9.2" fill="#FBBF24" fill-opacity="0.16" stroke="#FBBF24" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="489.8" y="677.5" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#FDE68A">40 APIs</text>
+    <rect x="237.0" y="691.0" width="42.5" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="258.2" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">canny</text>
+    <rect x="284.5" y="691.0" width="93.0" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="331.0" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">corner_harris</text>
+    <rect x="382.5" y="691.0" width="29.9" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="397.4" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">ORB</text>
+    <rect x="417.4" y="691.0" width="36.2" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="435.5" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">SIFT</text>
+    <rect x="458.6" y="691.0" width="29.9" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="473.5" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">hog</text>
+    <rect x="237.0" y="717.0" width="99.3" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="286.6" y="730.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">peak_local_max</text>
+    <rect x="541.3" y="655.5" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#684517" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 552.3 655.5 L 829.7 655.5" stroke="url(#grad-amber)" stroke-width="3" stroke-linecap="round"/>
+    <text x="553.3" y="679.0" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">registration</text>
+    <rect x="785.2" y="665.0" width="45.5" height="18.5" rx="9.2" fill="#FBBF24" fill-opacity="0.16" stroke="#FBBF24" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="807.9" y="677.5" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#FDE68A">3 APIs</text>
+    <rect x="552.3" y="691.0" width="156.0" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="630.3" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">phase_cross_correlation</text>
+    <rect x="713.3" y="691.0" width="111.9" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="769.3" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">optical_flow_ilk</text>
+    <rect x="552.3" y="717.0" width="118.2" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="611.4" y="730.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">optical_flow_tvl1</text>
+    <rect x="856.7" y="655.5" width="299.3" height="98.5" rx="11" fill="url(#cardBg)" stroke="#684517" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 867.7 655.5 L 1145.0 655.5" stroke="url(#grad-amber)" stroke-width="3" stroke-linecap="round"/>
+    <text x="868.7" y="679.0" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">segmentation + future</text>
+    <rect x="1111.7" y="665.0" width="34.3" height="18.5" rx="9.2" fill="#FBBF24" fill-opacity="0.16" stroke="#FBBF24" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="1128.9" y="677.5" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#FDE68A">20+5</text>
+    <rect x="867.7" y="691.0" width="36.2" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="885.8" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">slic</text>
+    <rect x="908.9" y="691.0" width="67.7" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="942.7" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">watershed</text>
+    <rect x="981.6" y="691.0" width="86.7" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="1024.9" y="704.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">felzenszwalb</text>
+    <rect x="867.7" y="717.0" width="124.5" height="20.5" rx="5.5" fill="#2B1E0D" fill-opacity="0.88" stroke="#684517" stroke-width="1"/>
+    <text x="929.9" y="730.6" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">TrainableSegmenter</text>
+    <circle cx="48.0" cy="895.2" r="18" fill="#FB7185" fill-opacity="0.16"/>
+    <circle cx="48.0" cy="895.2" r="14" fill="#0B1222" stroke="#FB7185" stroke-width="1.8"/>
+    <text x="48.0" y="899.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11.5" font-weight="700" fill="#FDA4AF">05</text>
+    <text x="74" y="891.2" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FDA4AF">Measure, Metrics,</text>
+    <text x="74" y="908.2" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FDA4AF">Graph &amp; Draw</text>
+    <line x1="194" y1="895.2" x2="214.0" y2="895.2" stroke="#FB7185" stroke-width="1.5" stroke-opacity="0.65"/>
+    <rect x="214.0" y="810.0" width="954.0" height="170.5" rx="14" fill="#2C1220" fill-opacity="0.26" stroke="#6B223C" stroke-opacity="0.68" stroke-width="1"/>
+    <rect x="226.0" y="822.0" width="223.5" height="124.5" rx="11" fill="url(#cardBg)" stroke="#6B223C" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 237.0 822.0 L 438.5 822.0" stroke="url(#grad-rose)" stroke-width="3" stroke-linecap="round"/>
+    <text x="238.0" y="845.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">measure</text>
+    <rect x="388.4" y="831.5" width="51.1" height="18.5" rx="9.2" fill="#FB7185" fill-opacity="0.16" stroke="#FB7185" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="413.9" y="844.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#FDA4AF">35 APIs</text>
+    <rect x="237.0" y="857.5" width="42.5" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="258.2" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">label</text>
+    <rect x="284.5" y="857.5" width="80.4" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="324.7" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">regionprops</text>
+    <rect x="237.0" y="883.5" width="93.0" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="283.5" y="897.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">find_contours</text>
+    <rect x="335.0" y="883.5" width="99.3" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="384.6" y="897.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">marching_cubes</text>
+    <rect x="237.0" y="909.5" width="48.8" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="261.4" y="923.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">ransac</text>
+    <rect x="461.5" y="822.0" width="223.5" height="124.5" rx="11" fill="url(#cardBg)" stroke="#6B223C" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 472.5 822.0 L 674.0 822.0" stroke="url(#grad-rose)" stroke-width="3" stroke-linecap="round"/>
+    <text x="473.5" y="845.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">metrics</text>
+    <rect x="623.9" y="831.5" width="51.1" height="18.5" rx="9.2" fill="#FB7185" fill-opacity="0.16" stroke="#FB7185" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="649.4" y="844.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#FDA4AF">10 APIs</text>
+    <rect x="472.5" y="857.5" width="143.4" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="544.2" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">structural_similarity</text>
+    <rect x="472.5" y="883.5" width="124.5" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="534.8" y="897.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">hausdorff_distance</text>
+    <rect x="472.5" y="909.5" width="124.5" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="534.8" y="923.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">adapted_rand_error</text>
+    <rect x="697.0" y="822.0" width="223.5" height="124.5" rx="11" fill="url(#cardBg)" stroke="#6B223C" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 708.0 822.0 L 909.5 822.0" stroke="url(#grad-rose)" stroke-width="3" stroke-linecap="round"/>
+    <text x="709.0" y="845.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">graph</text>
+    <rect x="859.4" y="831.5" width="51.1" height="18.5" rx="9.2" fill="#FB7185" fill-opacity="0.16" stroke="#FB7185" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="884.9" y="844.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#FDA4AF">14 APIs</text>
+    <rect x="708.0" y="857.5" width="29.9" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="723.0" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">MCP</text>
+    <rect x="742.9" y="857.5" width="29.9" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="757.9" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">RAG</text>
+    <rect x="777.8" y="857.5" width="99.3" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="827.4" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">rag_mean_color</text>
+    <rect x="708.0" y="883.5" width="99.3" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="757.6" y="897.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">cut_normalized</text>
+    <rect x="812.3" y="883.5" width="80.4" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="852.5" y="897.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">pixel_graph</text>
+    <rect x="932.5" y="822.0" width="223.5" height="124.5" rx="11" fill="url(#cardBg)" stroke="#6B223C" stroke-opacity="0.92" stroke-width="1.1"/>
+    <path d="M 943.5 822.0 L 1145.0 822.0" stroke="url(#grad-rose)" stroke-width="3" stroke-linecap="round"/>
+    <text x="944.5" y="845.5" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#F8FAFC">draw</text>
+    <rect x="1094.9" y="831.5" width="51.1" height="18.5" rx="9.2" fill="#FB7185" fill-opacity="0.16" stroke="#FB7185" stroke-opacity="0.55" stroke-width="0.9"/>
+    <text x="1120.5" y="844.0" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.8" font-weight="600" fill="#FDA4AF">18 APIs</text>
+    <rect x="943.5" y="857.5" width="36.2" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="961.6" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">line</text>
+    <rect x="984.7" y="857.5" width="55.1" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="1012.2" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">polygon</text>
+    <rect x="1044.8" y="857.5" width="36.2" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="1062.9" y="871.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">disk</text>
+    <rect x="943.5" y="883.5" width="86.7" height="20.5" rx="5.5" fill="#2C1220" fill-opacity="0.88" stroke="#6B223C" stroke-width="1"/>
+    <text x="986.9" y="897.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.7" fill="#E2E8F0">bezier_curve</text>
+    <path d="M 375.7 242.5 C 375.7 276.5, 339.7 276.5, 339.7 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 375.7 242.5 C 375.7 276.5, 339.7 276.5, 339.7 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-violet)"/>
+    <path d="M 691.0 242.5 C 691.0 276.5, 393.7 276.5, 393.7 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 691.0 242.5 C 691.0 276.5, 393.7 276.5, 393.7 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-violet)"/>
+    <path d="M 952.3 242.5 C 952.3 276.5, 715.0 276.5, 715.0 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 952.3 242.5 C 952.3 276.5, 715.0 276.5, 715.0 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-violet)"/>
+    <path d="M 1032.3 242.5 C 1032.3 276.5, 1006.3 276.5, 1006.3 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 1032.3 242.5 C 1032.3 276.5, 1006.3 276.5, 1006.3 310.5" fill="none" stroke="url(#flow-cyan-violet)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-violet)"/>
+    <path d="M 351.7 409.0 C 351.7 443.0, 337.7 443.0, 337.7 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 351.7 409.0 C 351.7 443.0, 337.7 443.0, 337.7 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-emerald)"/>
+    <path d="M 407.7 409.0 C 407.7 443.0, 663.0 443.0, 663.0 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 407.7 409.0 C 407.7 443.0, 663.0 443.0, 663.0 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-emerald)"/>
+    <path d="M 691.0 409.0 C 691.0 443.0, 389.7 443.0, 389.7 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 691.0 409.0 C 691.0 443.0, 389.7 443.0, 389.7 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-emerald)"/>
+    <path d="M 968.3 409.0 C 968.3 443.0, 427.7 443.0, 427.7 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 968.3 409.0 C 968.3 443.0, 427.7 443.0, 427.7 477.0" fill="none" stroke="url(#flow-violet-emerald)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-emerald)"/>
+    <path d="M 351.7 575.5 C 351.7 615.5, 375.7 615.5, 375.7 655.5" fill="none" stroke="url(#flow-emerald-amber)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 351.7 575.5 C 351.7 615.5, 375.7 615.5, 375.7 655.5" fill="none" stroke="url(#flow-emerald-amber)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-amber)"/>
+    <path d="M 409.7 575.5 C 409.7 615.5, 972.3 615.5, 972.3 655.5" fill="none" stroke="url(#flow-emerald-amber)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 409.7 575.5 C 409.7 615.5, 972.3 615.5, 972.3 655.5" fill="none" stroke="url(#flow-emerald-amber)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-amber)"/>
+    <path d="M 1006.3 575.5 C 1006.3 615.5, 1034.3 615.5, 1034.3 655.5" fill="none" stroke="url(#flow-emerald-amber)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 1006.3 575.5 C 1006.3 615.5, 1034.3 615.5, 1034.3 655.5" fill="none" stroke="url(#flow-emerald-amber)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-amber)"/>
+    <path d="M 375.7 754.0 C 375.7 788.0, 337.8 788.0, 337.8 822.0" fill="none" stroke="url(#flow-amber-rose)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 375.7 754.0 C 375.7 788.0, 337.8 788.0, 337.8 822.0" fill="none" stroke="url(#flow-amber-rose)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-rose)"/>
+    <path d="M 982.3 754.0 C 982.3 788.0, 808.8 788.0, 808.8 822.0" fill="none" stroke="url(#flow-amber-rose)" stroke-width="4.5" stroke-opacity="0.14"/>
+    <path d="M 982.3 754.0 C 982.3 788.0, 808.8 788.0, 808.8 822.0" fill="none" stroke="url(#flow-amber-rose)" stroke-width="1.75" stroke-opacity="0.92" marker-end="url(#arrow-rose)" marker-start="url(#arrow-amber)"/>
+    <rect x="853.5" y="779.0" width="84" height="18" rx="9" fill="#0B1222" stroke="#FBBF24" stroke-opacity="0.58" stroke-width="0.9"/>
+    <text x="895.5" y="791.2" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.2" fill="#FDE68A">rag / cut</text>
+    <line x1="526.3" y1="359.8" x2="538.3" y2="359.8" stroke="#C4B5FD" stroke-width="1.6" stroke-opacity="0.85" marker-end="url(#arrow-violet)"/>
+    <line x1="540.3" y1="526.2" x2="528.3" y2="526.2" stroke="#6EE7B7" stroke-width="1.6" stroke-opacity="0.85" marker-end="url(#arrow-emerald)"/>
+    <line x1="526.3" y1="704.8" x2="538.3" y2="704.8" stroke="#FDE68A" stroke-width="1.6" stroke-opacity="0.85" marker-end="url(#arrow-amber)"/>
+    <line x1="450.5" y1="884.2" x2="458.5" y2="884.2" stroke="#FDA4AF" stroke-width="1.6" stroke-opacity="0.85" marker-end="url(#arrow-rose)"/>
+    <path d="M 395.7 576.5 Q 395.7 589.5, 413.7 589.5 L 968.3 589.5 Q 986.3 589.5, 986.3 578.5" fill="none" stroke="#34D399" stroke-width="4" stroke-opacity="0.12"/>
+    <path d="M 395.7 576.5 Q 395.7 589.5, 413.7 589.5 L 968.3 589.5 Q 986.3 589.5, 986.3 578.5" fill="none" stroke="#6EE7B7" stroke-width="1.6" marker-end="url(#arrow-emerald)"/>
+    <path d="M 792.8 947.5 Q 792.8 958.5, 776.8 958.5 L 379.8 958.5 Q 363.8 958.5, 363.8 949.5" fill="none" stroke="#FB7185" stroke-width="4" stroke-opacity="0.12"/>
+    <path d="M 792.8 947.5 Q 792.8 958.5, 776.8 958.5 L 379.8 958.5 Q 363.8 958.5, 363.8 949.5" fill="none" stroke="#FDA4AF" stroke-width="1.6" marker-end="url(#arrow-rose)"/>
+    <path d="M 317.8 947.5 Q 317.8 970.5, 335.8 970.5 L 1010.2 970.5 Q 1028.2 970.5, 1028.2 949.5" fill="none" stroke="#FB7185" stroke-width="4" stroke-opacity="0.12"/>
+    <path d="M 317.8 947.5 Q 317.8 970.5, 335.8 970.5 L 1010.2 970.5 Q 1028.2 970.5, 1028.2 949.5" fill="none" stroke="#FDA4AF" stroke-width="1.6" marker-end="url(#arrow-rose)"/>
+    <path d="M 1156.0 884.2 L 1190.0 884.2 Q 1206.0 884.2, 1206.0 868.2 L 1206.0 130.0 Q 1206.0 114.0, 1190.0 114.0 L 391.7 114.0 Q 375.7 114.0, 375.7 142.0" fill="none" stroke="url(#flow-rose-cyan)" stroke-width="5" stroke-opacity="0.12" stroke-dasharray="6 4"/>
+    <path d="M 1156.0 884.2 L 1190.0 884.2 Q 1206.0 884.2, 1206.0 868.2 L 1206.0 130.0 Q 1206.0 114.0, 1190.0 114.0 L 391.7 114.0 Q 375.7 114.0, 375.7 142.0" fill="none" stroke="url(#flow-rose-cyan)" stroke-width="1.7" stroke-opacity="0.88" stroke-dasharray="6 4" marker-end="url(#arrow-cyan)"/>
+    <rect x="1170.0" y="488.1" width="72" height="22" rx="11" fill="#0B1222" stroke="#38BDF8" stroke-opacity="0.6" stroke-width="1"/>
+    <text x="1206.0" y="502.1" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.2" fill="#7DD3FC">imsave()</text>
+    <line x1="28" y1="1004.5" x2="1252" y2="1004.5" stroke="#1E293B" stroke-width="1"/>
+    <line x1="36" y1="1031.5" x2="66" y2="1031.5" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+    <text x="78" y="1035.5" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94A3B8">Forward pipeline flow</text>
+    <line x1="252" y1="1031.5" x2="280" y2="1031.5" stroke="#FBBF24" stroke-width="2" marker-start="url(#arrow-amber)" marker-end="url(#arrow-amber)"/>
+    <text x="290" y="1035.5" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94A3B8">Bidirectional refinement (segmentation / graph)</text>
+    <line x1="610" y1="1031.5" x2="640" y2="1031.5" stroke="#FB7185" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-rose)"/>
+    <text x="652" y="1035.5" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94A3B8">Export return rail (draw -&gt; io)</text>
+    <rect x="890" y="1023.5" width="32" height="16" rx="8" fill="#A78BFA" fill-opacity="0.18" stroke="#A78BFA" stroke-width="1"/>
+    <text x="906" y="1034.7" text-anchor="middle" font-family="'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9" fill="#E2E8F0">42</text>
+    <text x="932" y="1035.5" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94A3B8">Module card [active public API count]</text>
+  </g>
+</svg>
