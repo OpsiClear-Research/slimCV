@@ -12,6 +12,14 @@
 #include <type_traits>
 #include <vector>
 
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(_MSC_VER)
+#pragma fp_contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize ("fp-contract=off")
+#endif
+
 namespace {
 using namespace slimcv;
 using U8 = std::uint8_t;

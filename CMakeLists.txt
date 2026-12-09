@@ -362,7 +362,7 @@ else()
     set_source_files_properties(src/hausdorff.cpp
         src/ellipsoid_stats.cpp src/expand_labels.cpp src/bind_expand_labels.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-frounding-math")
-    target_compile_options(slimcv PRIVATE -Wall -Wextra -Wpedantic -ffunction-sections -fdata-sections)
+    target_compile_options(slimcv PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off -fno-fast-math -ffunction-sections -fdata-sections)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -441,7 +441,7 @@ if(SLIMCV_BUILD_PYTHON)
         target_link_options(_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:/OPT:REF;/OPT:ICF>)
     else()
         set_target_properties(_core PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-        target_compile_options(_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os> -ffunction-sections -fdata-sections)
+        target_compile_options(_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os> -ffp-contract=off -fno-fast-math -ffunction-sections -fdata-sections)
         set_property(SOURCE src/bindings.cpp src/bind_li.cpp src/bind_graph_paths.cpp src/bind_graph_rag.cpp
             src/bind_draw_multiblock_lbp.cpp
             APPEND PROPERTY COMPILE_OPTIONS $<$<NOT:$<CONFIG:Debug>>:-O2>)
@@ -1073,6 +1073,7 @@ if(BUILD_TESTING)
     add_test(NAME windowed_resample_native COMMAND test_windowed_resample_native)
     add_executable(test_pixel_ops_native tests/test_pixel_ops_native.cpp)
     target_link_libraries(test_pixel_ops_native PRIVATE slimcv)
+    target_compile_options(test_pixel_ops_native PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/fp:strict> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off;-fno-fast-math>)
     add_test(NAME pixel_ops_native COMMAND test_pixel_ops_native)
     add_executable(test_image_layout_stats_native tests/test_image_layout_stats_native.cpp)
     target_link_libraries(test_image_layout_stats_native PRIVATE slimcv)
