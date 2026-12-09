@@ -24,7 +24,7 @@
 #pragma warning(disable: 4752)
 #define FLOW_AVX2 __declspec(noinline)
 #else
-#define FLOW_AVX2 __attribute__((target("avx2,no-fma"), noinline))
+#define FLOW_AVX2 __attribute__((target("avx2"), noinline))
 #endif
 #endif
 

@@ -148,9 +148,16 @@ print(json.dumps(payload))
 sys.exit(1 if fail else 0)
 """, encoding="utf-8")
 
+    fake_py = tmp_path / "py"
+    fake_py.mkdir()
+    (fake_py / "z3.py").write_text('def get_version_string():\n    return "4.13.0-test"\n', encoding="utf-8")
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    fake_pp = f"{fake_py}{os.pathsep}{existing_pp}" if existing_pp else str(fake_py)
+
     receipt = tmp_path / "out" / "receipt.json"
     env = {
         **os.environ,
+        "PYTHONPATH": fake_pp,
         "SLIMCV_FORMAL_REPO_ROOT": str(fake_repo),
         "SLIMCV_FORMAL_LEAN_DIR": str(lean_dir),
         "SLIMCV_FORMAL_SMT_DIR": str(smt_dir),

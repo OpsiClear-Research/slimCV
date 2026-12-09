@@ -86,8 +86,8 @@ def print_summary(summary, output):
         ("total_native", "Native APIs"),
         ("total_selected", "Selected APIs"),
         ("measured_count", "Measured"),
-        ("faster_count", "At least as fast (≥ 1×)"),
-        ("slower_count", "Slower (< 1×)"),
+        ("faster_count", "At least as fast (>= 1x)"),
+        ("slower_count", "Slower (< 1x)"),
         ("fallback_count", "Fallback"),
         ("error_count", "Errors"),
         ("median_speedup", "Median speedup"),
@@ -97,7 +97,7 @@ def print_summary(summary, output):
     ):
         value = summary[key]
         if key.endswith("_speedup"):
-            value = "—" if value is None else f"{value:.3f}×"
+            value = "-" if value is None else f"{value:.3f}x"
         print(f"| {label} | {value} |")
     print(f"\nFull report with all slower cases written to {output}")
 
