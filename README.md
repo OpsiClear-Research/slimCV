@@ -12,7 +12,7 @@
 
 - **Pure image-processing surface:** Covers all `434` image-processing functions and classes without bundling sample datasets, Matplotlib plotting helpers, SciPy, or Dask.
 - **Lean runtime dependencies:** Python requires only `numpy>=1.24` via a thin `nanobind` extension (`python/slimcv/__init__.py` + generated `.pyi` stubs); C++ has no external runtime dependencies beyond the standard library and optional OpenMP.
-- **Deterministic execution & compatibility:** Built with `-ffp-contract=off -fno-fast-math` for IEEE-754 floating-point discipline across GCC 13–15, MSVC 2022, and Emscripten 3.1; supports Python `>= 3.10` and NumPy `>= 1.24` (including NumPy `2.5+`). Defaults to `1` thread; opt into multi-threading via `set_num_threads(n)`.
+- **Deterministic execution & compatibility:** Built with `-ffp-contract=off -fno-fast-math` for IEEE-754 floating-point discipline across GCC 13–15, MSVC 2022, and Emscripten 7.0; supports Python `>= 3.10` and NumPy `>= 1.24` (including NumPy `2.5+`). Defaults to `1` thread; opt into multi-threading via `set_num_threads(n)`.
 - **Four-layer verification:** Verified in CI across **10 Lean 4 proof modules** (`61` axiom-checked theorems across `9` SHA-256 C++ source pins), **LLVM-IR symbolic equivalence proofs** with Z3 (`38` proved properties + `3` caught mutation controls), **AddressSanitizer / UndefinedBehaviorSanitizer** plus dual-path (AVX2 and scalar) parity suites, and **AVX2 hardware throughput gates** (`kernelverify run`).
 
 ## Quick Start

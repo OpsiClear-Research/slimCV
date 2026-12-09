@@ -69,12 +69,15 @@ jobs:
         working-directory: wasm
     steps:
       - uses: actions/checkout@v5
+      - name: Read the pinned emsdk version
+        id: emsdk
+        run: echo "version=$(tr -d '\r\n' < emsdk-version.txt)" >> "$GITHUB_OUTPUT"
       - uses: mymindstorm/setup-emsdk@v14
         with:
-          version: '3.1.73'
+          version: ${{ steps.emsdk.outputs.version }}
       - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: wasm/package-lock.json
       - run: npm ci
