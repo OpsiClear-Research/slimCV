@@ -4,6 +4,7 @@
 [![Formal Verification](https://github.com/OpsiClear-Research/slimCV/actions/workflows/formal.yml/badge.svg)](https://github.com/OpsiClear-Research/slimCV/actions/workflows/formal.yml)
 [![WebAssembly](https://github.com/OpsiClear-Research/slimCV/actions/workflows/wasm.yml/badge.svg)](https://github.com/OpsiClear-Research/slimCV/actions/workflows/wasm.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/OpsiClear-Research/slimCV?include_prereleases)](https://github.com/OpsiClear-Research/slimCV/releases)
 
 **SlimCV** is a C++20 image processing library with AVX2, OpenMP, and WebAssembly SIMD128/pthreads support. It provides **434** `scikit-image 0.26.0`-compatible image-processing APIs across **17 modules** from a single shared native core — shipped as a lean NumPy-only Python wheel (`~6.0 MiB`), a native CMake SDK (`slimcv::slimcv`), and `@slimcv/wasm` (`1.9 MB`).
 
@@ -11,12 +12,14 @@
 
 - **Pure image-processing surface:** Covers all `434` image-processing functions and classes without bundling sample datasets, Matplotlib plotting helpers, SciPy, or Dask.
 - **Lean runtime dependencies:** Python requires only `numpy>=1.24` via a thin `nanobind` extension (`python/slimcv/__init__.py` + generated `.pyi` stubs); C++ has no external runtime dependencies beyond the standard library and optional OpenMP.
-- **Deterministic execution & IEEE-754 discipline:** Built with `-ffp-contract=off -fno-fast-math`. Defaults to `1` thread; opt into multi-threading via `set_num_threads(n)`.
-- **Four-layer verification:** Checked with Lean 4 proofs + canonical-LF source pins, LLVM-IR/Z3 SMT checks, ASan/UBSan + parity suites, and AVX2 Roofline/MCA benchmarks (`kernelverify run`).
+- **Deterministic execution & compatibility:** Built with `-ffp-contract=off -fno-fast-math` for IEEE-754 floating-point discipline across GCC 13–15, MSVC 2022, and Emscripten 3.1; supports Python `>= 3.10` and NumPy `>= 1.24` (including NumPy `2.5+`). Defaults to `1` thread; opt into multi-threading via `set_num_threads(n)`.
+- **Four-layer verification:** Verified in CI across **10 Lean 4 proof modules** (`61` axiom-checked theorems across `9` SHA-256 C++ source pins), **LLVM-IR symbolic equivalence proofs** with Z3 (`38` proved properties + `3` caught mutation controls), **AddressSanitizer / UndefinedBehaviorSanitizer** plus dual-path (AVX2 and scalar) parity suites, and **AVX2 hardware throughput gates** (`kernelverify run`).
 
 ## Quick Start
 
 ### Python
+
+Prebuilt Linux and Windows `x86_64` wheels (`Python 3.11–3.13`) are published on [GitHub Releases](https://github.com/OpsiClear-Research/slimCV/releases) (`pip install slimcv-*.whl`), or build from source (`Python >= 3.10`, C++20 compiler, and CMake):
 
 ```bash
 pip install .
@@ -37,6 +40,8 @@ mask = edges > thresh
 ```
 
 ### C++20 CMake SDK
+
+Prebuilt `slimcv-sdk-linux-x86_64.tar.gz` and `slimcv-sdk-windows-x86_64.tar.gz` archives are available on [GitHub Releases](https://github.com/OpsiClear-Research/slimCV/releases), or build and install from source:
 
 ```bash
 cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSLIMCV_INSTALL_SDK=ON
@@ -67,6 +72,8 @@ void detect_edges(const std::uint8_t* rgb, std::size_t h, std::size_t w, std::ve
 ```
 
 ### WebAssembly (`@slimcv/wasm`)
+
+Prebuilt `@slimcv/wasm` `.tgz` packages are available on [GitHub Releases](https://github.com/OpsiClear-Research/slimCV/releases), or build and test from source:
 
 ```bash
 cd wasm && npm ci && bash scripts/build.sh && npm test
@@ -102,7 +109,7 @@ try {
 | `segmentation` | 20 | `slic`, `watershed`, `felzenszwalb`, `quickshift`, `random_walker`, `chan_vese` |
 | `draw` | 18 | `line`, `circle_perimeter`, `ellipse`, `polygon`, `bezier_curve`, `ellipsoid` |
 | `restoration` | 17 | `denoise_tv_chambolle`, `denoise_bilateral`, `denoise_nl_means`, `richardson_lucy` |
-| `graph` | 14 | `route_through_array`, `shortest_path`, `MCP*`, `RAG`, `rag_mean_color`, `cut_normalized` |
+| `graph` | 14 | `route_through_array`, `shortest_path`, Minimum-Cost Path (`MCP*`), Region Adjacency Graph (`RAG`, `rag_mean_color`), `cut_normalized` |
 | `io` | 11 | Netpbm (`PGM`/`PPM`) & uncompressed `BMP` `imread`/`imsave`, `ImageCollection` |
 | `exposure` | 10 | `equalize_hist`, `equalize_adapthist`, `match_histograms`, `adjust_gamma` |
 | `metrics` | 10 | `structural_similarity`, `peak_signal_noise_ratio`, `hausdorff_distance`, `adapted_rand_error` |
@@ -157,11 +164,18 @@ Measured single-threaded (`1` thread on both sides, `OPENBLAS/MKL/OMP/BLIS_NUM_T
 | `util.img_as_bool` | `float64` | 0.0071 ms | 0.0055 ms | **1.3x** |
 | `transform.order_angles_golden_ratio` | `float64` | 0.0045 ms | 0.0037 ms | **1.2x** |
 | `color.xyz_tristimulus_values` *(micro-call)* | `float64` | 0.0006 ms | 0.0009 ms | 0.67x |
-| `data.file_hash` *(sha256)* | `float64` | 0.326 ms | 1.897 ms | 0.17x |
+| `data.file_hash` *(SHA-256)* | `float64` | 0.326 ms | 1.897 ms | 0.17x |
 
 > **Notes:** Results depend on CPU, image size, dtype, and thread count (`slimcv.set_num_threads`). Remaining slower cases (`9 / 391`, such as sub-microsecond dict lookups in `color.xyz_tristimulus_values` or file hashing in `data.file_hash`) reflect small binding/I/O overhead rather than array compute kernels. Reproduce locally with `python benchmarks/run_slimcv_bench.py`.
 
 ## Verification & Testing
+
+| Layer | Scope & Properties Verified | Coverage |
+| --- | --- | --- |
+| **Structural Proofs (Lean 4)** | Memory bounds, OpenMP partition coverage, overlap checks, border indexing, array views, frontier trees, and graph boundary Compressed Sparse Row (CSR) layout | `10` Lean 4 modules (`formal/lean/SlimCVProofs`), `61` axiom-checked theorems (`0` custom axioms), `9` SHA-256 C++ source pins |
+| **Bit-Exact Refinement (LLVM-IR + Z3)** | Floating-point truncation and casting, Fast Fourier Transform (FFT) angle rounding, and 256-bit AVX2 vs. scalar lane equivalence | `38` proved bit-level properties + `3` caught mutation controls (`formal/smt`) |
+| **Memory Safety & Numerical Parity** | AddressSanitizer and UndefinedBehaviorSanitizer C++ tests plus full parity against `scikit-image 0.26.0` on both AVX2 and `SLIMCV_DISABLE_SIMD=1` scalar paths | `125` native C++ CTests + cross-platform Python parity matrix on Linux and Windows |
+| **Hardware Throughput** | Measured AVX2 speedups vs. scalar and instruction-throughput bounds (LLVM Machine Code Analyzer + host memory roofline) | Automated pass/fail gates via `formal/verify_perf.py` and `kernelverify run` |
 
 ```bash
 # Python parity against scikit-image 0.26.0 (normal + scalar dispatch)
@@ -172,7 +186,7 @@ SLIMCV_DISABLE_SIMD=1 pytest -q tests/
 # Native C++ CTests + Scalar fallback
 SLIMCV_DISABLE_SIMD=1 ctest --test-dir build/native --output-on-failure
 
-# 4-Layer Formal, SMT, Sanitizer & Performance Verification
+# Four-layer formal, symbolic, sanitizer, and throughput verification
 kernelverify run
 ```
 
@@ -181,5 +195,5 @@ kernelverify run
 - `include/slimcv/image.hpp` & `src/bindings.cpp` — Public C++20 SDK headers and shared C++20/AVX2 core + `nanobind` bindings
 - `python/slimcv/__init__.py` — Minimal Python wrapper exposing compiled submodules
 - `wasm/scripts/build.sh` — Emscripten C++20/SIMD128/pthreads build & TypeScript wrapper
-- `formal/run_formal.py` & [kernelverify.toml](kernelverify.toml) — Lean 4 proofs, Z3 LLVM-IR checks, and performance gates
+- `formal/run_formal.py` & [kernelverify.toml](kernelverify.toml) — Lean 4 proofs, Z3 LLVM-IR symbolic checks, and AVX2 hardware throughput gates
 - **License & Attribution:** SlimCV is licensed under **Apache-2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE)). Upstream API interfaces (`scikit-image 0.26.0`), vendored `pocketfft`, and reference notices retain their original BSD/MIT licenses under [third_party/README.md](third_party/README.md).
