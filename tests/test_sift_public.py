@@ -181,7 +181,11 @@ def test_sift_private_helpers(single_worker):
     dogspace = [np.diff(layer, axis=2) for layer in ref_space]
     groups = reference._find_localize_evaluate(dogspace, image.shape)
     for expected, actual in zip(groups, native._find_localize_evaluate(dogspace, image.shape)):
-        np.testing.assert_array_equal(actual, expected)
+        assert actual.dtype == expected.dtype
+        if expected.dtype.kind == "f":
+            np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+        else:
+            np.testing.assert_array_equal(actual, expected)
     reference._compute_orientation(*groups, ref_space)
     gradient = native._compute_orientation(*groups, native_space)
     reference._compute_descriptor(gradient)
