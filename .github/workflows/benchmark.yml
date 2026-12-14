@@ -21,12 +21,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - name: Build Release wheel and install test extras
+      - name: Build Release wheel and install benchmark extras
         run: |
           python -m pip wheel --no-deps . -w build/wheels
           python -m venv build/benchmark-env
           wheel=(build/wheels/*.whl)
-          build/benchmark-env/bin/python -m pip install "${wheel[0]}[test]"
+          build/benchmark-env/bin/python -m pip install "${wheel[0]}[benchmark]"
       - name: Run isolated benchmark
         env:
           BENCHMARK_WORKERS: ${{ inputs.workers }}
@@ -36,6 +36,7 @@ jobs:
         run: |
           build/benchmark-env/bin/python benchmarks/run_slimcv_bench.py --workers "$BENCHMARK_WORKERS" --output build/benchmark-result.json
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (success() || hashFiles('build/benchmark-result.json') != '') }}
         with:
           name: benchmark-result
           path: build/benchmark-result.json

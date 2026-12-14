@@ -10,6 +10,9 @@ def source_fingerprint(root, *, package='slimcv'):
     files=[root/'CMakeLists.txt',root/'pyproject.toml']
     for path in files:
         if not path.is_file():raise FileNotFoundError(path)
+    cmake_dir=root/'cmake'
+    if cmake_dir.is_dir():
+        files+=sorted(cmake_dir.glob('*.cmake'))
     files+=list((root/'src').glob('*'))+list((root/'include'/package).glob('*'))
     files+=list((root/'python'/package).glob('*.py'))
     digest=hashlib.sha256()
@@ -19,4 +22,4 @@ def source_fingerprint(root, *, package='slimcv'):
         for value in (name,data):
             digest.update(len(value).to_bytes(8,'little'));digest.update(value)
     return {'source_sha256':digest.hexdigest(),'source_hash_schema':SCHEMA,
-            'source_hash_scope':f'CMakeLists.txt, pyproject.toml, src/*, include/{package}/*, python/{package}/*.py'}
+            'source_hash_scope':f'CMakeLists.txt, cmake/*.cmake, pyproject.toml, src/*, include/{package}/*, python/{package}/*.py'}
