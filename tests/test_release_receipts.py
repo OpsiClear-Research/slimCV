@@ -126,7 +126,7 @@ def test_valid_proof_receipts(proof_receipt):
 
 
 @pytest.mark.parametrize(("field", "invalid"), [
-    ("schema_version", True), ("schema_version", 1.0), ("schema_version", 2),
+    ("schema_version", True), ("schema_version", 1.0), ("schema_version", 3),
     ("passed", False), ("passed", 1),
 ])
 def test_proof_receipt_header(proof_receipt, field, invalid):
@@ -180,6 +180,60 @@ def _change_field(receipt, path, value):
 def test_formal_requires_executed_suites_and_pins(path, invalid):
     receipt = _formal_receipt()
     _change_field(receipt, path, invalid)
+    with pytest.raises(AssertionError):
+        vrr.validate_formal_receipt(receipt)
+
+
+def _current_formal_receipt():
+    from formal.run_formal import verify_source_pins
+    from formal.smt.gaussian_checks import GAUSSIAN_CONTROLS, GAUSSIAN_PROOFS
+
+    receipt = _formal_receipt()
+    receipt["schema_version"] = 2
+    receipt["source_pins"] = verify_source_pins(ROOT, ROOT / "formal/source_pins.json")
+    smt = receipt["suites"]["smt"]
+    smt["scripts"] = [
+        {"script": name, "exit_code": 0, "passed": True, "checks": [
+            {"name": "check", "kind": "positive", "status": "PROVED"},
+            {"name": "control", "kind": "negative", "status": "CAUGHT"},
+        ]}
+        for name in ("verify_resize_cast.py", "verify_fft_angle.py", "verify_simd_equiv.py")
+    ]
+    checks = [{"name": n, "kind": "positive", "status": "PROVED", "detail": "proof"}
+              for n in sorted(GAUSSIAN_PROOFS)]
+    checks.extend({"name": n, "kind": "negative", "status": "CAUGHT", "detail": "counterexample"}
+                  for n in sorted(GAUSSIAN_CONTROLS))
+    smt["scripts"].append({"script": "verify_gaussian_equiv.py", "exit_code": 0, "passed": True, "checks": checks})
+    smt["caught_negative_controls"] = 3 + len(GAUSSIAN_CONTROLS)
+    return receipt
+
+
+def test_current_formal_requires_all_pinned_slices():
+    receipt = _current_formal_receipt()
+    vrr.validate_formal_receipt(receipt)
+    entries = receipt["source_pins"]["entries"]
+    entries[-1] = entries[0]
+    with pytest.raises(AssertionError, match="pin"):
+        vrr.validate_formal_receipt(receipt)
+
+
+@pytest.mark.parametrize("defect", ["missing_script", "no_proof", "no_control", "timeout", "wrong_count"])
+def test_current_formal_rejects_incomplete_gaussian_proofs(defect):
+    receipt = _current_formal_receipt()
+    smt = receipt["suites"]["smt"]
+    checks = smt["scripts"][-1]["checks"]
+    if defect == "missing_script":
+        smt["scripts"].pop()
+        smt["caught_negative_controls"] = 3
+    elif defect == "no_proof":
+        checks.pop(0)
+    elif defect == "no_control":
+        checks.pop()
+        smt["caught_negative_controls"] -= 1
+    elif defect == "timeout":
+        checks[0]["status"] = "TIMEOUT"
+    else:
+        smt["caught_negative_controls"] += 1
     with pytest.raises(AssertionError):
         vrr.validate_formal_receipt(receipt)
 

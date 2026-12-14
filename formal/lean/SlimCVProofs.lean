@@ -8,3 +8,6 @@ import SlimCVProofs.BorderIndex
 import SlimCVProofs.ArrayViews
 import SlimCVProofs.FrontierTree
 import SlimCVProofs.BoundaryCsr
+import SlimCVProofs.GaussianBand
+import SlimCVProofs.GaussianWorkers
+import SlimCVProofs.DeviceBranches

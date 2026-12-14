@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import json
 import math
 from pathlib import Path
@@ -9,6 +10,10 @@ import re
 import statistics
 import sys
 from typing import Sequence
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def validate_verify_receipt(receipt: dict, *, require_selected_files: bool = False) -> None:
@@ -67,10 +72,10 @@ def _successful_child(value: object, name: str) -> dict:
     return child
 
 
-def _validate_proof_header(receipt: dict) -> None:
+def _validate_proof_header(receipt: dict, *, versions: tuple[int, ...] = (1,)) -> None:
     _passed(receipt, "receipt")
-    if _integer(receipt, "schema_version") != 1:
-        raise AssertionError("schema_version must be 1")
+    if _integer(receipt, "schema_version") not in versions:
+        raise AssertionError(f"Unsupported schema_version; expected one of {versions}")
 
 
 def _validate_pins(value: object, *, require_count: bool = False) -> None:
@@ -118,9 +123,48 @@ def _validate_commands(layer: dict, name: str) -> None:
             raise AssertionError(f"{name}.commands[{index}].argv must contain an executable and string arguments")
 
 
+def _validate_current_formal(entries: list, smt: dict) -> None:
+    from formal.smt.gaussian_checks import valid_gaussian_checks
+
+    # Multiple independent slices can come from a single source file.
+    manifest = json.loads((ROOT / "formal/source_pins.json").read_text(encoding="utf-8"))
+    expected = {(p["path"], p["lean_module"], p["sha256"]) for p in manifest["pins"]}
+    for entry in entries:
+        module = entry.get("lean_module")
+        if not isinstance(module, str) or (entry["path"], module, entry["actual_sha256"]) not in expected:
+            raise AssertionError(f"Unexpected formal pin for {entry['path']}")
+        expected.remove((entry["path"], module, entry["actual_sha256"]))
+    if expected:
+        raise AssertionError("Missing formal source pins")
+
+    required = {"verify_resize_cast.py", "verify_fft_angle.py", "verify_simd_equiv.py", "verify_gaussian_equiv.py"}
+    seen = set()
+    caught = 0
+    for script in smt["scripts"]:
+        name = script["script"]
+        if name in seen:
+            raise AssertionError(f"Duplicate SMT script: {name}")
+        seen.add(name)
+        checks = _nonempty_list(script, "checks")
+        if name == "verify_gaussian_equiv.py" and not valid_gaussian_checks(checks):
+            raise AssertionError("Missing or invalid Gaussian proofs or negative controls")
+        controls = 0
+        for check in checks:
+            if not isinstance(check, dict) or (check.get("kind"), check.get("status")) not in (
+                ("positive", "PROVED"), ("negative", "CAUGHT")
+            ):
+                raise AssertionError(f"{name}: invalid or unsuccessful SMT check")
+            controls += check["status"] == "CAUGHT"
+        if not 0 < controls < len(checks):
+            raise AssertionError(f"{name}: expected both proofs and negative controls")
+        caught += controls
+    if not required <= seen or caught != smt["caught_negative_controls"]:
+        raise AssertionError("Missing SMT scripts or inconsistent negative control count")
+
+
 def validate_formal_receipt(receipt: dict) -> None:
     """Require matching source pins and successful Lean and SMT executions."""
-    _validate_proof_header(receipt)
+    _validate_proof_header(receipt, versions=(1, 2))
     _validate_pins(receipt.get("source_pins"))
     suites = receipt.get("suites")
     if not isinstance(suites, dict):
@@ -131,10 +175,18 @@ def validate_formal_receipt(receipt: dict) -> None:
         raise AssertionError("Both formal suites must report status=passed")
     _validate_lean(lean, minimum_reports=1)
     _validate_scripts(smt, minimum_controls=1)
+    if receipt["schema_version"] == 2:
+        _validate_current_formal(receipt["source_pins"]["entries"], smt)
 
 
 def validate_kernelverify_receipt(receipt: dict) -> None:
     """Require successful evidence for all four SlimCV KernelVerify layers."""
+    if isinstance(receipt, dict) and receipt.get("schema") == "kernelverify.receipt.v1":
+        if __package__:
+            from .verify_native_receipt import validate_native_receipt
+        else:
+            from verify_native_receipt import validate_native_receipt
+        return validate_native_receipt(receipt)
     _validate_proof_header(receipt)
     if "structural" in receipt:
         raise AssertionError("structural must be nested under layers")
@@ -152,6 +204,24 @@ def validate_kernelverify_receipt(receipt: dict) -> None:
     _successful_child(boundary.get("sanitizer"), "boundary.sanitizer")
     performance = _passed(layers.get("performance"), "layers.performance")
     _validate_commands(performance, "performance")
+
+
+def validate_gaussian_receipt(
+    receipt: dict, *, require_cuda: bool = False, check_fingerprint: bool = False
+) -> None:
+    """Check recorded executions offline; optionally match this checkout and installed extension."""
+    from formal.gaussian_evidence import validate_evidence
+
+    try:
+        validate_evidence(receipt, require_cuda=require_cuda, check_fingerprint=check_fingerprint)
+        if receipt["kind"] == "gaussian_perf":
+            from formal.verify_gaussian_perf import validate_performance
+
+            validate_performance(receipt)
+            if receipt["baseline"]["mode"] == "compare":
+                validate_evidence(receipt["baseline"]["reference"], require_cuda=require_cuda)
+    except ValueError as exc:
+        raise AssertionError(str(exc)) from exc
 
 
 def validate_benchmark_receipt(
@@ -229,12 +299,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--verify-receipt", type=Path, default=None)
     parser.add_argument("--formal-receipt", type=Path)
     parser.add_argument("--kernelverify-receipt", type=Path)
+    parser.add_argument("--gaussian-receipt", type=Path, help="Gaussian correctness or performance evidence")
+    parser.add_argument("--require-cuda", action="store_true", help="Reject non-CUDA Gaussian evidence")
     parser.add_argument("--bench-receipt", type=Path, default=None)
     parser.add_argument("--check-fingerprint", action="store_true")
     args = parser.parse_args(argv)
+    if args.require_cuda and not args.gaussian_receipt:
+        parser.error("--require-cuda requires --gaussian-receipt")
     for path, validate in (
         (args.formal_receipt, validate_formal_receipt),
         (args.kernelverify_receipt, validate_kernelverify_receipt),
+        (args.gaussian_receipt, partial(validate_gaussian_receipt, require_cuda=args.require_cuda,
+                                        check_fingerprint=args.check_fingerprint)),
     ):
         if path is not None:
             try:

@@ -6,6 +6,27 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      pipeline_benchmarks:
+        description: Run the pipeline throughput matrix (1080p, 4K, 8K and 3D)
+        type: boolean
+        default: false
+      pipeline_neon:
+        description: Verify and time NEON on a hosted Linux ARM64 runner
+        type: boolean
+        default: false
+      pipeline_avx512:
+        description: Verify and time AVX-512 on a self-hosted Linux x64 runner labelled avx512
+        type: boolean
+        default: false
+      pipeline_cuda:
+        description: Verify and time all visible GPUs on a self-hosted Linux x64 runner labelled cuda
+        type: boolean
+        default: false
+      pipeline_cuda_min_devices:
+        description: Minimum distinct PCI devices required when running pipeline_cuda
+        type: number
+        default: 1
 
 permissions:
   contents: read
@@ -42,6 +63,130 @@ jobs:
           cmake -S tests/cmake_consumer -B build/sdk-consumer -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix" "-DSLIMCV_EXPECT_PREFIX=$prefix" -DSLIMCV_EXPECT_OPENMP=ON
           cmake --build build/sdk-consumer --config Release --parallel 2
           ctest --test-dir build/sdk-consumer --output-on-failure -C Release
+
+  pipeline-portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and test without OpenMP or architecture-specific kernels
+        shell: bash
+        run: |
+          cmake --preset sdk-portable -G Ninja
+          cmake --build --preset sdk-portable --parallel 2 --target pipeline_checks
+          build/sdk-portable/test_pipeline_vector_native scalar
+          ctest --preset sdk-portable --no-tests=error -R '^(pipeline|worker_scope|gradient_nd|image_nd|rank_nd)_'
+
+  pipeline-neon:
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline_neon
+    runs-on: ubuntu-24.04-arm
+    env:
+      EXPECT_VECTOR: neon
+    steps: &vector-checks
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Require native vector execution and check scalar parity
+        shell: bash
+        run: |
+          cmake --preset native-release -G Ninja -DSLIMCV_AVX512=ON -DSLIMCV_NEON=ON
+          cmake --build --preset native-release --parallel 2 --target test_pipeline_vector_native benchmark_pipeline_portable \
+            test_pipeline_native test_image_nd_native
+          build/native-release/test_pipeline_vector_native "$EXPECT_VECTOR"
+          SLIMCV_DISABLE_SIMD=1 build/native-release/test_pipeline_vector_native scalar
+      - name: Time native and scalar execution, requiring the contrast mask ISA
+        shell: bash
+        run: |
+          out="build/verify-receipts/pipeline-$EXPECT_VECTOR"
+          mkdir -p "$out"
+          build/native-release/benchmark_pipeline_portable "$EXPECT_VECTOR" | tee "$out/native.jsonl"
+          SLIMCV_DISABLE_SIMD=1 build/native-release/benchmark_pipeline_portable scalar | tee "$out/scalar.jsonl"
+      - name: Check Gaussian precision with native and scalar dispatch
+        shell: bash
+        run: |
+          ctest --preset native-release --no-tests=error -R '^(pipeline|image_nd)_native(_scalar)?$' \
+            --output-junit "$PWD/build/verify-receipts/pipeline-$EXPECT_VECTOR/gaussian.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pipeline-${{ env.EXPECT_VECTOR }}
+          path: build/verify-receipts/pipeline-${{ env.EXPECT_VECTOR }}
+          if-no-files-found: error
+
+  pipeline-avx512:
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline_avx512
+    runs-on: [self-hosted, linux, x64, avx512]
+    env:
+      EXPECT_VECTOR: avx512
+    steps: *vector-checks
+
+  pipeline-cuda:
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline_cuda
+    runs-on: [self-hosted, linux, x64, cuda]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Build the CUDA wheel and native test against the same Release library
+        id: cuda-build
+        shell: bash
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: |
+          python -m venv build/cuda-env
+          build/cuda-env/bin/python -m pip install numpy "scipy>=1.11"
+          build/cuda-env/bin/python -m pip install -Ccmake.define.SLIMCV_CUDA=ON -Ccmake.define.BUILD_TESTING=ON \
+            -Cbuild-dir=build/cuda -Cbuild.targets=_core -Cbuild.targets=test_pipeline_gpu_native .
+      - name: Require real CUDA execution with native and scalar CPU kernels
+        shell: bash
+        run: |
+          SLIMCV_PIPELINE_BACKEND=cuda build/cuda/test_pipeline_gpu_native
+          SLIMCV_PIPELINE_BACKEND=cuda SLIMCV_DISABLE_SIMD=1 build/cuda/test_pipeline_gpu_native
+      - name: Check native CUDA pipeline memory access
+        if: ${{ !cancelled() && steps.cuda-build.outcome == 'success' }}
+        shell: bash
+        env:
+          SLIMCV_PIPELINE_BACKEND: cuda
+        run: |
+          mkdir -p build/verify-receipts
+          compute-sanitizer --tool memcheck --error-exitcode 1 build/cuda/test_pipeline_gpu_native \
+            2>&1 | tee build/verify-receipts/gaussian-cuda-memcheck.log
+      - name: Verify and time every visible CUDA device
+        id: cuda-timing
+        if: ${{ !cancelled() && steps.cuda-build.outcome == 'success' }}
+        shell: bash
+        env:
+          MIN_DEVICES: ${{ inputs.pipeline_cuda_min_devices }}
+        run: |
+          mkdir -p build/verify-receipts
+          build/cuda-env/bin/python benchmarks/verify_pipeline_cuda.py --shape 640 1296 --repeat 21 \
+            --min-devices "$MIN_DEVICES" > build/verify-receipts/pipeline-cuda.json
+      - uses: actions/upload-artifact@v4
+        if: always() && (steps.cuda-timing.outcome == 'success' || steps.cuda-timing.outcome == 'failure')
+        with:
+          name: pipeline-cuda
+          path: build/verify-receipts/pipeline-cuda.json
+          if-no-files-found: error
+      - name: Verify Gaussian correctness on CUDA
+        if: ${{ !cancelled() && steps.cuda-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          build/cuda-env/bin/python formal/verify_gaussian.py --backend cuda --receipt build/verify-receipts/gaussian-cuda.json
+          build/cuda-env/bin/python tools/verify_release_receipts.py --gaussian-receipt build/verify-receipts/gaussian-cuda.json --require-cuda
+      - name: Gate Gaussian throughput on CUDA
+        if: ${{ !cancelled() && steps.cuda-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          build/cuda-env/bin/python formal/verify_gaussian_perf.py --backend cuda --quick --receipt build/verify-receipts/gaussian-perf-cuda.json
+          build/cuda-env/bin/python tools/verify_release_receipts.py --gaussian-receipt build/verify-receipts/gaussian-perf-cuda.json --require-cuda
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.cuda-build.outcome == 'success'
+        with:
+          name: gaussian-cuda
+          path: build/verify-receipts/gaussian-*
+          if-no-files-found: error
 
   cpp-asan-ubsan:
     runs-on: ubuntu-latest
@@ -101,6 +246,7 @@ jobs:
           & $python -m pip install --no-deps "$wheel"
           & $python -m pytest -q tests/test_slimcv_packaging.py tests/test_threshold_mean.py
       - name: Install functional test dependencies
+        id: wheel-install
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $wheel = (Get-Item build/wheels/*.whl).FullName
@@ -113,3 +259,69 @@ jobs:
         env:
           SLIMCV_DISABLE_SIMD: '1'
         run: python -m pytest -q tests/
+      - name: Check pipeline correctness and host-relative throughput on compact inputs
+        id: pipeline-smoke
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        run: python formal/verify_pipeline_perf.py --smoke --receipt build/verify-receipts/pipeline-smoke.json
+      - uses: actions/upload-artifact@v4
+        if: always() && (steps.pipeline-smoke.outcome == 'success' || steps.pipeline-smoke.outcome == 'failure')
+        with:
+          name: pipeline-smoke
+          path: build/verify-receipts/pipeline-smoke.json
+          if-no-files-found: error
+      - name: Verify Gaussian correctness with native CPU dispatch
+        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' }}
+        shell: bash
+        run: |
+          python formal/verify_gaussian.py --backend cpu --receipt build/verify-receipts/gaussian-cpu.json
+          python tools/verify_release_receipts.py --gaussian-receipt build/verify-receipts/gaussian-cpu.json
+      - name: Verify Gaussian correctness with scalar CPU dispatch
+        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' }}
+        shell: bash
+        env:
+          SLIMCV_DISABLE_SIMD: '1'
+        run: |
+          python formal/verify_gaussian.py --backend cpu --receipt build/verify-receipts/gaussian-scalar.json
+          python tools/verify_release_receipts.py --gaussian-receipt build/verify-receipts/gaussian-scalar.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        with:
+          name: gaussian-cpu
+          path: |
+            build/verify-receipts/gaussian-cpu.json
+            build/verify-receipts/gaussian-scalar.json
+          if-no-files-found: error
+
+  pipeline-benchmarks:
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline_benchmarks
+    runs-on: ubuntu-latest
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install the Release wheel
+        id: benchmark-install
+        run: python -m pip install . numpy "scipy>=1.11"
+      - name: Gate pipeline throughput including 1080p, 4K, 8K and 3D
+        run: python formal/verify_pipeline_perf.py --quick --receipt build/verify-receipts/pipeline-perf.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pipeline-perf
+          path: build/verify-receipts/pipeline-perf.json
+          if-no-files-found: error
+      - name: Gate Gaussian throughput on CPU
+        if: ${{ !cancelled() && steps.benchmark-install.outcome == 'success' }}
+        shell: bash
+        run: |
+          python formal/verify_gaussian_perf.py --backend cpu --quick --receipt build/verify-receipts/gaussian-perf-cpu.json
+          python tools/verify_release_receipts.py --gaussian-receipt build/verify-receipts/gaussian-perf-cpu.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.benchmark-install.outcome == 'success'
+        with:
+          name: gaussian-perf-cpu
+          path: build/verify-receipts/gaussian-perf-cpu.json
+          if-no-files-found: error

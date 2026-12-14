@@ -1,0 +1,62 @@
+{
+  "name": "slimcv-cuda",
+  "description": "Gaussian CUDA execution, memory safety and residency measurements; requires a real CUDA build and GPU.",
+  "repo_root": ".",
+  "checks": [
+    {
+      "name": "gaussian-cuda",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "formal/verify_gaussian.py",
+        "--backend",
+        "cuda",
+        "--receipt",
+        "build/verify-receipts/gaussian-cuda.json"
+      ]
+    },
+    {
+      "name": "gaussian-cuda-evidence",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "tools/verify_release_receipts.py",
+        "--gaussian-receipt",
+        "build/verify-receipts/gaussian-cuda.json",
+        "--require-cuda"
+      ]
+    },
+    {
+      "name": "cuda-memcheck",
+      "kind": "sanitizer",
+      "command": [
+        "compute-sanitizer",
+        "--tool",
+        "memcheck",
+        "--error-exitcode",
+        "1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_pipeline_gpu.py"
+      ],
+      "env": {
+        "SLIMCV_PIPELINE_BACKEND": "cuda"
+      }
+    },
+    {
+      "name": "gaussian-perf-cuda",
+      "kind": "performance",
+      "command": [
+        "python",
+        "formal/verify_gaussian_perf.py",
+        "--backend",
+        "cuda",
+        "--quick",
+        "--receipt",
+        "build/verify-receipts/gaussian-perf-cuda.json"
+      ]
+    }
+  ]
+}

@@ -13,7 +13,7 @@ import sys
 import tempfile
 from typing import Callable, Mapping, Sequence
 
-SUPPORTED_PYTHON_VERSIONS = ("3.11", "3.13")
+SUPPORTED_PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
 
 
 def repo_root() -> Path:
@@ -159,6 +159,10 @@ def build_plan(
         suites = (
             "pixel_ops_native", "bezier_curve_native", "graph_algebra_proof",
             "profile_coordinates_native", "fft_native", "resample_native",
+            "tv_chambolle_native", "fft_angle_native", "resize_clip_native",
+            "image_layout_stats_native", "windowed_resample_native",
+            "image_nd_native", "gaussian_raw_native", "pipeline_native", "pipeline_image_native",
+            "pipeline_tiles_native", "pipeline_batch_native", "pipeline_ir_native",
         )
         steps = (
             StepSpec("configure", (

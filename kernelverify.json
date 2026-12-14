@@ -1,0 +1,304 @@
+{
+  "name": "slimcv",
+  "description": "Gaussian worker, ring and shared-branch invariants, SIMD refinement, numerical checks and calibrated CPU benchmarks.",
+  "repo_root": ".",
+  "lean_axioms_file": "formal/lean/SlimCVProofs/AxiomsCheck.lean",
+  "lean_theorems": [
+    {
+      "theorem": "disjoint_partitions",
+      "lean_file": "formal/lean/SlimCVProofs/PartitionOmp.lean",
+      "source_file": "src/execution.cpp",
+      "start_marker": "const auto id = static_cast<std::size_t>(omp_get_thread_num());",
+      "end_marker": "fn(ctx, begin, begin + block + (id < extra), id);",
+      "sha256": "7f4443f6c629b6ec75e025efba60812cf6577f84546975de10ddc3bd74985af8"
+    },
+    {
+      "theorem": "slimcvCheckThrows_false_spec",
+      "lean_file": "formal/lean/SlimCVProofs/CheckOverlap.lean",
+      "source_file": "src/pixel_ops.cpp",
+      "start_marker": "void check_overlap(",
+      "end_marker": "throw std::invalid_argument(\"pixel operation buffers overlap\");\n    }\n}",
+      "sha256": "a599705ae83f76f7866afe64a63d2ebd3ffdc31a1d0f5e7e3c8ce5af0b206813"
+    },
+    {
+      "theorem": "lane_lt_of_block",
+      "lean_file": "formal/lean/SlimCVProofs/PairwiseTiling.lean",
+      "source_file": "src/numpy_pairwise.hpp",
+      "start_marker": "inline Acc pairwise_sum_impl(std::size_t begin, std::size_t count, Read& read) {",
+      "end_marker": "return Acc(lhs + rhs);",
+      "sha256": "e36c2b4ccbb79e986ddab94dd08e0932a8f2e779ba58fc0c4b0d482b18cc2e03"
+    },
+    {
+      "theorem": "crop_index_lt_size",
+      "lean_file": "formal/lean/SlimCVProofs/CropBounds.lean",
+      "source_file": "src/crop.cpp",
+      "start_marker": "std::ptrdiff_t clip(std::ptrdiff_t value,std::ptrdiff_t size) {",
+      "end_marker": "if(!empty && offset)result.view.data=static_cast<const char*>(input.data)+offset;",
+      "sha256": "e5257b61e838e61b5f1970df7bdb04796e63bc1152ec57b7f4918cec7992cfdc"
+    },
+    {
+      "theorem": "distinct_indices_disjoint",
+      "lean_file": "formal/lean/SlimCVProofs/StrideNonOverlap.lean",
+      "source_file": "src/tv_chambolle.cpp",
+      "start_marker": "if(writable && !planes) {",
+      "end_marker": "occupied+=extra;",
+      "sha256": "b3f9374e68a22cb4961bdddba94d6ce95ebcf98bb450d27f3415d3a2a6a645e3"
+    },
+    {
+      "theorem": "mapBorderIndex_nonconstant_bounds",
+      "lean_file": "formal/lean/SlimCVProofs/BorderIndex.lean",
+      "source_file": "src/border_index.hpp",
+      "start_marker": "template <class Border>",
+      "end_marker": "    return (mode == Border::reflect) ? (period - 1 - x) : (period - x);\n}",
+      "sha256": "1b7961e17f4cb19df635dc8ac308e26bdb889b31e797e7303dda06815a54dba5"
+    },
+    {
+      "theorem": "windows_index_lt",
+      "lean_file": "formal/lean/SlimCVProofs/ArrayViews.lean",
+      "source_file": "src/util_views.cpp",
+      "start_marker": "I scale(I stride,I positive) {",
+      "end_marker": "    out.shape.insert(out.shape.end(),window.begin(),window.end());\n    out.strides.insert(out.strides.end(),a.strides.begin(),a.strides.end());return out;\n}",
+      "sha256": "12616f6f12124a77d17ba62e5f892159258e5653b2930aa16cc52ec54fa04a87"
+    },
+    {
+      "theorem": "node_block_and_lane_in_bounds",
+      "lean_file": "formal/lean/SlimCVProofs/FrontierTree.lean",
+      "source_file": "src/graph_paths_frontier.hpp",
+      "start_marker": "    static std::size_t next_capacity(std::size_t cap) {",
+      "end_marker": "    std::size_t block_count() const { return (first_leaf_ + capacity_ + 14) / 8; }",
+      "sha256": "4b1f8c09833704c8071559daae0704890d88e1c15eccc730907d39806042b531"
+    },
+    {
+      "theorem": "distinct_rows_disjoint",
+      "lean_file": "formal/lean/SlimCVProofs/BoundaryCsr.lean",
+      "source_file": "src/graph_rag.cpp",
+      "start_marker": "BoundaryCsrLayout build_csr_layout(",
+      "end_marker": "        out.indptr[r + 1] = running;\n    }\n    return out;\n}",
+      "sha256": "6329d8876ae5aab3469d08cfc7ec5d394242c0ee2255d46d6ac88ffc05a63742"
+    },
+    {
+      "theorem": "gaussian_source_bounds",
+      "lean_file": "formal/lean/SlimCVProofs/GaussianBand.lean",
+      "source_file": "src/image_gaussian.hpp",
+      "start_marker": "inline constexpr std::size_t gaussian_local_radius = 16;",
+      "end_marker": "return static_cast<std::size_t>(x < size ? x : period-1-x);\n}",
+      "sha256": "1439b1bcdd3bd77b7e30cc95e50dfe0c6da4bd727c6f92bb9746b038dc8a1580"
+    },
+    {
+      "theorem": "gaussian_pair_ring",
+      "lean_file": "formal/lean/SlimCVProofs/GaussianBand.lean",
+      "source_file": "src/simd_avx2.cpp",
+      "start_marker": "bool gaussian_band(const float* image, float* result,",
+      "end_marker": "            start += inside;\n        }\n    }\n    return true;\n}",
+      "sha256": "d7cad75b95bd82740105c0e6fbcce799d714269534674fbba913af0538e9511f"
+    },
+    {
+      "theorem": "gaussian_worker_disjoint",
+      "lean_file": "formal/lean/SlimCVProofs/GaussianWorkers.lean",
+      "source_file": "src/image.cpp",
+      "start_marker": "const auto split_rows = [&](auto body) {",
+      "end_marker": "            body(begin,end,id);\n        });\n    };",
+      "sha256": "0b0b1e3739b20832b4083374ef54faca9a631f9400d7662a6d37665593beafd9"
+    },
+    {
+      "theorem": "gaussian_worker_interval",
+      "lean_file": "formal/lean/SlimCVProofs/GaussianWorkers.lean",
+      "source_file": "src/image.cpp",
+      "start_marker": "if (vectorized && !overlaps && detail::gaussian_band_shape(rows,w,r) &&",
+      "end_marker": "                run(begin,end);\n            });",
+      "sha256": "8ed4d7d7de7c3908fb673be52dace01b1bd401b26303ff3733852e9b168278da"
+    },
+    {
+      "theorem": "branch_last_use",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "include/slimcv/pipeline.hpp",
+      "start_marker": "void recount(const std::vector<Ref>& outputs) {",
+      "end_marker": "else for (auto dep : node.deps) ++values[values[dep.id].canonical].uses;\n            }",
+      "sha256": "9733fc92cac530315ed82297849641f9557001ab2fc388e82fec4dc6bfd40552"
+    },
+    {
+      "theorem": "branch_prefix_rewrite",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "include/slimcv/pipeline.hpp",
+      "start_marker": "if (b && batches[b-1].steps.size() == 1 && values[first].uses == batch.steps.size() &&",
+      "end_marker": "batches[b-1].steps.clear();\n                    }\n                }",
+      "sha256": "593ff748db6ac076e6eed88b1a05528e4c1a010990fbe7f6ddd49303646ff642"
+    },
+    {
+      "theorem": "branch_batch_distinct",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "include/slimcv/pipeline.hpp",
+      "start_marker": "void allocate(const std::vector<Ref>& outputs) {",
+      "end_marker": "program.outputs.push_back({out, last && out.slot >= fixed});\n            }\n        }",
+      "sha256": "be5050a3f3c565776b89f8e8c61259e7904b7772ab172720bd0b8eea6b162a41"
+    },
+    {
+      "theorem": "branch_prefix_live",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "include/slimcv/pipeline.hpp",
+      "start_marker": "class ImageChains {",
+      "end_marker": "while (released < batch.release_end) release(program_.releases[released++].slot);\n            }\n        }\n    };",
+      "sha256": "9e23152fa4a64c16aef18ceee5fb76f345bbec65542a017b62338fc15aabbf9b"
+    },
+    {
+      "theorem": "device_alias_lifetime",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "src/bind_pipeline.cpp",
+      "start_marker": "nb::object run_device(const BoundPlan& bound, const DeviceImage& image) {",
+      "end_marker": "    return results;\n}",
+      "sha256": "5594018c1aee54307ccec66795d4a3e1e3fe1660018fa20158168de676797d6e"
+    },
+    {
+      "theorem": "device_buffer_eligible",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "src/pipeline_gpu.cpp",
+      "start_marker": "Allocation allocate(size_t required) {",
+      "end_marker": "            deferred = std::move(b);\n        }\n    }",
+      "sha256": "75e0106baa33293140de1ebd4cf078e890ced440349a7de90f8f9f680cafcfc8"
+    },
+    {
+      "theorem": "device_failed_drain",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "src/pipeline_gpu.cpp",
+      "start_marker": "const bool submitted = enqueue(w, input, upload_weights, source, destination);",
+      "end_marker": "destination->unsafe.store(true, std::memory_order_relaxed);\n            }\n            return Status::failure;\n        }",
+      "sha256": "7da797e32aa70d64de9b70484bf79a3430928cdab250c3ea6c1829651231da4b"
+    },
+    {
+      "theorem": "device_storage_retained",
+      "lean_file": "formal/lean/SlimCVProofs/DeviceBranches.lean",
+      "source_file": "src/pipeline_gpu.cpp",
+      "start_marker": "struct DeviceImage::Storage {",
+      "end_marker": "~Storage() { owner->recycle(std::move(buffer)); }\n};",
+      "sha256": "37a2f01eab43f90ea6453c11ea3a033fd70aa65ef650d66ee84e1d86e0066101"
+    }
+  ],
+  "checks": [
+    {
+      "name": "resize_cast",
+      "kind": "llvm",
+      "command": [
+        "{bin}/kv_slim_resize"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "fft_angle",
+      "kind": "llvm",
+      "command": [
+        "{bin}/kv_slim_fft"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "simd_equiv",
+      "kind": "llvm",
+      "command": [
+        "{bin}/kv_slim_simd"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "channel_op_buffers",
+      "kind": "boundary",
+      "command": [
+        "{bin}/kv_slim_simd",
+        "--boundary"
+      ]
+    },
+    {
+      "name": "gaussian-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_gaussian_equiv.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 5
+    },
+    {
+      "name": "gaussian-boundaries",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_pipeline_gaussian_precision.py",
+        "tests/test_verify_gaussian.py",
+        "tests/test_gaussian_perf.py",
+        "tests/test_gaussian_nd.py"
+      ]
+    },
+    {
+      "name": "gaussian-cpu",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "formal/verify_gaussian.py",
+        "--backend",
+        "cpu",
+        "--receipt",
+        "build/verify-receipts/gaussian-cpu.json"
+      ]
+    },
+    {
+      "name": "gaussian-cpu-evidence",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "tools/verify_release_receipts.py",
+        "--gaussian-receipt",
+        "build/verify-receipts/gaussian-cpu.json"
+      ]
+    },
+    {
+      "name": "gaussian-scalar",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "formal/verify_gaussian.py",
+        "--backend",
+        "cpu",
+        "--receipt",
+        "build/verify-receipts/gaussian-scalar.json"
+      ],
+      "env": {
+        "SLIMCV_DISABLE_SIMD": "1"
+      }
+    },
+    {
+      "name": "gaussian-scalar-evidence",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "tools/verify_release_receipts.py",
+        "--gaussian-receipt",
+        "build/verify-receipts/gaussian-scalar.json"
+      ]
+    },
+    {
+      "name": "asan-ubsan",
+      "kind": "sanitizer",
+      "command": [
+        "python",
+        "tools/verify.py",
+        "--profile",
+        "asan-ubsan"
+      ]
+    },
+    {
+      "name": "gaussian-perf-cpu",
+      "kind": "performance",
+      "command": [
+        "python",
+        "formal/verify_gaussian_perf.py",
+        "--backend",
+        "cpu",
+        "--quick",
+        "--receipt",
+        "build/verify-receipts/gaussian-perf-cpu.json"
+      ]
+    }
+  ]
+}
