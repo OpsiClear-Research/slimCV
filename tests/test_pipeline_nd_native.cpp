@@ -295,7 +295,8 @@ void tensor_precision() {
 }
 
 void tensor_chain() {
-    constexpr size_t shape[]{3, 5, 17, 263}, n = 3*5*17*263;
+    static constexpr size_t shape[]{3, 5, 17, 263};
+    constexpr size_t n = 3*5*17*263;
     const Transform ops[] = {{Op::gaussian, 1.125, Border::reflect, 3}, {Op::scharr}};
     std::vector<float> pixels(n);
     for (size_t i = 0; i < n; ++i) pixels[i] = 1.f + float((i*37 + i/19)%997)/1024;
