@@ -1,12 +1,16 @@
 #include "simd.hpp"
+#include "image_gaussian.hpp"
 #include "simd_math.hpp"
 #include <immintrin.h>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <type_traits>
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <iterator>
+#include <utility>
 #include <vector>
 
 namespace slimcv::simd {
@@ -304,39 +308,72 @@ bool gaussian_fold_safe(const double* input,std::size_t count) {
     }
     return true;
 }
-bool gamma_simple(const float* p, float* out, std::size_t n, double exponent, double gain) {
-    bool negative = false;
+namespace {
+template<int Mode>
+bool gamma_simple_f32(const float* p, float* out, std::size_t n, float gain) {
+    const auto zero = _mm256_setzero_ps();
+    const auto g = _mm256_set1_ps(gain);
+    auto neg = zero;
     std::size_t i = 0;
     for (; i+8 <= n; i += 8) {
         const auto a = _mm256_loadu_ps(p+i);
-        negative = negative || _mm256_movemask_ps(_mm256_cmp_ps(a,_mm256_setzero_ps(),_CMP_LT_OQ)) != 0;
-        const auto power = exponent == 0 ? _mm256_set1_ps(1) : exponent == 1 ? a :
-                           exponent == 2 ? _mm256_mul_ps(a,a) : _mm256_sqrt_ps(a);
-        _mm256_storeu_ps(out+i,_mm256_mul_ps(power,_mm256_set1_ps(float(gain))));
+        neg = _mm256_or_ps(neg,_mm256_cmp_ps(a,zero,_CMP_LT_OQ));
+        __m256 result;
+        if constexpr (Mode == 0) result = g;
+        else if constexpr (Mode == 1) result = _mm256_mul_ps(a,g);
+        else if constexpr (Mode == 2) result = _mm256_mul_ps(_mm256_mul_ps(a,a),g);
+        else result = _mm256_mul_ps(_mm256_sqrt_ps(a),g);
+        _mm256_storeu_ps(out+i,result);
     }
+    bool negative = _mm256_movemask_ps(neg) != 0;
     for (; i < n; ++i) {
-        negative = negative || p[i] < 0;
-        const float power = exponent == 0 ? 1.0f : exponent == 1 ? p[i] : exponent == 2 ? p[i]*p[i] : std::sqrt(p[i]);
-        out[i] = power*float(gain);
+        negative = negative || p[i] < 0.0f;
+        if constexpr (Mode == 0) out[i] = gain;
+        else if constexpr (Mode == 1) out[i] = p[i]*gain;
+        else if constexpr (Mode == 2) out[i] = (p[i]*p[i])*gain;
+        else out[i] = std::sqrt(p[i])*gain;
     }
     return negative;
 }
-bool gamma_simple(const double* p, double* out, std::size_t n, double exponent, double gain) {
-    bool negative = false;
+template<int Mode>
+bool gamma_simple_f64(const double* p, double* out, std::size_t n, double gain) {
+    const auto zero = _mm256_setzero_pd();
+    const auto g = _mm256_set1_pd(gain);
+    auto neg = zero;
     std::size_t i = 0;
     for (; i+4 <= n; i += 4) {
         const auto a = _mm256_loadu_pd(p+i);
-        negative = negative || _mm256_movemask_pd(_mm256_cmp_pd(a,_mm256_setzero_pd(),_CMP_LT_OQ)) != 0;
-        const auto power = exponent == 0 ? _mm256_set1_pd(1) : exponent == 1 ? a :
-                           exponent == 2 ? _mm256_mul_pd(a,a) : _mm256_sqrt_pd(a);
-        _mm256_storeu_pd(out+i,_mm256_mul_pd(power,_mm256_set1_pd(gain)));
+        neg = _mm256_or_pd(neg,_mm256_cmp_pd(a,zero,_CMP_LT_OQ));
+        __m256d result;
+        if constexpr (Mode == 0) result = g;
+        else if constexpr (Mode == 1) result = _mm256_mul_pd(a,g);
+        else if constexpr (Mode == 2) result = _mm256_mul_pd(_mm256_mul_pd(a,a),g);
+        else result = _mm256_mul_pd(_mm256_sqrt_pd(a),g);
+        _mm256_storeu_pd(out+i,result);
     }
+    bool negative = _mm256_movemask_pd(neg) != 0;
     for (; i < n; ++i) {
-        negative = negative || p[i] < 0;
-        const double power = exponent == 0 ? 1.0 : exponent == 1 ? p[i] : exponent == 2 ? p[i]*p[i] : std::sqrt(p[i]);
-        out[i] = power*gain;
+        negative = negative || p[i] < 0.0;
+        if constexpr (Mode == 0) out[i] = gain;
+        else if constexpr (Mode == 1) out[i] = p[i]*gain;
+        else if constexpr (Mode == 2) out[i] = (p[i]*p[i])*gain;
+        else out[i] = std::sqrt(p[i])*gain;
     }
     return negative;
+}
+}
+bool gamma_simple(const float* p, float* out, std::size_t n, double exponent, double gain) {
+    const float g = float(gain);
+    if (exponent == 0) return gamma_simple_f32<0>(p,out,n,g);
+    if (exponent == 1) return gamma_simple_f32<1>(p,out,n,g);
+    if (exponent == 2) return gamma_simple_f32<2>(p,out,n,g);
+    return gamma_simple_f32<3>(p,out,n,g);
+}
+bool gamma_simple(const double* p, double* out, std::size_t n, double exponent, double gain) {
+    if (exponent == 0) return gamma_simple_f64<0>(p,out,n,gain);
+    if (exponent == 1) return gamma_simple_f64<1>(p,out,n,gain);
+    if (exponent == 2) return gamma_simple_f64<2>(p,out,n,gain);
+    return gamma_simple_f64<3>(p,out,n,gain);
 }
 void lookup(const std::uint8_t* p, double* out, std::size_t n, const double* table) {
     std::size_t i = 0;
@@ -349,16 +386,24 @@ void lookup(const std::uint8_t* p, double* out, std::size_t n, const double* tab
     for (; i < n; ++i) out[i] = table[p[i]];
 }
 void lookup(const std::uint8_t* p, std::uint8_t* out, std::size_t n, const std::int32_t* table) {
-    std::size_t i = 0;
-    const auto shuffle = _mm_setr_epi8(0,4,8,12,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
-    for (; i+8 <= n; i += 8) {
-        const auto indices = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p+i)));
-        const auto values = _mm256_i32gather_epi32(table,indices,4);
-        const auto low = _mm_shuffle_epi8(_mm256_castsi256_si128(values),shuffle);
-        const auto high = _mm_shuffle_epi8(_mm256_extracti128_si256(values,1),shuffle);
-        _mm_storel_epi64(reinterpret_cast<__m128i*>(out+i),_mm_unpacklo_epi32(low,high));
+    if (n < 64) {
+        for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>(table[p[i]]);
+        return;
     }
-    for (; i < n; ++i) out[i] = static_cast<std::uint8_t>(table[p[i]]);
+    std::uint8_t lut[256];
+    for (std::size_t k = 0; k < 256; ++k) lut[k] = static_cast<std::uint8_t>(table[k]);
+    std::size_t i = 0;
+    for (; i+4 <= n; i += 4) {
+        const auto v0 = lut[p[i]];
+        const auto v1 = lut[p[i+1]];
+        const auto v2 = lut[p[i+2]];
+        const auto v3 = lut[p[i+3]];
+        out[i] = v0;
+        out[i+1] = v1;
+        out[i+2] = v2;
+        out[i+3] = v3;
+    }
+    for (; i < n; ++i) out[i] = lut[p[i]];
 }
 void gray2rgb(const float* p, float* out, std::size_t n) {
     std::size_t i = 0;
@@ -392,19 +437,31 @@ void gray2rgb(const std::uint8_t* p, std::uint8_t* out, std::size_t n) {
 }
 void invert(const float* p, float* out, std::size_t n, bool signed_float) {
     std::size_t i = 0;
-    for (; i+8 <= n; i += 8) {
-        const auto a = _mm256_loadu_ps(p+i);
-        _mm256_storeu_ps(out+i,signed_float ? _mm256_xor_ps(a,_mm256_set1_ps(-0.0f)) : _mm256_sub_ps(_mm256_set1_ps(1),a));
+    if (signed_float) {
+        const auto sign = _mm256_set1_ps(-0.0f);
+        for (; i+8 <= n; i += 8)
+            _mm256_storeu_ps(out+i,_mm256_xor_ps(_mm256_loadu_ps(p+i),sign));
+        for (; i < n; ++i) out[i] = -p[i];
+    } else {
+        const auto one = _mm256_set1_ps(1.0f);
+        for (; i+8 <= n; i += 8)
+            _mm256_storeu_ps(out+i,_mm256_sub_ps(one,_mm256_loadu_ps(p+i)));
+        for (; i < n; ++i) out[i] = 1.0f-p[i];
     }
-    for (; i < n; ++i) out[i] = signed_float ? -p[i] : 1.0f-p[i];
 }
 void invert(const double* p, double* out, std::size_t n, bool signed_float) {
     std::size_t i = 0;
-    for (; i+4 <= n; i += 4) {
-        const auto a = _mm256_loadu_pd(p+i);
-        _mm256_storeu_pd(out+i,signed_float ? _mm256_xor_pd(a,_mm256_set1_pd(-0.0)) : _mm256_sub_pd(_mm256_set1_pd(1),a));
+    if (signed_float) {
+        const auto sign = _mm256_set1_pd(-0.0);
+        for (; i+4 <= n; i += 4)
+            _mm256_storeu_pd(out+i,_mm256_xor_pd(_mm256_loadu_pd(p+i),sign));
+        for (; i < n; ++i) out[i] = -p[i];
+    } else {
+        const auto one = _mm256_set1_pd(1.0);
+        for (; i+4 <= n; i += 4)
+            _mm256_storeu_pd(out+i,_mm256_sub_pd(one,_mm256_loadu_pd(p+i)));
+        for (; i < n; ++i) out[i] = 1.0-p[i];
     }
-    for (; i < n; ++i) out[i] = signed_float ? -p[i] : 1.0-p[i];
 }
 void invert(const std::uint8_t* p, std::uint8_t* out, std::size_t n, bool) {
     std::size_t i = 0;
@@ -452,25 +509,28 @@ void gray(const std::uint8_t* p, double* out, std::size_t n) {
     }
     for (; i < n; ++i) out[i] = double(p[3*i])*(0.2125*scale)+double(p[3*i+1])*(0.7154*scale)+double(p[3*i+2])*(0.0721*scale);
 }
+static inline void gray8(const float* p, float* out) {
+    const auto a = _mm256_loadu_ps(p), b = _mm256_loadu_ps(p+8), c = _mm256_loadu_ps(p+16);
+    // Each lane sees all three channels across a, b, c. Select first, then restore pixel order.
+    const auto red = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(a,b,0x92),c,0x24),
+        _mm256_setr_epi32(0,3,6,1,4,7,2,5));
+    const auto green = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(a,b,0x24),c,0x49),
+        _mm256_setr_epi32(1,4,7,2,5,0,3,6));
+    const auto blue = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(a,b,0x49),c,0x92),
+        _mm256_setr_epi32(2,5,0,3,6,1,4,7));
+    _mm256_storeu_ps(out, _mm256_add_ps(_mm256_add_ps(
+        _mm256_mul_ps(red,_mm256_set1_ps(0.2125f)), _mm256_mul_ps(green,_mm256_set1_ps(0.7154f))),
+        _mm256_mul_ps(blue,_mm256_set1_ps(0.0721f))));
+}
 void gray(const float* p, float* out, std::size_t n) {
     std::size_t i = 0;
-    for (; i+8 <= n; i += 8) {
-        const auto packed0 = _mm256_loadu_ps(p+3*i), packed1 = _mm256_loadu_ps(p+3*i+8), packed2 = _mm256_loadu_ps(p+3*i+16);
-        const auto a = _mm256_permute2f128_ps(packed0,packed1,0x30);
-        const auto v = _mm256_permute2f128_ps(packed0,packed2,0x21);
-        const auto c = _mm256_permute2f128_ps(packed1,packed2,0x30);
-        const auto t0 = _mm256_shuffle_ps(a,v,_MM_SHUFFLE(2,1,2,1));
-        const auto t1 = _mm256_shuffle_ps(v,c,_MM_SHUFFLE(1,0,3,2));
-        const auto r = _mm256_shuffle_ps(a,t1,_MM_SHUFFLE(3,0,3,0));
-        const auto g0 = _mm256_shuffle_ps(a,v,_MM_SHUFFLE(0,0,1,1));
-        const auto g1 = _mm256_shuffle_ps(v,c,_MM_SHUFFLE(2,2,3,3));
-        const auto g = _mm256_shuffle_ps(g0,g1,_MM_SHUFFLE(2,0,2,0));
-        const auto b = _mm256_shuffle_ps(t0,c,_MM_SHUFFLE(3,0,2,1));
-        _mm256_storeu_ps(out+i, _mm256_add_ps(_mm256_add_ps(
-            _mm256_mul_ps(r,_mm256_set1_ps(0.2125f)), _mm256_mul_ps(g,_mm256_set1_ps(0.7154f))),
-            _mm256_mul_ps(b,_mm256_set1_ps(0.0721f))));
-    }
+    for (; i+8 <= n; i += 8) gray8(p+3*i,out+i);
     for (; i < n; ++i) out[i] = p[3*i]*0.2125f+p[3*i+1]*0.7154f+p[3*i+2]*0.0721f;
+}
+void dense_gray(const float* p, float* out, std::size_t n) {
+    const auto last = n-8;
+    for (std::size_t i = 0; i < last; i += 8) gray8(p+3*i,out+i);
+    gray8(p+3*last,out+last);
 }
 void gray(const double* p, double* out, std::size_t n) {
     std::size_t i = 0;
@@ -498,14 +558,47 @@ __m256d load4(const std::uint8_t* p) {
 }
 void store4(double* p, __m256d v) { _mm256_storeu_pd(p,v); }
 void store4(float* p, __m256d v) { _mm_storeu_ps(p,_mm256_cvtpd_ps(v)); }
-template<class Input, class Output>
-void convolve_impl(const Input* const* sources, Output* out, std::size_t n,
-                   const double* kernel, std::size_t taps) {
+template<class Sources, class Output>
+void convolve_impl(Sources sources, Output* out, std::size_t n,
+                   const double* kernel, std::size_t taps, bool symmetric) {
     const auto middle = taps/2;
     const auto vector_rows = [&](auto symmetry) {
         constexpr bool Symmetric = decltype(symmetry)::value;
         const auto end = Symmetric ? middle : taps;
         std::size_t x = 0;
+        if constexpr (Symmetric && (std::is_same_v<Sources,const float* const*> ||
+                                    std::is_same_v<Sources,const double* const*>)) {
+            if (taps == 9 && n >= 16) {
+                const auto w0 = _mm256_set1_pd(kernel[0]), w1 = _mm256_set1_pd(kernel[1]);
+                const auto w2 = _mm256_set1_pd(kernel[2]), w3 = _mm256_set1_pd(kernel[3]);
+                const auto wc = _mm256_set1_pd(kernel[4]);
+                // Keep the initial +0 and outer-to-inner pair order in each independent sum.
+                const auto center = [&](std::size_t i) {
+                    return _mm256_add_pd(_mm256_setzero_pd(),_mm256_mul_pd(load4(sources[4]+i),wc));
+                };
+                for (; x+16 <= n; x += 16) {
+                    auto a = center(x), b = center(x+4), c = center(x+8), d = center(x+12);
+                    const auto add_pair = [&](std::size_t k, __m256d weight) {
+                        const auto* left = sources[k]+x;
+                        const auto* right = sources[8-k]+x;
+                        const auto term = [&](std::size_t i) {
+                            return _mm256_mul_pd(_mm256_add_pd(load4(left+i),load4(right+i)),weight);
+                        };
+                        a = _mm256_add_pd(a,term(0));
+                        b = _mm256_add_pd(b,term(4));
+                        c = _mm256_add_pd(c,term(8));
+                        d = _mm256_add_pd(d,term(12));
+                    };
+                    add_pair(0,w0); add_pair(1,w1); add_pair(2,w2); add_pair(3,w3);
+                    // Register allocation can reverse which NaN payload wins.
+                    // Leave this block and the remainder to the original loop.
+                    const auto unordered = _mm256_or_pd(_mm256_cmp_pd(a,b,_CMP_UNORD_Q),
+                                                        _mm256_cmp_pd(c,d,_CMP_UNORD_Q));
+                    if (_mm256_movemask_pd(unordered)) break;
+                    store4(out+x,a); store4(out+x+4,b); store4(out+x+8,c); store4(out+x+12,d);
+                }
+            }
+        }
         for (; x+8 <= n; x += 8) {
             auto a = _mm256_setzero_pd(), b = _mm256_setzero_pd();
             if constexpr (Symmetric) {
@@ -530,8 +623,6 @@ void convolve_impl(const Input* const* sources, Output* out, std::size_t n,
     };
     std::size_t x = 0;
     if (n >= 8) {
-        const bool symmetric = taps%2 != 0 &&
-            std::equal(kernel,kernel+middle,std::make_reverse_iterator(kernel+taps));
         x = symmetric ? vector_rows(std::true_type{}) : vector_rows(std::false_type{});
     }
     for (; x < n; ++x) {
@@ -542,65 +633,660 @@ void convolve_impl(const Input* const* sources, Output* out, std::size_t n,
 }
 
 template<class Input, class Output>
+void convolve_auto(const Input* const* sources, Output* out, std::size_t n,
+                   const double* kernel, std::size_t taps) {
+    const auto middle = taps/2;
+    bool symmetric = n >= 8 && taps%2 != 0 &&
+        std::equal(kernel,kernel+middle,std::make_reverse_iterator(kernel+taps));
+    if constexpr (std::is_same_v<Input,double>) {
+        if (symmetric) {
+            const std::size_t vec_n = n-(n%8);
+            for (std::size_t k = 0; k < taps; ++k) {
+                if (!gaussian_fold_safe(sources[k],vec_n)) {
+                    symmetric = false;
+                    break;
+                }
+            }
+        }
+    }
+    convolve_impl(sources,out,n,kernel,taps,symmetric);
+}
+
+template<class Input, class Output>
 void convolve_scaled(const Input* const* sources, Output* out, std::size_t n,
                      const double* kernel, std::size_t taps, double scale) {
     if (scale == 1.0) {
-        convolve_impl(sources,out,n,kernel,taps);
+        convolve_auto(sources,out,n,kernel,taps);
         return;
     }
     std::vector<double> scaled(taps);
     std::transform(kernel,kernel+taps,scaled.begin(),[scale](double v) { return v*scale; });
-    convolve_impl(sources,out,n,scaled.data(),taps);
+    convolve_auto(sources,out,n,scaled.data(),taps);
 }
 }
 void convolve(const double* const* p, double* out, std::size_t n, const double* k, std::size_t taps, double scale) { convolve_scaled(p,out,n,k,taps,scale); }
 void convolve(const float* const* p, float* out, std::size_t n, const double* k, std::size_t taps, double scale) { convolve_scaled(p,out,n,k,taps,scale); }
 void convolve(const std::uint8_t* const* p, double* out, std::size_t n, const double* k, std::size_t taps, double scale) { convolve_scaled(p,out,n,k,taps,scale); }
+void convolve_known(const double* const* p, double* out, std::size_t n, const double* k, std::size_t taps, bool symmetric) { convolve_impl(p,out,n,k,taps,symmetric); }
+void convolve_known(const float* const* p, float* out, std::size_t n, const double* k, std::size_t taps, bool symmetric) { convolve_impl(p,out,n,k,taps,symmetric); }
+void convolve_known(const std::uint8_t* const* p, double* out, std::size_t n, const double* k, std::size_t taps, bool symmetric) { convolve_impl(p,out,n,k,taps,symmetric); }
 
-// Interior pixels only. Caller handles reflected borders and vector tails.
-std::size_t gradient(const float* t, const float* m, const float* b, float* out, std::size_t w, double outer, double center, int axis) {
-    std::size_t x = 1;
-    const auto q = _mm256_set1_ps(float(outer)), half = _mm256_set1_ps(float(center));
-    for (; x+8 < w; x += 8) {
+void convolve_padded(const float* row, float* out, std::size_t n, const double* kernel, std::size_t taps) {
+    // Adjacent windows need no pointer table. Keep the SDK border's tap order.
+    struct Windows {
+        const float* start;
+        const float* operator[](std::size_t k) const { return start+k; }
+    };
+    convolve_impl(Windows{row},out,n,kernel,taps,false);
+}
+
+namespace {
+struct Gaussian8 {
+    __m256d lo, hi;
+
+    static Gaussian8 load(const double* p) { return {load4(p),load4(p+4)}; }
+
+    void add(const double* left, Gaussian8 right, __m256d weight) {
+        const auto a = _mm256_add_pd(load4(left),right.lo);
+        const auto b = _mm256_add_pd(load4(left+4),right.hi);
+        lo = _mm256_add_pd(lo,_mm256_mul_pd(a,weight));
+        hi = _mm256_add_pd(hi,_mm256_mul_pd(b,weight));
+    }
+};
+
+// Consume the entering row in registers as the outermost tap, retaining
+// the widened values for the next windows. Classify on that same load.
+struct GaussianRefill {
+    // Adjacent windows can share both exception reductions.
+    struct Row {
+        const float* input;
+        double* row;
+    };
+    Row first, second{};
+    __m256i largest = _mm256_setzero_si256();
+#ifdef _MSC_VER
+    // MSVC can fold away an initial +0 in one unrolled loop but retain it
+    // in another, even with /fp:strict. Replay on -0 in either pass's
+    // input. Its bit pattern is the unique minimum signed 32-bit integer.
+    __m128i lowest = _mm_setzero_si128();
+
+    void observe(__m128 v) {
+        lowest = _mm_min_epi32(lowest,_mm_castps_si128(v));
+    }
+
+    bool negative_zero() const {
+        const auto zero = _mm_set1_epi32(std::numeric_limits<std::int32_t>::min());
+        return _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(lowest,zero))) != 0;
+    }
+#endif
+
+    Gaussian8 next(std::size_t x, const Row& src) {
+        const auto v = _mm256_loadu_ps(src.input+x);
+        const auto bits = _mm256_and_si256(_mm256_castps_si256(v),_mm256_set1_epi32(0x7fffffff));
+        largest = _mm256_max_epi32(largest,bits);
+        const auto lo = _mm256_castps256_ps128(v), hi = _mm256_extractf128_ps(v,1);
+#ifdef _MSC_VER
+        observe(lo);
+        observe(hi);
+#endif
+        const Gaussian8 pair{_mm256_cvtps_pd(lo),_mm256_cvtps_pd(hi)};
+        _mm256_store_pd(src.row+x,pair.lo);
+        _mm256_store_pd(src.row+x+4,pair.hi);
+        return pair;
+    }
+
+    Gaussian8 next(std::size_t x) { return next(x,first); }
+
+    bool finish(std::size_t x, std::size_t width) {
+        const auto special = _mm256_cmpgt_epi32(largest,_mm256_set1_epi32(0x7f7fffff));
+        if (_mm256_movemask_ps(_mm256_castsi256_ps(special))) return false;
+        for (; x < width; ++x) {
+            const auto widen = [&](const Row& src) {
+                const auto v = src.input[x];
+                if (!std::isfinite(v)) return false;
+#ifdef _MSC_VER
+                observe(_mm_set_ss(v));
+#endif
+                src.row[x] = v;
+                return true;
+            };
+            if (!widen(first) || (second.input && !widen(second))) return false;
+        }
+#ifdef _MSC_VER
+        if (negative_zero()) return false;
+#endif
+        return true;
+    }
+};
+
+// The vertical pass still rounds to float. Re-widen that rounded value
+// once for all of the shifted horizontal loads, including the borders.
+void gaussian_store(double* out, __m256d v, [[maybe_unused]] GaussianRefill* refill) {
+    const auto rounded = _mm256_cvtpd_ps(v);
+#ifdef _MSC_VER
+    refill->observe(rounded);
+#endif
+    _mm256_store_pd(out,_mm256_cvtps_pd(rounded));
+}
+void gaussian_store(float* out, __m256d v, GaussianRefill*) { store4(out,v); }
+
+template<class Sources, class Output>
+void gaussian_folded(Sources src, Output* out, std::size_t n, const double* kernel,
+                     std::size_t r, GaussianRefill* refill = nullptr) {
+    const auto wc = _mm256_set1_pd(kernel[r]), w0 = _mm256_set1_pd(kernel[0]);
+    const auto* center = src[r];
+    const auto start = [&](std::size_t x) {
+        Gaussian8 sum{_mm256_add_pd(_mm256_setzero_pd(),_mm256_mul_pd(load4(center+x),wc)),
+                      _mm256_add_pd(_mm256_setzero_pd(),_mm256_mul_pd(load4(center+x+4),wc))};
+        if constexpr (std::is_same_v<Output,double>) sum.add(src[0]+x,refill->next(x),w0);
+        else sum.add(src[0]+x,Gaussian8::load(src[2*r]+x),w0);
+        return sum;
+    };
+    const auto add = [&](Gaussian8& sum, std::size_t x, std::size_t k, __m256d weight) {
+        sum.add(src[k]+x,Gaussian8::load(src[2*r-k]+x),weight);
+    };
+    const auto store = [&](std::size_t x, Gaussian8 sum) {
+        gaussian_store(out+x,sum.lo,refill);
+        gaussian_store(out+x+4,sum.hi,refill);
+    };
+    const auto fixed = [&]<std::size_t... I>(std::index_sequence<I...>) {
+        // start consumes the center and outer pair. Unroll the remaining
+        // pairs outside-in across four independent chains, then two.
+        const __m256d weights[] = {_mm256_set1_pd(kernel[I+1])...};
+        std::size_t x = 0;
+        for (; x+16 <= n; x += 16) {
+            auto a = start(x), b = start(x+8);
+            ((add(a,x,I+1,weights[I]),add(b,x+8,I+1,weights[I])),...);
+            store(x,a);
+            store(x+8,b);
+        }
+        if (x < n) {
+            auto a = start(x);
+            (add(a,x,I+1,weights[I]),...);
+            store(x,a);
+        }
+    };
+    if (r == 4) return fixed(std::make_index_sequence<3>{});
+    if (r == 2) return fixed(std::make_index_sequence<1>{});
+    if (r == 8) return fixed(std::make_index_sequence<7>{});
+    for (std::size_t x = 0; x < n; x += 8) {
+        auto a = start(x);
+        for (std::size_t k = 1; k < r; ++k) add(a,x,k,_mm256_set1_pd(kernel[k]));
+        store(x,a);
+    }
+}
+
+// The two radius-four windows span rows 0..8 and 1..9. Once both sums
+// have consumed a group, its rows 0 and 1 can hold the rounded results.
+void gaussian_vertical_pair(double* const* src, std::size_t n, const double* kernel, GaussianRefill& refill) {
+    const auto w0 = _mm256_set1_pd(kernel[0]), w1 = _mm256_set1_pd(kernel[1]);
+    const auto w2 = _mm256_set1_pd(kernel[2]), w3 = _mm256_set1_pd(kernel[3]);
+    const auto wc = _mm256_set1_pd(kernel[4]);
+    const auto center = [&](const __m256d v) {
+        return _mm256_add_pd(_mm256_setzero_pd(),_mm256_mul_pd(v,wc));
+    };
+    const auto add = [](__m256d sum, __m256d left, __m256d right, __m256d weight) {
+        return _mm256_add_pd(sum,_mm256_mul_pd(_mm256_add_pd(left,right),weight));
+    };
+    const auto fold = [&](std::size_t x, __m256d row8, __m256d row9) {
+        const auto row4 = load4(src[4]+x), row5 = load4(src[5]+x);
+        auto a = center(row4), b = center(row5);
+        a = add(a,load4(src[0]+x),row8,w0);
+        const auto row1 = load4(src[1]+x);
+        b = add(b,row1,row9,w0);
+        const auto row7 = load4(src[7]+x);
+        a = add(a,row1,row7,w1);
+        const auto row2 = load4(src[2]+x);
+        b = add(b,row2,row8,w1);
+        const auto row6 = load4(src[6]+x);
+        a = add(a,row2,row6,w2);
+        const auto row3 = load4(src[3]+x);
+        b = add(b,row3,row7,w2);
+        a = add(a,row3,row5,w3);
+        b = add(b,row4,row6,w3);
+        gaussian_store(src[0]+x,a,&refill);
+        gaussian_store(src[1]+x,b,&refill);
+    };
+    for (std::size_t x = 0; x < n; x += 8) {
+        const auto row8 = refill.next(x), row9 = refill.next(x,refill.second);
+        fold(x,row8.lo,row9.lo);
+        fold(x+4,row8.hi,row9.hi);
+    }
+}
+
+template<class Sources, class Output>
+void gaussian_ordered(Sources src, Output* out, std::size_t begin, std::size_t end,
+                      const double* kernel, std::size_t taps, GaussianRefill* refill = nullptr) {
+    const auto run = [&]<std::size_t... K>(std::index_sequence<K...>) {
+        // Neither four-pixel nor scalar tails may fold symmetric taps.
+        const auto ordered = [&](auto add) {
+            if constexpr (sizeof...(K)) (add(K),...);
+            else for (std::size_t k = 0; k < taps; ++k) add(k);
+        };
+        std::size_t x = begin;
+        for (; x+4 <= end; x += 4) {
+            auto value = _mm256_setzero_pd();
+            ordered([&](std::size_t k) {
+                value = _mm256_add_pd(value,_mm256_mul_pd(load4(src[k]+x),_mm256_set1_pd(kernel[k])));
+            });
+            gaussian_store(out+x,value,refill);
+        }
+        for (; x < end; ++x) {
+            double sum = 0;
+            ordered([&](std::size_t k) { sum += src[k][x]*kernel[k]; });
+            const auto rounded = float(sum);
+#ifdef _MSC_VER
+            if constexpr (std::is_same_v<Output,double>) refill->observe(_mm_set_ss(rounded));
+#endif
+            out[x] = rounded;
+        }
+    };
+    if (taps == 9) return run(std::make_index_sequence<9>{});
+    if (taps == 5) return run(std::make_index_sequence<5>{});
+    if (taps == 17) return run(std::make_index_sequence<17>{});
+    run(std::index_sequence<>{});
+}
+} // namespace
+
+bool gaussian_band(const float* image, float* result, std::size_t h, std::size_t w, std::size_t first,
+                   std::size_t rows, const double* kernel, std::size_t r, Border border) {
+    constexpr auto max_r = detail::gaussian_local_radius;
+    constexpr std::size_t capacity = 264, cells = 9*capacity, band_rows = 64;
+    constexpr std::size_t seam = 8, pair_pitch = capacity+seam;
+    const auto taps = 2*r+1;
+    const bool paired = r == 4;
+    const auto slot_count = taps+paired;
+    const auto groups = [](std::size_t n) { return n-n%8; };
+    const auto pitch = groups(std::min(capacity,cells/taps));
+    // Ten padded slots for pairs, or a dense ring and one padded output
+    // for other radii. Reusing the retiring pair frees space for the seam.
+    static_assert(cells+capacity+2*max_r <= 10*pair_pitch);
+    alignas(64) double ring[10*pair_pitch], saved[band_rows][seam];
+    double* slots[2*(2*max_r+1)];
+    const auto vertical = [&](double** window) { return paired ? window[0] : ring+cells+max_r; };
+    struct Columns {
+        const double* base;
+        const double* operator[](std::size_t k) const { return base+k; }
+    };
+
+    // Traverse neighboring strips while the same source and destination
+    // pages are hot, rather than revisiting an entire frame per strip.
+    const auto band = w <= pitch ? rows : band_rows;
+    for (std::size_t begin = 0; begin < rows; begin += band) {
+        const auto end = std::min(begin+band,rows);
+        for (std::size_t start = 0;;) {
+            // At radius four the overlap is exactly one vertical group.
+            // Carry its rounded values; only widen and filter fresh columns.
+            const auto skip = paired && start ? seam : 0;
+            const auto width = std::min(w-start,pitch), fresh = width-skip;
+            const auto full = groups(fresh), inside = groups(width-2*r);
+            const bool last = width == w-start;
+            auto* base = paired ? ring+r+skip : ring;
+            for (std::size_t k = 0; k < slot_count; ++k)
+                slots[k] = slots[k+slot_count] = base+k*(paired ? pair_pitch : pitch);
+            const auto source = [&](std::size_t i) {
+                const auto y = std::ptrdiff_t(first+i)-std::ptrdiff_t(r);
+                const auto index = std::size_t(y) < h ? std::size_t(y) : detail::gaussian_boundary(y,h,border);
+                return image+index*w+start+skip;
+            };
+            for (std::size_t k = 0; k < 2*r; ++k) {
+                GaussianRefill refill{{source(begin+k),slots[k]}};
+                for (std::size_t x = 0; x < full; x += 8) refill.next(x);
+                if (!refill.finish(full,fresh)) return false;
+            }
+            const auto finish_row = [&](std::size_t i, double** window, GaussianRefill& refill) {
+                auto* row = vertical(window);
+                if (full != fresh) {
+                    gaussian_ordered(window,row,full,fresh,kernel,taps,&refill);
+#ifdef _MSC_VER
+                    if (refill.negative_zero()) return false;
+#endif
+                }
+                if (paired) {
+                    row -= skip;
+                    if (start) std::memcpy(row,saved[i-begin],sizeof(saved[0]));
+                    if (!last) std::memcpy(saved[i-begin],row+inside,sizeof(saved[0]));
+                }
+                auto* dst = result+i*w+start;
+                gaussian_folded(Columns{row},dst+r,inside,kernel,r);
+                if (!start) {
+                    for (std::size_t k = 0; k < r; ++k)
+                        row[-1-std::ptrdiff_t(k)] = row[border == Border::nearest ? 0 : k];
+                    gaussian_ordered(Columns{row-r},dst,0,r,kernel,taps);
+                }
+                if (last) {
+                    for (std::size_t k = 0; k < r; ++k)
+                        row[width+k] = row[width-1-(border == Border::nearest ? 0 : k)];
+                    gaussian_ordered(Columns{row-r},dst,r+inside,width,kernel,taps);
+                }
+                return true;
+            };
+            std::size_t head = 0;
+            auto i = begin;
+            if (paired) {
+                for (; i+1 < end; i += 2) {
+                    auto* window = slots+head;
+                    GaussianRefill refill{{source(i+8),window[8]},{source(i+9),window[9]}};
+                    gaussian_vertical_pair(window,full,kernel,refill);
+                    if (!refill.finish(full,fresh) || !finish_row(i,window,refill) ||
+                        !finish_row(i+1,window+1,refill)) return false;
+                    head += 2;
+                    if (head == slot_count) head = 0;
+                }
+            }
+            for (; i < end; ++i) {
+                auto* window = slots+head;
+                if (++head == slot_count) head = 0;
+                GaussianRefill refill{{source(i+2*r),window[2*r]}};
+                gaussian_folded(window,vertical(window),full,kernel,r,&refill);
+                if (!refill.finish(full,fresh) || !finish_row(i,window,refill)) return false;
+            }
+            if (last) break;
+            start += inside;
+        }
+    }
+    return true;
+}
+
+namespace {
+// Signed comparison words for two rows, four columns of each per 128-bit lane.
+struct MaskRowPair {
+    __m256i words;
+
+    void store8(std::uint8_t* dst, std::size_t w) const {
+        const auto bytes = _mm_packs_epi16(_mm256_castsi256_si128(words),_mm256_extracti128_si256(words,1));
+        const auto rows = _mm_abs_epi8(_mm_shuffle_epi32(bytes,_MM_SHUFFLE(3,1,2,0)));
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(dst),rows);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(dst+w),_mm_srli_si128(rows,8));
+    }
+
+    void store16(std::uint8_t* dst, std::size_t w, MaskRowPair next) const {
+        // Pack adjacent windows together, then gather the four dwords of each row.
+        const auto bytes = _mm256_abs_epi8(_mm256_packs_epi16(words,next.words));
+        const auto rows = _mm256_permutevar8x32_epi32(bytes,_mm256_setr_epi32(0,4,2,6,1,5,3,7));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),_mm256_castsi256_si128(rows));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+w),_mm256_extracti128_si256(rows,1));
+    }
+};
+
+template<bool Dual = false, class Output, class Project>
+std::size_t gradient_groups(const float* image, Output* result, std::size_t h, std::size_t w,
+                            std::size_t first, std::size_t rows, double outer, double center, Project project,
+                            EdgeMask other = {}) {
+    constexpr bool preserve_payload = std::is_same_v<Output,float>;
+    constexpr std::size_t count = Dual ? 2 : 1;
+    struct Window { __m256 l, r; };
+    struct Filter { __m256 q, k; Output* dst; };
+    struct Tap { __m256 diff, weighted[count]; };
+    struct Response { __m256 value[count]; };
+    Filter filters[count]{{_mm256_set1_ps(float(outer)),_mm256_set1_ps(float(center)),result}};
+    if constexpr (Dual)
+        filters[1] = {_mm256_set1_ps(float(other.outer)),_mm256_set1_ps(float(other.center)),other.dst};
+
+    // A horizontal difference is the center term of one derivative and
+    // serves as a weighted outer term two rows apart. Keep both forms.
+    const auto horizontal = [&](const Window& row) {
+        Tap tap;
+        tap.diff = _mm256_sub_ps(row.r,row.l);
+        for (std::size_t f = 0; f < count; ++f)
+            tap.weighted[f] = _mm256_mul_ps(tap.diff,filters[f].q);
+        return tap;
+    };
+    const auto emit = [&](const Window& top, const Window& bot, const Tap& a, const Tap& b, const Tap& c, Output* dst) {
+        const auto ly = _mm256_sub_ps(bot.l,top.l), ry = _mm256_sub_ps(bot.r,top.r);
+        // In each lane, L[1,2] and R[1,2] are the four center columns.
+        const auto center_y = _mm256_shuffle_ps(ly,ry,_MM_SHUFFLE(2,1,2,1));
+        Response out;
+        for (std::size_t f = 0; f < count; ++f) {
+            const auto sum = [&](const __m256 l, const __m256 m, const __m256 r) {
+                return _mm256_add_ps(_mm256_add_ps(l,_mm256_mul_ps(m,filters[f].k)),r);
+            };
+            const auto dx = sum(a.weighted[f],b.diff,c.weighted[f]);
+            const auto q = filters[f].q;
+            const auto dy = sum(_mm256_mul_ps(ly,q),center_y,_mm256_mul_ps(ry,q));
+            const auto square = _mm256_add_ps(_mm256_mul_ps(dx,dx),_mm256_mul_ps(dy,dy));
+            if constexpr (preserve_payload) {
+                _mm256_storeu_ps(dst,project(square));
+                out.value[f] = center_y;
+            } else if constexpr (Dual) out.value[f] = project(square,f);
+            else out.value[f] = project(square);
+        }
+        return out;
+    };
+
+    std::size_t i = 0;
+    const auto groups = [&](auto count_rows) {
+        constexpr auto n = decltype(count_rows)::value;
+        for (; i+n <= rows; i += n) {
+            const auto y = first+i;
+            const auto* mid = image+y*w;
+            const auto* top = y ? mid-w : mid;
+            const auto* halo = mid+(y+n < h ? n : n-1)*w;
+            auto* dst = result+i*w;
+            auto unordered = _mm256_setzero_ps();
+            const auto group = [&](std::size_t x, auto load, auto save) {
+                auto a = load(top+x), b = load(mid+x);
+                auto ax = horizontal(a), bx = horizontal(b);
+                const auto pair = [&](std::size_t r) {
+                    const auto c = load(mid+(r+1)*w+x);
+                    const auto cx = horizontal(c);
+                    const auto ac = emit(a,c,ax,bx,cx,dst+r*w+x);
+                    const auto d = load((r+2 == n ? halo : mid+(r+2)*w)+x);
+                    const auto dx = horizontal(d);
+                    const auto bd = emit(b,d,bx,cx,dx,dst+(r+1)*w+x);
+                    if constexpr (preserve_payload) {
+                        // The center differences cover every sample, including both halos.
+                        unordered = _mm256_or_ps(unordered,_mm256_cmp_ps(ac.value[0],bd.value[0],_CMP_UNORD_Q));
+                    } else {
+                        for (std::size_t f = 0; f < count; ++f)
+                            save(f,r/2,MaskRowPair{_mm256_packs_epi32(_mm256_castps_si256(ac.value[f]),
+                                                                        _mm256_castps_si256(bd.value[f]))});
+                    }
+                    a = c; b = d; ax = cx; bx = dx;
+                };
+                pair(0);
+                if constexpr (n >= 4) pair(2);
+                if constexpr (n == 8) { pair(4); pair(6); }
+            };
+            const auto single = [&](std::size_t x, auto load) {
+                if constexpr (preserve_payload) group(x,load,nullptr);
+                else group(x,load,[&](std::size_t f, std::size_t j, MaskRowPair mask) {
+                    mask.store8(filters[f].dst+(i+2*j)*w+x,w);
+                });
+            };
+            single(0,[](const float* p) {
+                const auto c = _mm256_loadu_ps(p);
+                return Window{_mm256_permutevar8x32_ps(c,_mm256_setr_epi32(0,0,1,2,3,4,5,6)),_mm256_loadu_ps(p+1)};
+            });
+            const auto interior = [](const float* p) {
+                return Window{_mm256_loadu_ps(p-1),_mm256_loadu_ps(p+1)};
+            };
+            std::size_t x = 8;
+            if constexpr (!preserve_payload) {
+                for (; x+16 < w; x += 16) {
+                    MaskRowPair left[count][n/2];
+                    group(x,interior,[&](std::size_t f, std::size_t j, MaskRowPair mask) { left[f][j] = mask; });
+                    // Pack and retire each pair as soon as its right half is ready.
+                    group(x+8,interior,[&](std::size_t f, std::size_t j, MaskRowPair mask) {
+                        left[f][j].store16(filters[f].dst+(i+2*j)*w+x,w,mask);
+                    });
+                }
+            }
+            for (; x < w-8; x += 8) single(x,interior);
+            // Overlap the last vector rather than read a partial window.
+            single(w-8,[](const float* p) {
+                const auto c = _mm256_loadu_ps(p);
+                return Window{_mm256_loadu_ps(p-1),_mm256_permutevar8x32_ps(c,_mm256_setr_epi32(1,2,3,4,5,6,7,7))};
+            });
+            // Recompute from this group with the SDK's original scalar border
+            // and SIMD interior to preserve its NaN payload selection.
+            if constexpr (preserve_payload)
+                if (_mm256_movemask_ps(unordered)) return false;
+        }
+        return true;
+    };
+    // Eight single-mask outputs need just ten source rows instead of
+    // twelve. With two filters, use the registers for their independent taps.
+    if constexpr (!preserve_payload && !Dual) groups(std::integral_constant<std::size_t,8>{});
+    if constexpr (!Dual)
+        if (!groups(std::integral_constant<std::size_t,4>{})) return i;
+    if (i+2 <= rows) groups(std::integral_constant<std::size_t,2>{});
+    return i;
+}
+
+void edge_greater4(std::uint8_t* out, __m256d value, double threshold) {
+    const auto cmp = _mm256_cmp_pd(value,_mm256_set1_pd(threshold),_CMP_GT_OQ);
+    const auto bits = static_cast<std::uint32_t>(_mm256_movemask_pd(cmp));
+    // Four copies spaced seven bits apart place lane i in bit 8*i.
+    const std::uint32_t bytes = (bits * 0x204081u) & 0x01010101u;
+    std::memcpy(out,&bytes,sizeof(bytes));
+}
+
+// For a strict comparison, round the parameter *down* to the float grid.
+// Truncate before conversion so the cutoff itself raises no rounding flags.
+// A nonzero magnitude is at least sqrt(denorm_min)/sqrt(2), hence normal.
+float magnitude_cutoff(double t) {
+    if (!std::isfinite(t)) return static_cast<float>(t);
+    if (t < 0) return -1;
+    if (t < std::numeric_limits<float>::min()) return 0;
+    if (t >= std::numeric_limits<float>::max()) return std::numeric_limits<float>::max();
+    constexpr auto low = (std::uint64_t{1} << 29)-1;
+    return static_cast<float>(std::bit_cast<double>(std::bit_cast<std::uint64_t>(t) & ~low));
+}
+
+// Pull the strict comparison back through the two separately rounded
+// operations, not through an unrounded RMS. For a positive normal cutoff,
+// the next binary32 rounding boundary is halfway to its successor. Neither
+// inverse boundary can tie a float: a midpoint has 25 significant bits and
+// the (odd) significand of float(sqrt(2)) has 24. Both products are exact
+// in binary64, including when the final square is subnormal in binary32.
+float squared_cutoff(double threshold) {
+    const auto t = magnitude_cutoff(threshold);
+    if (!std::isfinite(t) || t <= 0) return t;
+    const auto midpoint = [](double v) {
+        constexpr auto half = std::uint64_t{1} << 28;
+        const auto floor = std::bit_cast<std::uint64_t>(v) & ~(2*half-1);
+        return std::bit_cast<double>(floor | half);
+    };
+    const double root = midpoint(midpoint(t) * float(std::sqrt(2.0)));
+    const double square = root * root;
+    if (square < std::numeric_limits<float>::min())
+        return std::bit_cast<float>(static_cast<std::uint32_t>(square * 0x1p149));
+    return magnitude_cutoff(square);
+}
+
+void edge_greater8(std::uint8_t* out, __m256 value, __m256 cutoff) {
+    const auto mask = _mm256_castps_si256(_mm256_cmp_ps(value,cutoff,_CMP_GT_OQ));
+    const auto words = _mm_packs_epi32(_mm256_castsi256_si128(mask),_mm256_extracti128_si256(mask,1));
+    const auto bytes = _mm_sub_epi8(_mm_setzero_si128(),_mm_packs_epi16(words,words));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(out),bytes);
+}
+
+// Interior pixels only. Keep the six unweighted differences live for both
+// filters. Each still has its own tap order, rounded RMS and strict comparison.
+template<bool paired = false, class Output>
+std::size_t edges_float(const float* t, const float* m, const float* b, Output* out, std::size_t x,
+                        std::size_t end, double outer, double center, int axis, double threshold = 0,
+                        EdgeMask other = {}) {
+    if (x+8 > end) return x;
+    constexpr bool compare = std::is_same_v<Output,std::uint8_t>;
+    const auto q = _mm256_set1_ps(float(outer)), k = _mm256_set1_ps(float(center));
+    const auto q2 = _mm256_set1_ps(float(other.outer)), k2 = _mm256_set1_ps(float(other.center));
+    const auto cutoff = _mm256_set1_ps(compare ? magnitude_cutoff(threshold) : 0);
+    const auto cutoff2 = _mm256_set1_ps(paired ? magnitude_cutoff(other.threshold) : 0);
+    const auto divisor = _mm256_set1_ps(axis == -1 ? float(std::sqrt(2.0)) : 1.0f);
+    for (; x+8 <= end; x += 8) {
         const auto tl = _mm256_loadu_ps(t+x-1), tr = _mm256_loadu_ps(t+x+1);
         const auto bl = _mm256_loadu_ps(b+x-1), br = _mm256_loadu_ps(b+x+1);
-        const auto dx = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(_mm256_sub_ps(tr,tl),q),
-            _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(m+x+1),_mm256_loadu_ps(m+x-1)),half)),
-            _mm256_mul_ps(_mm256_sub_ps(br,bl),q));
-        const auto dy = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(_mm256_sub_ps(bl,tl),q),
-            _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(b+x),_mm256_loadu_ps(t+x)),half)),
-            _mm256_mul_ps(_mm256_sub_ps(br,tr),q));
-        if (axis == 0) _mm256_storeu_ps(out+x,dy);
-        else if (axis == 1) _mm256_storeu_ps(out+x,dx);
-        else _mm256_storeu_ps(out+x, _mm256_div_ps(_mm256_sqrt_ps(_mm256_add_ps(_mm256_mul_ps(dx,dx),_mm256_mul_ps(dy,dy))),_mm256_set1_ps(float(std::sqrt(2.0)))));
+        const auto tx = _mm256_sub_ps(tr,tl), bx = _mm256_sub_ps(br,bl);
+        const auto mx = _mm256_sub_ps(_mm256_loadu_ps(m+x+1),_mm256_loadu_ps(m+x-1));
+        const auto ly = _mm256_sub_ps(bl,tl), ry = _mm256_sub_ps(br,tr);
+        const auto my = _mm256_sub_ps(_mm256_loadu_ps(b+x),_mm256_loadu_ps(t+x));
+        const auto value = [&](__m256 a, __m256 c) {
+            const auto weighted = [=](__m256 u, __m256 v, __m256 z) {
+                return _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(u,a),_mm256_mul_ps(v,c)),_mm256_mul_ps(z,a));
+            };
+            const auto dx = weighted(tx,mx,bx), dy = weighted(ly,my,ry);
+            return axis == 0 ? dy : axis == 1 ? dx :
+                _mm256_div_ps(_mm256_sqrt_ps(_mm256_add_ps(_mm256_mul_ps(dx,dx),_mm256_mul_ps(dy,dy))),divisor);
+        };
+        if constexpr (!compare) _mm256_storeu_ps(out+x,value(q,k));
+        else {
+            edge_greater8(out+x,value(q,k),cutoff);
+            if constexpr (paired) edge_greater8(other.dst+x,value(q2,k2),cutoff2);
+        }
     }
     return x;
 }
-namespace {
 __m256d edge_load(const double* p) { return load4(p); }
 __m256d edge_load(const std::uint8_t* p) { return load4(p); }
-template<class T> std::size_t edges_double(const T* t, const T* m, const T* b, double* out, std::size_t w, double outer, double center, int axis) {
-    std::size_t x = 1;
-    const auto q = _mm256_set1_pd(outer), half = _mm256_set1_pd(center);
-    for (; x+4 < w; x += 4) {
+template<bool paired = false, class T, class Output>
+std::size_t edges_double(const T* t, const T* m, const T* b, Output* out, std::size_t x,
+                         std::size_t end, double outer, double center, int axis, double threshold = 0,
+                         EdgeMask other = {}) {
+    const auto q = _mm256_set1_pd(outer), k = _mm256_set1_pd(center);
+    const auto q2 = _mm256_set1_pd(other.outer), k2 = _mm256_set1_pd(other.center);
+    for (; x+4 <= end; x += 4) {
         const auto tl = edge_load(t+x-1), tr = edge_load(t+x+1);
         const auto bl = edge_load(b+x-1), br = edge_load(b+x+1);
-        const auto dx = _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(_mm256_sub_pd(tr,tl),q),
-            _mm256_mul_pd(_mm256_sub_pd(edge_load(m+x+1),edge_load(m+x-1)),half)),
-            _mm256_mul_pd(_mm256_sub_pd(br,bl),q));
-        const auto dy = _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(_mm256_sub_pd(bl,tl),q),
-            _mm256_mul_pd(_mm256_sub_pd(edge_load(b+x),edge_load(t+x)),half)),
-            _mm256_mul_pd(_mm256_sub_pd(br,tr),q));
-        constexpr double scale = std::is_same_v<T,std::uint8_t> ? 255.0 : 1.0;
-        if (axis == 0) _mm256_storeu_pd(out+x,_mm256_div_pd(dy,_mm256_set1_pd(scale)));
-        else if (axis == 1) _mm256_storeu_pd(out+x,_mm256_div_pd(dx,_mm256_set1_pd(scale)));
-        else _mm256_storeu_pd(out+x, _mm256_div_pd(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dx,dx),_mm256_mul_pd(dy,dy))),_mm256_set1_pd(std::sqrt(2.0)*scale)));
+        const auto tx = _mm256_sub_pd(tr,tl), bx = _mm256_sub_pd(br,bl);
+        const auto mx = _mm256_sub_pd(edge_load(m+x+1),edge_load(m+x-1));
+        const auto ly = _mm256_sub_pd(bl,tl), ry = _mm256_sub_pd(br,tr);
+        const auto my = _mm256_sub_pd(edge_load(b+x),edge_load(t+x));
+        const auto value = [&](__m256d a, __m256d c) {
+            const auto weighted = [=](__m256d u, __m256d v, __m256d z) {
+                return _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(u,a),_mm256_mul_pd(v,c)),_mm256_mul_pd(z,a));
+            };
+            const auto dx = weighted(tx,mx,bx), dy = weighted(ly,my,ry);
+            constexpr double scale = std::is_same_v<T,std::uint8_t> ? 255.0 : 1.0;
+            return axis == 0 ? _mm256_div_pd(dy,_mm256_set1_pd(scale)) :
+                axis == 1 ? _mm256_div_pd(dx,_mm256_set1_pd(scale)) :
+                _mm256_div_pd(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dx,dx),_mm256_mul_pd(dy,dy))),_mm256_set1_pd(std::sqrt(2.0)*scale));
+        };
+        if constexpr (std::is_same_v<Output,double>) _mm256_storeu_pd(out+x,value(q,k));
+        else {
+            edge_greater4(out+x,value(q,k),threshold);
+            if constexpr (paired) edge_greater4(other.dst+x,value(q2,k2),other.threshold);
+        }
     }
     return x;
 }
 }
-std::size_t gradient(const double* t, const double* m, const double* b, double* out, std::size_t w, double outer, double center, int axis) { return edges_double(t,m,b,out,w,outer,center,axis); }
-std::size_t gradient(const std::uint8_t* t, const std::uint8_t* m, const std::uint8_t* b, double* out, std::size_t w, double outer, double center, int axis) { return edges_double(t,m,b,out,w,outer,center,axis); }
+std::size_t gradient_pairs(const float* image, float* result, std::size_t h, std::size_t w,
+                           std::size_t first, std::size_t rows, double outer, double center) {
+    const auto divisor = _mm256_set1_ps(float(std::sqrt(2.0)));
+    return gradient_groups(image,result,h,w,first,rows,outer,center,[=](__m256 square) {
+        return _mm256_div_ps(_mm256_sqrt_ps(square),divisor);
+    });
+}
+
+std::size_t gradient_mask_pairs(const float* image, std::size_t h, std::size_t w,
+                                std::size_t first, std::size_t rows, EdgeMask mask) {
+    const auto cutoff = _mm256_set1_ps(squared_cutoff(mask.threshold));
+    return gradient_groups(image,mask.dst,h,w,first,rows,mask.outer,mask.center,
+                           [=](__m256 square) { return _mm256_cmp_ps(square,cutoff,_CMP_GT_OQ); });
+}
+
+std::size_t gradient_mask_pairs(const float* image, std::size_t h, std::size_t w,
+                                std::size_t first, std::size_t rows, EdgeMask a, EdgeMask b) {
+    const __m256 cutoff[]{_mm256_set1_ps(squared_cutoff(a.threshold)),_mm256_set1_ps(squared_cutoff(b.threshold))};
+    return gradient_groups<true>(image,a.dst,h,w,first,rows,a.outer,a.center,
+        [&](const __m256 square, std::size_t f) { return _mm256_cmp_ps(square,cutoff[f],_CMP_GT_OQ); },b);
+}
+
+std::size_t gradient(const float* t, const float* m, const float* b, float* out, std::size_t w, double outer, double center, int axis) { return edges_float(t,m,b,out,1,w-1,outer,center,axis); }
+std::size_t gradient(const double* t, const double* m, const double* b, double* out, std::size_t w, double outer, double center, int axis) { return edges_double(t,m,b,out,1,w-1,outer,center,axis); }
+std::size_t gradient(const std::uint8_t* t, const std::uint8_t* m, const std::uint8_t* b, double* out, std::size_t w, double outer, double center, int axis) { return edges_double(t,m,b,out,1,w-1,outer,center,axis); }
+std::size_t gradient_greater(const float* t, const float* m, const float* b, std::size_t first,
+                             std::size_t last, EdgeMask a, EdgeMask second) {
+    if (second.dst) return edges_float<true>(t,m,b,a.dst,first,last,a.outer,a.center,-1,a.threshold,second);
+    return edges_float(t,m,b,a.dst,first,last,a.outer,a.center,-1,a.threshold);
+}
+std::size_t gradient_greater(const double* t, const double* m, const double* b, std::size_t first,
+                             std::size_t last, EdgeMask a, EdgeMask second) {
+    if (second.dst) return edges_double<true>(t,m,b,a.dst,first,last,a.outer,a.center,-1,a.threshold,second);
+    return edges_double(t,m,b,a.dst,first,last,a.outer,a.center,-1,a.threshold);
+}
 namespace {
 template<class T> double sum_impl(const T* p, std::size_t n) {
     auto a = _mm256_setzero_pd(), b = _mm256_setzero_pd();
@@ -637,8 +1323,7 @@ template<class T> bool exposure_impl(const T* p, T* out, std::size_t n, int tran
             const auto regular = _mm256_and_pd(_mm256_cmp_pd(value,_mm256_setzero_pd(),_CMP_GT_OQ),
                                                _mm256_cmp_pd(value,_mm256_set1_pd(INFINITY),_CMP_LT_OQ));
             if (_mm256_movemask_pd(regular) == 15) {
-                corrected = rounded(math::exp4(_mm256_mul_pd(_mm256_mul_pd(math::log2_4(value),parameter_vector),
-                                                             _mm256_set1_pd(0.6931471805599453094))));
+                corrected = rounded(math::exp2_4(_mm256_mul_pd(math::log2_4(value),parameter_vector)));
             } else {
                 double lanes[4]; _mm256_storeu_pd(lanes,value);
                 for (auto& v : lanes) v = double(std::pow(T(v),T(parameter)));
@@ -646,8 +1331,8 @@ template<class T> bool exposure_impl(const T* p, T* out, std::size_t n, int tran
             }
             corrected = rounded(_mm256_mul_pd(corrected,gain_vector));
         } else if (transform == 1) {
-            corrected = inverse ? rounded(_mm256_sub_pd(rounded(math::exp4(_mm256_mul_pd(value,
-                _mm256_set1_pd(0.6931471805599453094)))),one)) : rounded(math::log2_4(rounded(_mm256_add_pd(one,value))));
+            corrected = inverse ? rounded(_mm256_sub_pd(rounded(math::exp2_4(value)),one))
+                                : rounded(math::log2_4(rounded(_mm256_add_pd(one,value))));
             corrected = rounded(_mm256_mul_pd(corrected,gain_vector));
         } else {
             const auto exponent = rounded(_mm256_mul_pd(gain_vector,rounded(_mm256_sub_pd(parameter_vector,value))));
@@ -689,24 +1374,83 @@ bool exposure(const double* p, double* out, std::size_t n, int kind, double para
     return exposure_impl(p,out,n,kind,parameter,gain,inverse);
 }
 namespace {
-template<class T> void bounds_impl(const T* p, std::size_t n, double& low, double& high) {
+void bounds_double(const double* p, std::size_t n, double& low, double& high) {
     const double inf = std::numeric_limits<double>::infinity();
     auto l = _mm256_set1_pd(inf), h = _mm256_set1_pd(-inf);
-    bool nan = false;
+    auto unord = _mm256_setzero_pd();
     std::size_t i = 0;
     for (; i+4 <= n; i += 4) {
-        const auto a = load4(p+i);
-        nan = nan || _mm256_movemask_pd(_mm256_cmp_pd(a,a,_CMP_UNORD_Q)) != 0;
-        l = _mm256_min_pd(l,a); h = _mm256_max_pd(h,a);
+        const auto a = _mm256_loadu_pd(p+i);
+        unord = _mm256_or_pd(unord,_mm256_cmp_pd(a,a,_CMP_UNORD_Q));
+        l = _mm256_min_pd(a,l); h = _mm256_max_pd(a,h);
     }
-    double lows[4], highs[4];
-    _mm256_storeu_pd(lows,l); _mm256_storeu_pd(highs,h);
+    alignas(32) double lows[4], highs[4];
+    _mm256_store_pd(lows,l); _mm256_store_pd(highs,h);
     low = *std::min_element(lows,lows+4); high = *std::max_element(highs,highs+4);
+    bool nan = _mm256_movemask_pd(unord) != 0;
     for (; i < n; ++i) {
-        nan = nan || std::isnan(double(p[i]));
-        low = std::min(low,double(p[i])); high = std::max(high,double(p[i]));
+        nan = nan || std::isnan(p[i]);
+        low = std::min(low,p[i]); high = std::max(high,p[i]);
     }
     if (nan) low = high = std::numeric_limits<double>::quiet_NaN();
+}
+void bounds_float(const float* p, std::size_t n, double& low, double& high) {
+    const float inf = std::numeric_limits<float>::infinity();
+    auto l = _mm256_set1_ps(inf), h = _mm256_set1_ps(-inf);
+    auto unord = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i+8 <= n; i += 8) {
+        const auto a = _mm256_loadu_ps(p+i);
+        unord = _mm256_or_ps(unord,_mm256_cmp_ps(a,a,_CMP_UNORD_Q));
+        l = _mm256_min_ps(a,l); h = _mm256_max_ps(a,h);
+    }
+    alignas(32) float lows[8], highs[8];
+    _mm256_store_ps(lows,l); _mm256_store_ps(highs,h);
+    float f_low = *std::min_element(lows,lows+8);
+    float f_high = *std::max_element(highs,highs+8);
+    bool nan = _mm256_movemask_ps(unord) != 0;
+    for (; i < n; ++i) {
+        nan = nan || std::isnan(p[i]);
+        f_low = std::min(f_low,p[i]); f_high = std::max(f_high,p[i]);
+    }
+    if (nan) low = high = std::numeric_limits<double>::quiet_NaN();
+    else { low = double(f_low); high = double(f_high); }
+}
+void bounds_u8(const std::uint8_t* p, std::size_t n, double& low, double& high) {
+    if (n == 0) {
+        low = std::numeric_limits<double>::infinity();
+        high = -std::numeric_limits<double>::infinity();
+        return;
+    }
+    std::uint8_t min_v = 255, max_v = 0;
+    std::size_t i = 0;
+    if (n >= 32) {
+        auto lo = _mm256_set1_epi8(static_cast<char>(0xff));
+        auto hi = _mm256_setzero_si256();
+        for (; i+32 <= n; i += 32) {
+            const auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p+i));
+            lo = _mm256_min_epu8(lo,v);
+            hi = _mm256_max_epu8(hi,v);
+        }
+        auto lo128 = _mm_min_epu8(_mm256_castsi256_si128(lo),_mm256_extracti128_si256(lo,1));
+        auto hi128 = _mm_max_epu8(_mm256_castsi256_si128(hi),_mm256_extracti128_si256(hi,1));
+        lo128 = _mm_min_epu8(lo128,_mm_srli_si128(lo128,8));
+        hi128 = _mm_max_epu8(hi128,_mm_srli_si128(hi128,8));
+        lo128 = _mm_min_epu8(lo128,_mm_srli_si128(lo128,4));
+        hi128 = _mm_max_epu8(hi128,_mm_srli_si128(hi128,4));
+        lo128 = _mm_min_epu8(lo128,_mm_srli_si128(lo128,2));
+        hi128 = _mm_max_epu8(hi128,_mm_srli_si128(hi128,2));
+        lo128 = _mm_min_epu8(lo128,_mm_srli_si128(lo128,1));
+        hi128 = _mm_max_epu8(hi128,_mm_srli_si128(hi128,1));
+        min_v = static_cast<std::uint8_t>(_mm_cvtsi128_si32(lo128)&0xff);
+        max_v = static_cast<std::uint8_t>(_mm_cvtsi128_si32(hi128)&0xff);
+    }
+    for (; i < n; ++i) {
+        min_v = std::min(min_v,p[i]);
+        max_v = std::max(max_v,p[i]);
+    }
+    low = double(min_v);
+    high = double(max_v);
 }
 template<class T> void rescale_double(const T* p, double* out, std::size_t n,
                                       double imin, double imax, double omin, double omax) {
@@ -731,9 +1475,9 @@ template<class T> void rescale_double(const T* p, double* out, std::size_t n,
     }
 }
 }
-void bounds(const float* p, std::size_t n, double& low, double& high) { bounds_impl(p,n,low,high); }
-void bounds(const double* p, std::size_t n, double& low, double& high) { bounds_impl(p,n,low,high); }
-void bounds(const std::uint8_t* p, std::size_t n, double& low, double& high) { bounds_impl(p,n,low,high); }
+void bounds(const float* p, std::size_t n, double& low, double& high) { bounds_float(p,n,low,high); }
+void bounds(const double* p, std::size_t n, double& low, double& high) { bounds_double(p,n,low,high); }
+void bounds(const std::uint8_t* p, std::size_t n, double& low, double& high) { bounds_u8(p,n,low,high); }
 void rescale(const double* p, double* out, std::size_t n, double a, double b, double c, double d) { rescale_double(p,out,n,a,b,c,d); }
 void rescale(const std::uint8_t* p, double* out, std::size_t n, double a, double b, double c, double d) { rescale_double(p,out,n,a,b,c,d); }
 void rescale(const float* p, float* out, std::size_t n, double imin, double imax, double omin, double omax) {

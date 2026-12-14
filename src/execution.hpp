@@ -1,14 +1,14 @@
 #pragma once
-#include "slimcv/runtime.hpp"
-#include <algorithm>
+#if defined(__EMSCRIPTEN__)
+#include "wasm_execution.hpp"
+#else
+#include "slimcv/worker_scope.hpp"
 #include <cstddef>
 #ifdef _OPENMP
 #include <memory>
 #endif
 
 namespace slimcv::detail {
-constexpr std::size_t parallel_min = 256*1024;
-inline int active_workers(std::size_t count) { return count >= parallel_min ? get_num_threads() : 1; }
 #ifdef _OPENMP
 void partition_omp(std::size_t length, int threads,
                    void (*fn)(void*, std::size_t, std::size_t, std::size_t), void* ctx);
@@ -29,3 +29,4 @@ template<class F> void partition(std::size_t length, int threads, F body) {
 #endif
 }
 } // namespace slimcv::detail
+#endif

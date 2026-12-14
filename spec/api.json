@@ -6219,7 +6219,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 2D int32 label image (extents <= 2048) with default intensity_image=None and properties=(label, bbox). C++ owns label bounding-box extraction. Custom properties, tags and other domains use compatibility."
+      "default_input_kind": "Bounded untagged C-order 1D..4D int32 label image with default intensity_image=None and properties=(label, bbox). C++ owns label bounding-box extraction. Custom properties, tags and other domains use compatibility."
     },
     {
       "api": "measure.shannon_entropy",
@@ -6381,7 +6381,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_structural_similarity.py",
       "benchmark": null,
-      "default_input_kind": "Matching C-order 2D float32 or float64 images, uniform windows, explicit range and scalar score. NumPy provides array and scalar representation. Other layouts, ranges, channel handling, maps and gradients remain compatibility domains."
+      "default_input_kind": "Matching C-order 1D..4D float32 or float64 images, uniform windows, explicit range and scalar score. NumPy provides array and scalar representation. Other layouts, ranges, channel handling, maps and gradients remain compatibility domains."
     },
     {
       "api": "metrics.variation_of_information",
@@ -6768,7 +6768,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean dilation/erosion; tagged masks and unsupported domains use compatibility."
+      "default_input_kind": "Bounded untagged C-order 1D..4D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean dilation/erosion; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.isotropic_dilation",
@@ -6781,7 +6781,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility."
+      "default_input_kind": "Bounded untagged C-order 1D..4D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.isotropic_erosion",
@@ -6794,7 +6794,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility."
+      "default_input_kind": "Bounded untagged C-order 1D..4D Boolean mask with bounded finite radius and spacing. C++ owns Euclidean distance transform thresholding; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.isotropic_opening",
@@ -6807,7 +6807,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_morphology.py",
       "benchmark": null,
-      "default_input_kind": "Bounded untagged C-order 1D..3D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean erosion/dilation; tagged masks and unsupported domains use compatibility."
+      "default_input_kind": "Bounded untagged C-order 1D..4D Boolean mask with bounded finite radius and spacing. C++ owns sequential Euclidean erosion/dilation; tagged masks and unsupported domains use compatibility."
     },
     {
       "api": "morphology.label",
@@ -7436,7 +7436,7 @@
       "execution_kind": "native",
       "parity_test": "tests/test_api.py",
       "benchmark": null,
-      "default_input_kind": "Bounded 1D\u20133D native-endian C-order integer labels with ordinary distance and spacing. Native ordered Euclidean expansion; unsupported requests use compatibility."
+      "default_input_kind": "Bounded 1D\u20134D native-endian C-order integer labels with ordinary distance and spacing. Native ordered Euclidean expansion; unsupported requests use compatibility."
     },
     {
       "api": "segmentation.felzenszwalb",

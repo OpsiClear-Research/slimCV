@@ -46,6 +46,8 @@
 namespace nb = nanobind;
 namespace bindings = slimcv::bindings;
 using slimcv::bindings::dtype_matches;
+using slimcv::bindings::execute_real_kernel;
+using slimcv::bindings::ImageLayout;
 using slimcv::bindings::pixel_type;
 
 namespace {
@@ -240,18 +242,6 @@ DistanceRowLayout distance_rows(const slimcv::bindings::array& a,const slimcv::b
         result.first[row]=first;result.second[row]=second;
     }
     return result;
-}
-constexpr const char* real_dtype_error = "supported dtypes are uint8, float32, and float64";
-
-template<bool promote_uint8, class F>
-bindings::array execute_real_kernel(const bindings::array& image, int typenum, bool flat,
-                                    const F& function, const char* error = real_dtype_error) {
-    using Output = std::conditional_t<promote_uint8, double, std::uint8_t>;
-    return bindings::execute_real(image, typenum, promote_uint8, flat, {
-        bindings::erase_execute_kernel<std::uint8_t, Output, F>(),
-        bindings::erase_execute_kernel<float, float, F>(),
-        bindings::erase_execute_kernel<double, double, F>()
-    }, std::addressof(function), error);
 }
 
 using InputBytes = std::span<const std::byte>;
@@ -917,14 +907,13 @@ void bind_core_cold(nb::module_& m) {
         return convert_array(image, bindings::dtype::of<bool>(), info);
     },nb::arg("image").noconvert());
     m.def("histogram_u8", [](slimcv::bindings::array image, bool full_range, bool normalize, bool cumulative) -> nb::tuple {
-        check_array_storage_with_buffers(image);
-        if (!image.size()) throw nb::value_error("image must be nonempty");
-        if (!dtype_matches(image.dtype(),slimcv::bindings::dtype::of<std::uint8_t>())) throw nb::type_error("histogram requires uint8");
-        auto input = slimcv::bindings::array_t<std::uint8_t,slimcv::bindings::array::c_style>::ensure(image);
-        if (!input) throw nb::type_error("unable to make histogram input contiguous");
-        const auto* p = input.data(); const auto n = static_cast<std::size_t>(input.size());
+        const auto dt = bindings::dtype::of<std::uint8_t>();
+        if (!dtype_matches(image.dtype(), dt)) throw nb::type_error("histogram requires uint8");
+        const auto prepared = bindings::prepare_image(image, dt, ImageLayout::elements);
+        const auto* p = static_cast<const std::uint8_t*>(prepared.input.data());
+        const auto n = prepared.pixels;
         std::array<std::uint64_t,256> counts;
-        { nb::gil_scoped_release release; counts = slimcv::histogram_u8(p,n,1); }
+        { nb::gil_scoped_release release; counts = slimcv::histogram_u8(p, prepared.shape()); }
         std::size_t first = 0, last = 255;
         if (!full_range) {
             while (counts[first] == 0) ++first;
@@ -947,23 +936,20 @@ void bind_core_cold(nb::module_& m) {
         return nb::make_tuple(values,centers);
     },nb::arg("image"),nb::arg("full_range")=false,nb::arg("normalize")=false,nb::arg("cumulative")=false);
     m.def("equalize_hist", [](slimcv::bindings::array image) {
-        if (!image.size()) throw nb::value_error("image must be nonempty");
-        if (!dtype_matches(image.dtype(),slimcv::bindings::dtype::of<std::uint8_t>())) throw nb::type_error("equalize_hist requires uint8");
-        return bindings::execute_erased(image, bindings::dtype::of<std::uint8_t>(), bindings::dtype::of<double>(),
-            true, [](const void* in, void* out, std::size_t h, std::size_t w, const void*) {
-                slimcv::equalize_hist_into(static_cast<const std::uint8_t*>(in), static_cast<double*>(out), h, w);
+        const auto dt = bindings::dtype::of<std::uint8_t>();
+        if (!dtype_matches(image.dtype(), dt)) throw nb::type_error("equalize_hist requires uint8");
+        return bindings::execute_erased(image, dt, bindings::dtype::of<double>(), ImageLayout::elements,
+            [](const void* in, void* out, bindings::SpatialShape shape, const void*) {
+                slimcv::equalize_hist_into(static_cast<const std::uint8_t*>(in), static_cast<double*>(out), shape);
             }, nullptr);
     },nb::arg("image"));
     m.def("intensity_bounds", [](slimcv::bindings::array image) {
-        check_array_storage_with_buffers(image);
-        if (!image.size()) throw nb::value_error("image must be nonempty");
         auto run = [&](auto dummy) {
             using T = decltype(dummy);
-            auto input = require_aligned(bindings::array_t<T,bindings::array::c_style>::ensure(image),
-                "unable to make intensity input contiguous");
-            const auto* p = input.data(); const auto n = static_cast<std::size_t>(input.size());
+            const auto prepared = bindings::prepare_image(image, bindings::dtype::of<T>(), ImageLayout::elements);
+            const auto* p = static_cast<const T*>(prepared.input.data());
             std::pair<double,double> range;
-            { nb::gil_scoped_release release; range = slimcv::intensity_bounds(p,n,1); }
+            { nb::gil_scoped_release release; range = slimcv::intensity_bounds(p, prepared.shape()); }
             return nb::make_tuple(range.first,range.second);
         };
         switch (bindings::equivalent_real_typenum(image)) {
@@ -974,24 +960,22 @@ void bind_core_cold(nb::module_& m) {
         throw nb::type_error("unsupported dtype");
     });
     m.def("rescale", [](slimcv::bindings::array image, double imin, double imax, double omin, double omax, bool float_output) {
-        if (!image.size()) throw nb::value_error("image must be nonempty");
-        const auto fn = [=](const auto* p, auto* out, auto h, auto w) {
-            slimcv::rescale_into(p, out, h, w, imin, imax, omin, omax);
+        const auto fn = [=](const auto* p, auto* out, auto shape) {
+            slimcv::rescale_into(p, out, shape, imin, imax, omin, omax);
         };
         const int type = bindings::equivalent_real_typenum(image);
-        return float_output ? execute_real_kernel<true>(image, type, true, fn, "unsupported dtype")
-                            : execute_real_kernel<false>(image, type, true, fn, "unsupported dtype");
+        return float_output ? execute_real_kernel<true>(image, type, ImageLayout::elements, fn, "unsupported dtype")
+                            : execute_real_kernel<false>(image, type, ImageLayout::elements, fn, "unsupported dtype");
     },nb::arg("image"),nb::arg("imin"),nb::arg("imax"),nb::arg("omin"),nb::arg("omax"),nb::arg("float_output")=false);
     m.def("exposure", [](slimcv::bindings::array image, const std::string& name, double parameter, double gain, bool inverse) {
-        if (!image.size()) throw nb::value_error("image must be nonempty");
         slimcv::ExposureTransform transform;
         if (name == "gamma") transform = slimcv::ExposureTransform::gamma;
         else if (name == "log") transform = slimcv::ExposureTransform::log;
         else if (name == "sigmoid") transform = slimcv::ExposureTransform::sigmoid;
         else throw nb::value_error("unknown exposure transform");
-        return execute_real_kernel<false>(image, bindings::equivalent_real_typenum(image), true,
-            [=](const auto* p, auto* out, auto h, auto w) {
-                slimcv::exposure_into(p, out, h, w, transform, parameter, gain, inverse);
+        return execute_real_kernel<false>(image, bindings::equivalent_real_typenum(image), ImageLayout::elements,
+            [=](const auto* p, auto* out, auto shape) {
+                slimcv::exposure_into(p, out, shape, transform, parameter, gain, inverse);
             });
     },nb::arg("image"),nb::arg("name"),nb::arg("parameter"),nb::arg("gain"),nb::arg("inverse")=false);
     m.def("histogram_edges", [](slimcv::bindings::array image,slimcv::bindings::array edges) -> slimcv::bindings::array {
@@ -1203,10 +1187,10 @@ void bind_core_cold(nb::module_& m) {
         {nb::gil_scoped_release release;slimcv::edge_mask_rows_into(output,single,values,layout.rows,layout.columns,layout.alpha.data(),layout.alpha_step);}
     });
     m.def("small_edge", [](slimcv::bindings::array image,int operation) {
-        bindings::check_image_shape(image,false);
-        return execute_real_kernel<true>(image, bindings::native_real_typenum(image), false,
-            [=](const auto* input, auto* output, auto h, auto w) {
-                slimcv::small_edge_into(input, output, h, w, static_cast<slimcv::SmallEdge>(operation));
+        if (image.ndim() != 2) throw nb::value_error("expected a 2D grayscale image");
+        return execute_real_kernel<true>(image, bindings::native_real_typenum(image), ImageLayout::spatial,
+            [=](const auto* input, auto* output, auto shape) {
+                slimcv::small_edge_into(input, output, shape[0], shape[1], static_cast<slimcv::SmallEdge>(operation));
             });
     });
     m.def("alpha_array_flags", [](slimcv::bindings::array a) {
@@ -1277,19 +1261,17 @@ void bind_core_cold(nb::module_& m) {
         return result;
     });
     m.def("gradient", [](slimcv::bindings::array image, const std::string& name, int axis) {
-        bindings::check_image_shape(image,false);
         slimcv::EdgeFilter filter;
         if (name == "sobel") filter = slimcv::EdgeFilter::sobel;
         else if (name == "prewitt") filter = slimcv::EdgeFilter::prewitt;
         else if (name == "scharr") filter = slimcv::EdgeFilter::scharr;
         else throw nb::value_error("unknown gradient filter");
-        return execute_real_kernel<true>(image, bindings::native_real_typenum(image), false,
-            [=](const auto* p, auto* out, auto h, auto w) { slimcv::gradient_into(p, out, h, w, filter, axis); });
+        return execute_real_kernel<true>(image, bindings::native_real_typenum(image), ImageLayout::spatial,
+            [=](const auto* p, auto* out, auto shape) { slimcv::gradient_into(p, out, shape, filter, axis); });
     },nb::arg("image"),nb::arg("name"),nb::arg("axis")=-1);
     m.def("invert", [](slimcv::bindings::array image, bool signed_float) {
-        bindings::check_image_shape(image,false);
-        return execute_real_kernel<false>(image, bindings::native_real_typenum(image), false,
-            [=](const auto* p, auto* out, auto h, auto w) { slimcv::invert_into(p, out, h, w, signed_float); });
+        return execute_real_kernel<false>(image, bindings::native_real_typenum(image), ImageLayout::spatial,
+            [=](const auto* p, auto* out, auto shape) { slimcv::invert_into(p, out, shape, signed_float); });
     },nb::arg("image"),nb::arg("signed_float")=false);
     m.def("integrate", [](slimcv::bindings::array table,slimcv::bindings::array_t<std::int64_t,slimcv::bindings::array::c_style> lower,
             slimcv::bindings::array_t<std::int64_t,slimcv::bindings::array::c_style> upper,slimcv::bindings::array output) {

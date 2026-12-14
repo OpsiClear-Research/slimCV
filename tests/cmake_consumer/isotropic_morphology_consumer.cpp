@@ -37,6 +37,22 @@ int main() {
     if (mask != std::array<std::uint8_t, 6>{1, 1, 0, 1, 0, 0})
         return 2;
 
+    const std::array<std::size_t, 4> shape4{2, 2, 2, 2};
+    const std::array<double, 4> spacing4{1., 1., 1., 1.};
+    std::array<std::uint8_t, 16> volume{}, result{};
+    isotropic_morphology_into(volume.data(), volume.size(), shape4.size(), shape4.data(),
+                              spacing4.data(), 2., IsotropicOperation::dilation,
+                              result.data(), result.size());
+    // With no sites, the external feature is at (-1, 0, 0, 0).
+    if (result != std::array<std::uint8_t, 16>{1, 1, 1, 1, 1, 1, 1, 1, 1})
+        return 5;
+    volume[0] = 9;
+    isotropic_morphology_into(volume.data(), volume.size(), shape4.size(), shape4.data(),
+                              spacing4.data(), 1., IsotropicOperation::dilation,
+                              result.data(), result.size());
+    if (result != std::array<std::uint8_t, 16>{1, 1, 1, 0, 1, 0, 0, 0, 1})
+        return 6;
+
     const auto saved = output;
     try {
         isotropic_morphology_into(line.data(), line.size(), 1, &width, &unit, 1.,

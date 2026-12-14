@@ -61,6 +61,25 @@ void check_volume() {
     require(output == input);
 }
 
+void check_four_axes() {
+    const std::array<std::size_t, 4> shape{2, 2, 2, 2};
+    const std::array<double, 4> spacing{1, 2, 3, 1};
+    std::array<std::int16_t, 16> input{}, output{};
+    input[1] = 5;
+    input[8] = -7;
+    slimcv::expand_labels_into(input.data(), input.size(), shape.size(), shape.data(),
+                               spacing.data(), 1., output.data(), output.size());
+    auto expected = input;
+    expected[0] = expected[9] = -7;  // Lower last coordinate wins both ties.
+    require(output == expected);
+    try {
+        slimcv::expand_labels_into(input.data(), input.size() - 1, shape.size(), shape.data(),
+                                   spacing.data(), 0., output.data(), output.size());
+        require(false);
+    } catch (const std::invalid_argument&) {}
+    require(output == expected);
+}
+
 }  // namespace
 
 int main() {
@@ -73,4 +92,5 @@ int main() {
     check_line<std::int64_t>();
     check_line<std::uint64_t>();
     check_volume();
+    check_four_axes();
 }

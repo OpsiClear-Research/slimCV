@@ -1,0 +1,119 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "native-release",
+      "displayName": "Native Release (OpenMP + runtime SIMD + Tests + SDK)",
+      "binaryDir": "${sourceDir}/build/native-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "SLIMCV_BUILD_PYTHON": "OFF",
+        "SLIMCV_INSTALL_SDK": "ON",
+        "SLIMCV_OPENMP": "ON",
+        "SLIMCV_AVX2": "ON",
+        "SLIMCV_AVX512": "ON",
+        "SLIMCV_NEON": "ON"
+      }
+    },
+    {
+      "name": "sdk-portable",
+      "displayName": "Portable SDK Release (No OpenMP, SIMD backends or CUDA)",
+      "binaryDir": "${sourceDir}/build/sdk-portable",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "SLIMCV_BUILD_PYTHON": "OFF",
+        "SLIMCV_INSTALL_SDK": "ON",
+        "SLIMCV_OPENMP": "OFF",
+        "SLIMCV_AVX2": "OFF",
+        "SLIMCV_AVX512": "OFF",
+        "SLIMCV_NEON": "OFF",
+        "SLIMCV_CUDA": "OFF"
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "displayName": "Linux GCC ASan + UBSan",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/asan-ubsan",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "BUILD_TESTING": "ON",
+        "SLIMCV_BUILD_PYTHON": "OFF",
+        "SLIMCV_INSTALL_SDK": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "native-release",
+      "configurePreset": "native-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "sdk-portable",
+      "configurePreset": "sdk-portable",
+      "configuration": "Release"
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan",
+      "configuration": "RelWithDebInfo"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "native-release",
+      "configurePreset": "native-release",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "native-release-scalar",
+      "configurePreset": "native-release",
+      "configuration": "Release",
+      "environment": {
+        "SLIMCV_DISABLE_SIMD": "1"
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "sdk-portable",
+      "configurePreset": "sdk-portable",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan",
+      "configuration": "RelWithDebInfo",
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=0",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

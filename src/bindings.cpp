@@ -143,19 +143,16 @@ void bind_thin_plate_spline(nanobind::module_&);
 void bind_tomography(nanobind::module_&);
 void bind_warp(nanobind::module_&);
 void bind_watershed(nanobind::module_&);
+void bind_pipeline(nanobind::module_&);
 
 namespace nb = nanobind;
 namespace bindings = slimcv::bindings;
 using slimcv::bindings::dtype_matches;
+using slimcv::bindings::execute_real_kernel;
+using slimcv::bindings::ImageLayout;
 using slimcv::bindings::pixel_type;
 
 namespace slimcv::bindings {
-
-void check_image_shape(const array& a, bool rgb) {
-    if (a.ndim() != (rgb ? 3 : 2) || (rgb && a.shape(2) != 3))
-        throw nb::value_error(rgb ? "expected an HxWx3 RGB image" : "expected a 2D grayscale image");
-    if (a.shape(0) == 0 || a.shape(1) == 0) throw nb::value_error("image must be nonempty");
-}
 
 int equivalent_real_typenum(const array& image) {
     const auto dt = image.dtype();
@@ -174,56 +171,68 @@ static bool identical_or_native_typenum(const dtype& actual, const dtype& expect
     return actual.is(expected) || (actual.num() == expected.num() && is_native_byteorder(actual));
 }
 
-PreparedExecute prepare_execute(const array& image,
-                                const dtype& input_dtype,
-                                const dtype& output_dtype,
-                                bool flat) {
+PreparedImage prepare_image(const array& image, const dtype& input_dtype, ImageLayout layout) {
     check_array_storage_with_buffers(image);
-    const auto img_dtype = image.dtype();
-    const bool same_fast = identical_or_native_typenum(img_dtype, input_dtype) && is_aligned_c(image);
+    const auto input_rank = image.ndim();
+    if (input_rank > numpy_max_rank) throw nb::value_error("image rank exceeds maximum");
+    const bool rgb = layout == ImageLayout::rgb_to_gray;
+    const auto spatial_rank = input_rank - int(rgb);
+    const bool spatial = spatial_rank >= 1 && spatial_rank <= 4;
+    if (layout != ImageLayout::elements && (!spatial || (rgb && image.shape(spatial_rank) != 3)))
+        throw nb::value_error(rgb ? "expected 1 to 4 spatial dimensions and 3 trailing RGB channels"
+                                  : "expected 1 to 4 spatial dimensions");
+    const auto size = image.size();
+    if (!size) throw nb::value_error("image must be nonempty");
+
+    const bool same_fast = identical_or_native_typenum(image.dtype(), input_dtype) && is_aligned_c(image);
     auto input = same_fast ? image : array::ensure(image, array::c_style);
     if (!input) throw nb::type_error("unable to make input contiguous");
-    if (!is_aligned(input)) input = copy_array(input);
+    if (!same_fast) {
+        if (!is_aligned(input)) input = copy_array(input);
+        if (!dtype_matches(input.dtype(), input_dtype)) throw nb::value_error("unexpected input dtype");
+        if (input.ndim() != input_rank || input.size() != size || (rgb && input.shape(spatial_rank) != 3))
+            throw nb::value_error("input changed during preparation");
+        check_array_storage_with_buffers(input);
+    }
 
-    const auto input_rank = input.ndim();
-    if (input_rank > numpy_max_rank) throw nb::value_error("image rank exceeds maximum");
-    const auto input_size = input.size();
-    Py_ssize_t in_dims[numpy_max_rank]{};
-    std::copy_n(input.shape(), input_rank, in_dims);
-    const auto in_dtype = input.dtype();
-    if (!same_fast && !in_dtype.is(input_dtype) && !dtype_matches(in_dtype, input_dtype))
-        throw nb::value_error("unexpected input dtype");
-    const void* in_data = input.data();
-    const auto h = static_cast<std::size_t>(flat ? input_size : in_dims[0]);
-    const auto w = flat ? std::size_t{1} : static_cast<std::size_t>(in_dims[1]);
-    const auto rank = flat ? int(input_rank) : 2;
-    auto output = empty_c_array(output_dtype, in_dims, rank);
-    // Allocation can run callbacks before the typed pointers are acquired.
-    const auto post_dtype = input.dtype();
-    if (input.ndim() != input_rank || input.size() != input_size ||
-        !std::equal(in_dims, in_dims + input_rank, input.shape()) ||
-        !is_aligned_c(input) || input.data() != in_data ||
-        (!post_dtype.is(in_dtype) && !dtype_matches(post_dtype, input_dtype)))
-        throw nb::value_error("input changed during output allocation");
-    check_array_storage_with_buffers(input);
-    auto* out_data = output.mutable_data();
-    return {std::move(input), std::move(output), in_data, out_data, h, w};
+    PreparedImage result{std::move(input), {}, std::size_t(spatial ? spatial_rank : 1),
+                         std::size_t(rgb ? size / 3 : size)};
+    // Existing elementwise and histogram APIs also accept scalars and higher ranks.
+    if (!spatial) result.extents[0] = result.pixels;
+    else for (std::size_t d = 0; d < result.rank; ++d)
+        result.extents[d] = std::size_t(result.input.shape(d));
+    return result;
 }
 
 array execute_erased(const array& image,
                      const dtype& input_dtype,
                      const dtype& output_dtype,
-                     bool flat,
+                     ImageLayout layout,
                      ExecuteKernel fn, const void* ctx) {
-    auto prepared = prepare_execute(image, input_dtype, output_dtype, flat);
+    auto prepared = prepare_image(image, input_dtype, layout);
+    const auto& input = prepared.input;
+    const auto input_rank = input.ndim();
+    Py_ssize_t dims[numpy_max_rank];
+    if (input_rank) std::copy_n(input.shape(), input_rank, dims);
+    int output_rank = int(input_rank);
+    if (layout == ImageLayout::rgb_to_gray) --output_rank;
+    if (layout == ImageLayout::gray_to_rgb) dims[output_rank++] = 3;
+
+    const void* source = input.data();
+    auto output = empty_c_array(output_dtype, dims, output_rank);
+    // Allocation can run callbacks before the typed pointers are acquired.
+    revalidate_array(input, input_dtype, dims, input_rank, true, true, false, true,
+                     "input changed during output allocation");
+    if (input.data() != source) throw nb::value_error("input changed during output allocation");
+    auto* destination = output.mutable_data();
     {
-        optional_gil_release release(prepared.h * prepared.w >= 4096);
-        fn(prepared.source, prepared.destination, prepared.h, prepared.w, ctx);
+        optional_gil_release release(prepared.pixels >= 4096);
+        fn(source, destination, prepared.shape(), ctx);
     }
-    return std::move(prepared.output);
+    return output;
 }
 
-array execute_real(const array& image, int typenum, bool promote_uint8, bool flat,
+array execute_real(const array& image, int typenum, bool promote_uint8, ImageLayout layout,
                    RealKernels kernels, const void* context, const char* error) {
     dtype input_dtype;
     ExecuteKernel kernel;
@@ -234,47 +243,20 @@ array execute_real(const array& image, int typenum, bool promote_uint8, bool fla
         default: throw nb::type_error(error);
     }
     const auto output_dtype = typenum == NPY_UINT8 && promote_uint8 ? dtype::of<double>() : input_dtype;
-    return execute_erased(image, input_dtype, output_dtype, flat, kernel, context);
+    return execute_erased(image, input_dtype, output_dtype, layout, kernel, context);
 }
 
 } // namespace slimcv::bindings
 
 namespace {
 
-template<class T, bool preserve = false, bool flat = false, class F>
-bindings::array execute(const bindings::array& image, F function) {
-    using Output = std::conditional_t<std::is_same_v<T, std::uint8_t> && !preserve, double, T>;
-    auto prepared = bindings::prepare_execute(image, bindings::dtype::of<T>(), bindings::dtype::of<Output>(), flat);
-    const auto* source = static_cast<const T*>(prepared.source);
-    auto* destination = static_cast<Output*>(prepared.destination);
-    {
-        bindings::optional_gil_release release(prepared.h * prepared.w >= 4096);
-        function(source, destination, prepared.h, prepared.w);
-    }
-    return std::move(prepared.output);
-}
-
-template<class F>
-bindings::array dispatch(const bindings::array& image, F function) {
-    switch (bindings::native_real_typenum(image)) {
-        case NPY_FLOAT: return execute<float>(image, function);
-        case NPY_DOUBLE: return execute<double>(image, function);
-        case NPY_UINT8: return execute<std::uint8_t>(image, function);
-    }
-    throw nb::type_error("supported dtypes are uint8, float32, and float64");
-}
-
 std::uint8_t otsu(const bindings::array& image, bool* constant = nullptr) {
-    bindings::check_array_storage_with_buffers(image);
-    bindings::check_image_shape(image, false);
-    if (!dtype_matches(image.dtype(), bindings::dtype::of<std::uint8_t>())) throw nb::type_error("threshold_otsu requires uint8");
-    auto a = bindings::array_t<std::uint8_t, bindings::array::c_style>::ensure(image);
-    if (!a) throw nb::type_error("unable to make threshold_otsu input contiguous");
-    const auto* data = a.data();
-    const auto rows = static_cast<std::size_t>(a.shape(0));
-    const auto cols = static_cast<std::size_t>(a.shape(1));
+    const auto dt = bindings::dtype::of<std::uint8_t>();
+    if (!dtype_matches(image.dtype(), dt)) throw nb::type_error("threshold_otsu requires uint8");
+    const auto prepared = bindings::prepare_image(image, dt);
+    const auto* data = static_cast<const std::uint8_t*>(prepared.input.data());
     nb::gil_scoped_release release;
-    return slimcv::threshold_otsu(data, rows, cols, constant);
+    return slimcv::threshold_otsu(data, prepared.shape(), constant);
 }
 
 using KeywordMethod = PyObject* (*)(PyObject*, PyObject* const*, Py_ssize_t, PyObject*);
@@ -818,50 +800,18 @@ NB_MODULE(_core, m) {
         return nb::make_tuple(result, constant);
     });
 
-    m.def("gray2rgb", [](bindings::array image) -> bindings::array {
-        check_array_storage_with_buffers(image);
-        bindings::check_image_shape(image, false);
-        auto make = [&](auto dummy) -> bindings::array {
-            using T = decltype(dummy);
-            auto input = bindings::array_t<T, bindings::array::c_style>::ensure(image);
-            if (!input) throw nb::type_error("unable to make gray2rgb input contiguous");
-            if (!bindings::is_aligned(input))
-                input = bindings::copy_array(input);
-            const Py_ssize_t out_shape[]{input.shape(0), input.shape(1), Py_ssize_t{3}};
-            auto output = bindings::empty_c_array<T>(out_shape);
-            bindings::revalidate_array(input, bindings::dtype::of<T>(), out_shape, 2, true, true, false, true, "gray2rgb input changed during allocation");
-            const auto* p = input.data();
-            auto* out = output.mutable_data();
-            const auto h = static_cast<std::size_t>(out_shape[0]);
-            const auto w = static_cast<std::size_t>(out_shape[1]);
-            {
-                bindings::optional_gil_release release(h * w >= 4096);
-                slimcv::gray2rgb_into(p, out, h, w);
-            }
-            return output;
-        };
-        switch (bindings::equivalent_real_typenum(image)) {
-            case NPY_FLOAT: return make(float{});
-            case NPY_DOUBLE: return make(double{});
-            case NPY_UINT8: return make(std::uint8_t{});
-        }
-        throw nb::type_error("supported dtypes are uint8, float32, and float64");
+    m.def("gray2rgb", [](bindings::array image) {
+        return execute_real_kernel<false>(image, bindings::equivalent_real_typenum(image), ImageLayout::gray_to_rgb,
+            [](const auto* p, auto* out, auto shape) { slimcv::gray2rgb_into(p, out, shape); });
     }, nb::arg("image"));
 
     m.def("threshold_mean", [](bindings::array image) {
-        check_array_storage_with_buffers(image);
-        bindings::check_image_shape(image, false);
         auto mean = [&](auto dummy) {
             using T = decltype(dummy);
-            auto a = bindings::array_t<T, bindings::array::c_style>::ensure(image);
-            if (!a) throw nb::type_error("unable to make threshold_mean input contiguous");
-            if (!bindings::is_aligned(a))
-                a = bindings::copy_array(a);
-            const auto* p = a.data();
-            const auto h = static_cast<std::size_t>(a.shape(0));
-            const auto w = static_cast<std::size_t>(a.shape(1));
+            const auto prepared = bindings::prepare_image(image, bindings::dtype::of<T>());
+            const auto* p = static_cast<const T*>(prepared.input.data());
             nb::gil_scoped_release release;
-            return slimcv::threshold_mean(p, h, w);
+            return slimcv::threshold_mean(p, prepared.shape());
         };
         switch (bindings::equivalent_real_typenum(image)) {
             case NPY_FLOAT: return mean(float{});
@@ -884,10 +834,8 @@ NB_MODULE(_core, m) {
     m.def("has_avx2", &slimcv::has_avx2);
 
     m.def("rgb2gray", [](bindings::array image) {
-        bindings::check_image_shape(image, true);
-        return dispatch(image, [](const auto* p, auto* out, auto h, auto w) {
-            slimcv::rgb2gray_into(p, out, h, w);
-        });
+        return execute_real_kernel<true>(image, bindings::native_real_typenum(image), ImageLayout::rgb_to_gray,
+            [](const auto* p, auto* out, auto shape) { slimcv::rgb2gray_into(p, out, shape); });
     }, nb::arg("image"));
 
     m.def("gaussian_nd", [](bindings::array image, nb::list kernels, const std::vector<std::size_t>& axes,
@@ -1016,26 +964,27 @@ NB_MODULE(_core, m) {
     });
 
     m.def("gaussian", [](bindings::array image, double sigma, const std::string& mode, bool preserve_range, double truncate) {
-        bindings::check_image_shape(image, false);
         slimcv::Border border;
         if (mode == "nearest") border = slimcv::Border::nearest;
         else if (mode == "reflect") border = slimcv::Border::reflect;
         else throw nb::value_error("supported modes are nearest and reflect");
-        return dispatch(image, [=](const auto* p, auto* out, auto h, auto w) {
-            using Input = std::remove_cv_t<std::remove_pointer_t<decltype(p)>>;
-            if constexpr (std::is_same_v<Input, std::uint8_t>)
-                slimcv::gaussian_into(p, out, h, w, sigma, border, truncate, preserve_range);
-            else
-                slimcv::gaussian_into(p, out, h, w, sigma, border, truncate);
-        });
+        return execute_real_kernel<true>(image, bindings::native_real_typenum(image), ImageLayout::spatial,
+            [=](const auto* p, auto* out, auto shape) {
+                using Input = std::remove_cv_t<std::remove_pointer_t<decltype(p)>>;
+                if constexpr (std::is_same_v<Input, std::uint8_t>)
+                    slimcv::gaussian_into(p, out, shape, sigma, border, truncate, preserve_range);
+                else
+                    slimcv::gaussian_into(p, out, shape, sigma, border, truncate);
+            });
     }, nb::arg("image"), nb::arg("sigma") = 1.0, nb::kw_only(), nb::arg("mode") = "nearest",
        nb::arg("preserve_range") = false, nb::arg("truncate") = 4.0);
 
     m.def("sobel", [](bindings::array image) {
-        bindings::check_image_shape(image, false);
-        return dispatch(image, [](const auto* p, auto* out, auto h, auto w) {
-            slimcv::detail::sobel_2d_into(p, out, h, w);
-        });
+        return execute_real_kernel<true>(image, bindings::native_real_typenum(image), ImageLayout::spatial,
+            [](const auto* p, auto* out, auto shape) {
+                if (shape.size() == 2) slimcv::detail::sobel_2d_into(p, out, shape[0], shape[1]);
+                else slimcv::sobel_into(p, out, shape);
+            });
     }, nb::arg("image"));
 
     m.def("threshold_otsu", [](bindings::array image) {
@@ -1109,4 +1058,5 @@ NB_MODULE(_core, m) {
     bind_api_graph(m);
     bind_api_io(m);
     bind_api_future(m);
+    bind_pipeline(m);
 }
