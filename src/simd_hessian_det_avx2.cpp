@@ -26,6 +26,9 @@ std::size_t hessian_det_fields(const void* const* fields,void* output,std::size_
  };
  const auto abs_pd=[&](__m256d v){return _mm256_andnot_pd(signbit,v);};
  const auto store_out=[&](std::size_t idx,__m256d det){
+  // MSVC can fold away a packed +0 even under /fp:strict. Clear exact
+  // zeros before narrowing so negative values can still underflow to -0.
+  det=_mm256_andnot_pd(_mm256_cmp_pd(det,zero,_CMP_EQ_OQ),det);
   if(single)_mm_storeu_ps(static_cast<float*>(output)+idx,_mm256_cvtpd_ps(det));
   else _mm256_storeu_pd(static_cast<double*>(output)+idx,det);
  };
@@ -42,7 +45,7 @@ std::size_t hessian_det_fields(const void* const* fields,void* output,std::size_
    const auto safe=_mm256_or_pd(_mm256_cmp_pd(mx,zero,_CMP_EQ_OQ),
     _mm256_and_pd(_mm256_cmp_pd(mx,_mm256_set1_pd(1e-140),_CMP_GE_OQ),_mm256_cmp_pd(mx,_mm256_set1_pd(1e140),_CMP_LE_OQ)));
    if(_mm256_movemask_pd(safe)==15){
-    const auto det=_mm256_add_pd(_mm256_sub_pd(_mm256_mul_pd(a00,a11),_mm256_mul_pd(a01,a01)),zero);
+    const auto det=_mm256_sub_pd(_mm256_mul_pd(a00,a11),_mm256_mul_pd(a01,a01));
     if(_mm256_movemask_pd(_mm256_cmp_pd(abs_pd(det),out_max,_CMP_NLE_UQ))){valid=false;return i-begin;}
     store_out(i,det);continue;
    }
@@ -62,7 +65,7 @@ std::size_t hessian_det_fields(const void* const* fields,void* output,std::size_
     const auto c0=_mm256_mul_pd(a00,_mm256_sub_pd(_mm256_mul_pd(a11,a22),_mm256_mul_pd(a12,a12)));
     const auto c1=_mm256_mul_pd(a01,_mm256_sub_pd(_mm256_mul_pd(a01,a22),_mm256_mul_pd(a02,a12)));
     const auto c2=_mm256_mul_pd(a02,_mm256_sub_pd(_mm256_mul_pd(a01,a12),_mm256_mul_pd(a02,a11)));
-    const auto det=_mm256_add_pd(_mm256_add_pd(_mm256_sub_pd(c0,c1),c2),zero);
+    const auto det=_mm256_add_pd(_mm256_sub_pd(c0,c1),c2);
     if(_mm256_movemask_pd(_mm256_cmp_pd(abs_pd(det),out_max,_CMP_NLE_UQ))){valid=false;return i-begin;}
     store_out(i,det);continue;
    }
