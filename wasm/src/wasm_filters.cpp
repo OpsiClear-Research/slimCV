@@ -10,6 +10,7 @@
 #include "slimcv/gabor.hpp"
 #include "slimcv/gabor_filter.hpp"
 #include "slimcv/gaussian_nd.hpp"
+#include "slimcv/gradient_nd.hpp"
 #include "slimcv/hessian.hpp"
 #include "slimcv/hysteresis.hpp"
 #include "slimcv/image.hpp"
@@ -34,8 +35,10 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
@@ -178,84 +181,49 @@ void erode_and_apply_mask(WasmArray& out, const WasmInputView& mask_view) {
         throw std::invalid_argument("Mask cannot be empty");
     }
 
-    // Convert mask to contiguous uint8 boolean (0 or 1).
-    std::vector<std::uint8_t> mask_bool(mask_view.n);
-    if (mask_view.dtype == WasmDType::Bool || mask_view.dtype == WasmDType::UInt8) {
-        const auto* p = mask_view.as_typed<std::uint8_t>();
-        for (std::size_t i = 0; i < mask_view.n; ++i) mask_bool[i] = p[i] ? 1 : 0;
-    } else if (mask_view.dtype == WasmDType::Float32) {
-        const auto* p = mask_view.as_typed<float>();
-        for (std::size_t i = 0; i < mask_view.n; ++i) mask_bool[i] = (p[i] != 0.0f) ? 1 : 0;
-    } else {
-        auto reals = view_as_const<double>(mask_view);
-        for (std::size_t i = 0; i < mask_view.n; ++i) mask_bool[i] = (reals[i] != 0.0) ? 1 : 0;
-    }
+    const bool broadcast = mask_view.shape != out.shape;
+    const auto bstrides = broadcast ? broadcast_element_strides(mask_view.shape, out.shape)
+                                    : std::vector<std::ptrdiff_t>{};
 
-    const std::size_t mndim = mask_view.shape.size();
-    const auto mstrides = slimcv::wasm::c_element_strides(mask_view.shape);
-    std::vector<MorphologyFootprint> plans;
-    if (mndim <= 3) {
-        MorphologyFootprint fp;
-        fp.iterations = 1;
+    // Morphology expects coordinate tuples, not linear offsets. Erode the
+    // full 3^rank neighborhood one axis at a time before broadcasting.
+    const std::size_t rank = mask_view.shape.size();
+    std::vector<MorphologyFootprint> plans(rank);
+    for (std::size_t axis = 0; axis < rank; ++axis) {
+        auto& fp = plans[axis];
         fp.scipy_separable = true;
-        std::size_t total = 1;
-        for (std::size_t d = 0; d < mndim; ++d) total *= 3;
-        fp.offsets.reserve(total);
-        for (std::size_t idx = 0; idx < total; ++idx) {
-            std::size_t rem = idx;
-            std::ptrdiff_t off = 0;
-            for (std::size_t d = mndim; d-- > 0;) {
-                const std::ptrdiff_t c = static_cast<std::ptrdiff_t>(rem % 3) - 1;
-                rem /= 3;
-                off += c * static_cast<std::ptrdiff_t>(mstrides[d]);
-            }
-            fp.offsets.push_back(off);
-        }
-        plans.push_back(std::move(fp));
-    } else {
-        for (std::size_t axis = 0; axis < mndim; ++axis) {
-            MorphologyFootprint fp;
-            fp.iterations = 1;
-            fp.scipy_separable = true;
-            const std::ptrdiff_t s = static_cast<std::ptrdiff_t>(mstrides[axis]);
-            fp.offsets = {-s, 0, s};
-            plans.push_back(std::move(fp));
-        }
+        fp.offsets.resize(3 * rank);
+        fp.offsets[axis] = -1;
+        fp.offsets[2 * rank + axis] = 1;
     }
+    AlignedByteBuffer eroded;
+    eroded.resize(mask_view.n);
+    slimcv::morphology_into(mask_view.ptr, eroded.data(), to_pixel_type(mask_view.dtype), PixelType::boolean,
+                            mask_view.shape, plans, MorphologyOp::binary_erosion, MorphologyMode::minimum);
 
-    std::vector<std::uint8_t> eroded(mask_view.n, 0);
-    slimcv::morphology_into(mask_bool.data(), eroded.data(), PixelType::boolean, PixelType::boolean,
-                               mask_view.shape, plans, MorphologyOp::binary_erosion, MorphologyMode::minimum, 0.0);
-
-    // Broadcast eroded mask to out.shape and zero masked pixels.
-    const auto bstrides = broadcast_element_strides(mask_view.shape, out.shape);
-    const std::size_t n = out.numel();
-    const std::size_t ndim = out.shape.size();
-    std::vector<std::size_t> coord(ndim, 0);
-
-    if (out.dtype == WasmDType::Float32) {
-        float* dst = out.mut_ptr<float>();
+    const auto apply = [&](auto* dst) {
+        const auto* keep = eroded.data();
+        const std::size_t n = out.numel();
+        if (!broadcast) {
+            for (std::size_t i = 0; i < n; ++i) if (!keep[i]) dst[i] = 0;
+            return;
+        }
+        std::vector<std::size_t> coord(out.ndim(), 0);
+        std::ptrdiff_t offset = 0;
         for (std::size_t i = 0; i < n; ++i) {
-            std::ptrdiff_t m_off = 0;
-            for (std::size_t d = 0; d < ndim; ++d) m_off += static_cast<std::ptrdiff_t>(coord[d]) * bstrides[d];
-            if (eroded[static_cast<std::size_t>(m_off)] == 0) dst[i] = 0.0f;
-            for (std::size_t d = ndim; d-- > 0;) {
-                if (++coord[d] < out.shape[d]) break;
+            if (!keep[offset]) dst[i] = 0;
+            for (std::size_t d = out.ndim(); d-- > 0;) {
+                if (++coord[d] < out.shape[d]) {
+                    offset += bstrides[d];
+                    break;
+                }
                 coord[d] = 0;
+                offset -= static_cast<std::ptrdiff_t>(out.shape[d] - 1) * bstrides[d];
             }
         }
-    } else if (out.dtype == WasmDType::Float64) {
-        double* dst = out.mut_ptr<double>();
-        for (std::size_t i = 0; i < n; ++i) {
-            std::ptrdiff_t m_off = 0;
-            for (std::size_t d = 0; d < ndim; ++d) m_off += static_cast<std::ptrdiff_t>(coord[d]) * bstrides[d];
-            if (eroded[static_cast<std::size_t>(m_off)] == 0) dst[i] = 0.0;
-            for (std::size_t d = ndim; d-- > 0;) {
-                if (++coord[d] < out.shape[d]) break;
-                coord[d] = 0;
-            }
-        }
-    }
+    };
+    if (out.dtype == WasmDType::Float32) apply(out.mut_ptr<float>());
+    else apply(out.mut_ptr<double>());
 }
 
 std::ptrdiff_t map_border(std::ptrdiff_t x, std::size_t len, GaussianBorder mode) {
@@ -275,27 +243,42 @@ std::ptrdiff_t map_border(std::ptrdiff_t x, std::size_t len, GaussianBorder mode
     return (mode == GaussianBorder::reflect) ? (period - 1 - x) : (period - x);
 }
 
+// Eager filters also accept ranks beyond the image SDK's four spatial
+// axes. Smooth only the orthogonal axes, then difference the two faces.
+// Taking the derivative last keeps constant padding in input units.
 template <typename T>
-void convolve_1d_3tap(const T* src, T* dst, const std::vector<std::size_t>& shape, std::size_t axis,
-                      const std::array<double, 3>& w, GaussianBorder border, double cval) {
-    const std::size_t ndim = shape.size();
-    const auto strides = slimcv::wasm::c_element_strides(shape);
-    const std::size_t stride = strides[axis];
-    const std::size_t axis_len = shape[axis];
-    std::size_t total = 1;
-    for (std::size_t d : shape) total *= d;
-
-    for (std::size_t i = 0; i < total; ++i) {
-        const std::size_t coord = (i / stride) % axis_len;
-        double acc = 0.0;
-        for (int k = -1; k <= 1; ++k) {
-            const std::ptrdiff_t mapped = map_border(static_cast<std::ptrdiff_t>(coord) + k, axis_len, border);
-            const double val = (mapped < 0)
-                                   ? cval
-                                   : static_cast<double>(src[i + (mapped - static_cast<std::ptrdiff_t>(coord)) * static_cast<std::ptrdiff_t>(stride)]);
-            acc += val * w[static_cast<std::size_t>(k + 1)];
-        }
-        dst[i] = static_cast<T>(acc);
+void gradient_high_rank(const WasmInputView& img, T* dst, const std::array<double, 3>& smooth,
+                        int axis, GaussianBorder border, double cval) {
+    const std::size_t ndim = img.shape.size();
+    const auto strides = c_element_strides(img.shape);
+    std::vector<GaussianPass> passes(ndim - 1, GaussianPass{0, {smooth[0], smooth[1], smooth[2]}, border, cval});
+    WasmArray blurred(cpp_dtype<T>(), img.shape);
+    const auto* values = blurred.ptr<T>();
+    const int workers = slimcv::detail::active_workers(img.n);
+    for (std::size_t d = 0; d < ndim; ++d) {
+        if (axis >= 0 && d != static_cast<std::size_t>(axis)) continue;
+        for (std::size_t k = 0; k < passes.size(); ++k) passes[k].axis = k < d ? k : k + 1;
+        slimcv::gaussian_nd_into(img.ptr, blurred.bytes.data(), to_pixel_type(img.dtype),
+                                 to_pixel_type(blurred.dtype), img.shape, passes);
+        const auto stride = strides[d];
+        const auto length = img.shape[d];
+        slimcv::detail::partition(img.n, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const auto coord = (i / stride) % length;
+                const auto sample = [&](int delta) {
+                    const auto x = map_border(static_cast<std::ptrdiff_t>(coord) + delta, length, border);
+                    return x < 0 ? cval : static_cast<double>(values[i - coord * stride + std::size_t(x) * stride]);
+                };
+                const T component = static_cast<T>(sample(1) - sample(-1));
+                if (axis >= 0) dst[i] = component;
+                else if (d == 0) dst[i] = component * component;
+                else dst[i] += component * component;
+            }
+        });
+    }
+    if (axis < 0) {
+        const double norm = std::sqrt(static_cast<double>(ndim));
+        for (std::size_t i = 0; i < img.n; ++i) dst[i] = static_cast<T>(std::sqrt(dst[i]) / norm);
     }
 }
 
@@ -461,102 +444,89 @@ void compute_gabor_dims(double frequency, double theta, double bandwidth,
     width = 2 * x0 + 1;
 }
 
-template <typename InT, typename OutT>
-void gaussian_vertical_row(const InT* const* rows, OutT* dst, std::size_t w,
-                           const double* weights, std::size_t radius, double scale) {
-    const double cw = weights[radius] * scale;
-    std::size_t x = 0;
 #ifdef __wasm_simd128__
-    if constexpr (std::is_same_v<InT, double> && std::is_same_v<OutT, double>) {
-        const v128_t cw_v = wasm_f64x2_splat(cw);
-        const double* center_row = rows[radius];
-        for (; x + 4 <= w; x += 4) {
-            v128_t acc0 = wasm_f64x2_mul(wasm_v128_load(center_row + x), cw_v);
-            v128_t acc1 = wasm_f64x2_mul(wasm_v128_load(center_row + x + 2), cw_v);
-            for (std::size_t j = 0; j < radius; ++j) {
-                const v128_t wv = wasm_f64x2_splat(weights[j] * scale);
-                const double* lo_r = rows[j];
-                const double* hi_r = rows[2 * radius - j];
-                const v128_t s0 = wasm_f64x2_add(wasm_v128_load(lo_r + x), wasm_v128_load(hi_r + x));
-                const v128_t s1 = wasm_f64x2_add(wasm_v128_load(lo_r + x + 2), wasm_v128_load(hi_r + x + 2));
-                acc0 = wasm_f64x2_add(acc0, wasm_f64x2_mul(s0, wv));
-                acc1 = wasm_f64x2_add(acc1, wasm_f64x2_mul(s1, wv));
-            }
-            wasm_v128_store(dst + x, acc0);
-            wasm_v128_store(dst + x + 2, acc1);
+// Eight adjacent outputs share each weight and each pair of row addresses.
+// Accumulate in double even when the intermediate image is float32.
+using GaussianBlock = std::array<v128_t, 4>;
+
+inline GaussianBlock gaussian_widen(v128_t words) {
+    const v128_t lo = wasm_u32x4_extend_low_u16x8(words);
+    const v128_t hi = wasm_u32x4_extend_high_u16x8(words);
+    return {wasm_f64x2_convert_low_i32x4(lo),
+            wasm_f64x2_convert_low_i32x4(wasm_i32x4_shuffle(lo, lo, 2, 3, 0, 1)),
+            wasm_f64x2_convert_low_i32x4(hi),
+            wasm_f64x2_convert_low_i32x4(wasm_i32x4_shuffle(hi, hi, 2, 3, 0, 1))};
+}
+
+template <typename T>
+inline GaussianBlock gaussian_load(const T* p) {
+    if constexpr (std::is_same_v<T, std::uint8_t>) {
+        return gaussian_widen(wasm_u16x8_load8x8(p));
+    } else {
+        GaussianBlock block;
+        for (std::size_t i = 0; i < block.size(); ++i) {
+            if constexpr (std::is_same_v<T, float>)
+                block[i] = wasm_f64x2_promote_low_f32x4(wasm_v128_load64_zero(p + 2 * i));
+            else
+                block[i] = wasm_v128_load(p + 2 * i);
         }
-        for (; x + 2 <= w; x += 2) {
-            v128_t acc = wasm_f64x2_mul(wasm_v128_load(center_row + x), cw_v);
-            for (std::size_t j = 0; j < radius; ++j) {
-                const v128_t wv = wasm_f64x2_splat(weights[j] * scale);
-                const v128_t s = wasm_f64x2_add(wasm_v128_load(rows[j] + x),
-                                                wasm_v128_load(rows[2 * radius - j] + x));
-                acc = wasm_f64x2_add(acc, wasm_f64x2_mul(s, wv));
-            }
-            wasm_v128_store(dst + x, acc);
+        return block;
+    }
+}
+
+template <typename T>
+inline GaussianBlock gaussian_pair(const T* a, const T* b) {
+    if constexpr (std::is_same_v<T, std::uint8_t>) {
+        // Byte sums are exact in 16 bits. Widen once, after addition.
+        return gaussian_widen(wasm_i16x8_add(wasm_u16x8_load8x8(a), wasm_u16x8_load8x8(b)));
+    } else {
+        auto left = gaussian_load(a);
+        const auto right = gaussian_load(b);
+        for (std::size_t i = 0; i < left.size(); ++i) left[i] = wasm_f64x2_add(left[i], right[i]);
+        return left;
+    }
+}
+
+template <typename T>
+inline void gaussian_store(T* dst, const GaussianBlock& block) {
+    if constexpr (std::is_same_v<T, float>) {
+        for (std::size_t i = 0; i < block.size(); i += 2) {
+            const auto lo = wasm_f32x4_demote_f64x2_zero(block[i]);
+            const auto hi = wasm_f32x4_demote_f64x2_zero(block[i + 1]);
+            wasm_v128_store(dst + 2 * i, wasm_i32x4_shuffle(lo, hi, 0, 1, 4, 5));
         }
-    } else if constexpr (std::is_same_v<InT, float> && std::is_same_v<OutT, float>) {
-        const v128_t cw_v = wasm_f64x2_splat(cw);
-        const float* center_row = rows[radius];
-        for (; x + 4 <= w; x += 4) {
-            const v128_t c4 = wasm_v128_load(center_row + x);
-            v128_t acc0 = wasm_f64x2_mul(wasm_f64x2_promote_low_f32x4(c4), cw_v);
-            v128_t acc1 = wasm_f64x2_mul(
-                wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(c4, c4, 2, 3, 2, 3)), cw_v);
-            for (std::size_t j = 0; j < radius; ++j) {
-                const v128_t wv = wasm_f64x2_splat(weights[j] * scale);
-                const v128_t l4 = wasm_v128_load(rows[j] + x);
-                const v128_t r4 = wasm_v128_load(rows[2 * radius - j] + x);
-                const v128_t s0 = wasm_f64x2_add(wasm_f64x2_promote_low_f32x4(l4),
-                                                 wasm_f64x2_promote_low_f32x4(r4));
-                const v128_t s1 = wasm_f64x2_add(
-                    wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(l4, l4, 2, 3, 2, 3)),
-                    wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(r4, r4, 2, 3, 2, 3)));
-                acc0 = wasm_f64x2_add(acc0, wasm_f64x2_mul(s0, wv));
-                acc1 = wasm_f64x2_add(acc1, wasm_f64x2_mul(s1, wv));
-            }
-            const v128_t d0 = wasm_f32x4_demote_f64x2_zero(acc0);
-            const v128_t d1 = wasm_f32x4_demote_f64x2_zero(acc1);
-            wasm_v128_store(dst + x, wasm_i32x4_shuffle(d0, d1, 0, 1, 4, 5));
+    } else {
+        for (std::size_t i = 0; i < block.size(); ++i) wasm_v128_store(dst + 2 * i, block[i]);
+    }
+}
+#endif
+
+// tap(k, x) addresses the first pixel of tap k. Direct loads avoid shifting
+// overlapping windows through shuffles on every horizontal filter step.
+template <typename OutT, typename Tap>
+void gaussian_span(OutT* dst, std::size_t begin, std::size_t end,
+                   const double* weights, std::size_t radius, double scale, Tap tap) {
+    const double cw = weights[radius] * scale;
+    std::size_t x = begin;
+#ifdef __wasm_simd128__
+    const v128_t center = wasm_f64x2_splat(cw);
+    for (; x + 8 <= end; x += 8) {
+        auto acc = gaussian_load(tap(radius, x));
+        for (auto& v : acc) v = wasm_f64x2_mul(v, center);
+        for (std::size_t j = 0; j < radius; ++j) {
+            const v128_t weight = wasm_f64x2_splat(weights[j] * scale);
+            const auto pair = gaussian_pair(tap(j, x), tap(2 * radius - j, x));
+            for (std::size_t i = 0; i < acc.size(); ++i)
+                acc[i] = wasm_f64x2_add(acc[i], wasm_f64x2_mul(pair[i], weight));
         }
-    } else if constexpr (std::is_same_v<InT, std::uint8_t> &&
-                         (std::is_same_v<OutT, double> || std::is_same_v<OutT, float>)) {
-        const v128_t cw_v = wasm_f64x2_splat(cw);
-        const std::uint8_t* center_row = rows[radius];
-        auto u8x4_lo = [](const std::uint8_t* p, v128_t& f0, v128_t& f1) {
-            const v128_t i32 = wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(p)));
-            f0 = wasm_f64x2_convert_low_i32x4(i32);
-            f1 = wasm_f64x2_convert_low_i32x4(wasm_i32x4_shuffle(i32, i32, 2, 3, 2, 3));
-        };
-        for (; x + 4 <= w; x += 4) {
-            v128_t c0, c1;
-            u8x4_lo(center_row + x, c0, c1);
-            v128_t acc0 = wasm_f64x2_mul(c0, cw_v);
-            v128_t acc1 = wasm_f64x2_mul(c1, cw_v);
-            for (std::size_t j = 0; j < radius; ++j) {
-                const v128_t wv = wasm_f64x2_splat(weights[j] * scale);
-                v128_t l0, l1, r0, r1;
-                u8x4_lo(rows[j] + x, l0, l1);
-                u8x4_lo(rows[2 * radius - j] + x, r0, r1);
-                acc0 = wasm_f64x2_add(acc0, wasm_f64x2_mul(wasm_f64x2_add(l0, r0), wv));
-                acc1 = wasm_f64x2_add(acc1, wasm_f64x2_mul(wasm_f64x2_add(l1, r1), wv));
-            }
-            if constexpr (std::is_same_v<OutT, double>) {
-                wasm_v128_store(dst + x, acc0);
-                wasm_v128_store(dst + x + 2, acc1);
-            } else {
-                const v128_t d0 = wasm_f32x4_demote_f64x2_zero(acc0);
-                const v128_t d1 = wasm_f32x4_demote_f64x2_zero(acc1);
-                wasm_v128_store(dst + x, wasm_i32x4_shuffle(d0, d1, 0, 1, 4, 5));
-            }
-        }
+        gaussian_store(dst + x, acc);
     }
 #endif
-    for (; x < w; ++x) {
-        double sum = static_cast<double>(rows[radius][x]) * cw;
+    for (; x < end; ++x) {
+        double sum = static_cast<double>(*tap(radius, x)) * cw;
         for (std::size_t j = 0; j < radius; ++j) {
-            const double a = static_cast<double>(rows[j][x]);
-            const double b = static_cast<double>(rows[2 * radius - j][x]);
+            const double a = *tap(j, x);
+            const double b = *tap(2 * radius - j, x);
             sum += (a + b) * (weights[j] * scale);
         }
         dst[x] = static_cast<OutT>(sum);
@@ -589,108 +559,20 @@ void gaussian_horizontal_row(const InT* src, OutT* dst, std::size_t w,
         return;
     }
     for (std::size_t x = 0; x < left; ++x) border_px(x);
-
-    std::size_t x = left;
-#ifdef __wasm_simd128__
-    if constexpr (std::is_same_v<InT, double> && std::is_same_v<OutT, double>) {
-        const v128_t cw_v = wasm_f64x2_splat(cw);
-        for (; x + 4 <= right; x += 4) {
-            v128_t acc0 = wasm_f64x2_mul(wasm_v128_load(src + x), cw_v);
-            v128_t acc1 = wasm_f64x2_mul(wasm_v128_load(src + x + 2), cw_v);
-            v128_t l0 = wasm_v128_load(src + x - radius);
-            v128_t l1 = wasm_v128_load(src + x + 2 - radius);
-            v128_t r0 = wasm_v128_load(src + x + radius);
-            v128_t r1 = wasm_v128_load(src + x + 2 + radius);
-
-            // Step inward from the outermost pair to preserve the accumulation order.
-            for (std::size_t d = 1; d <= radius; ++d) {
-                const v128_t wv = wasm_f64x2_splat(weights[d - 1] * scale);
-                acc0 = wasm_f64x2_add(acc0, wasm_f64x2_mul(wasm_f64x2_add(l0, r0), wv));
-                acc1 = wasm_f64x2_add(acc1, wasm_f64x2_mul(wasm_f64x2_add(l1, r1), wv));
-                if (d < radius) {
-                    const std::size_t offset = radius - d + 1;
-                    const v128_t next_l = wasm_v128_load64_zero(src + x + 4 - offset);
-                    const v128_t next_r = wasm_v128_load64_zero(src + x + offset - 1);
-                    l0 = wasm_i64x2_shuffle(l0, l1, 1, 2);
-                    l1 = wasm_i64x2_shuffle(l1, next_l, 1, 2);
-                    r1 = wasm_i64x2_shuffle(r0, r1, 1, 2);
-                    r0 = wasm_i64x2_shuffle(next_r, r0, 0, 2);
-                }
-            }
-            wasm_v128_store(dst + x, acc0);
-            wasm_v128_store(dst + x + 2, acc1);
-        }
-        for (; x + 2 <= right; x += 2) {
-            v128_t acc = wasm_f64x2_mul(wasm_v128_load(src + x), cw_v);
-            v128_t l = wasm_v128_load(src + x - radius);
-            v128_t r = wasm_v128_load(src + x + radius);
-            for (std::size_t d = 1; d <= radius; ++d) {
-                const v128_t wv = wasm_f64x2_splat(weights[d - 1] * scale);
-                acc = wasm_f64x2_add(acc, wasm_f64x2_mul(wasm_f64x2_add(l, r), wv));
-                if (d < radius) {
-                    const std::size_t offset = radius - d + 1;
-                    const v128_t next_l = wasm_v128_load64_zero(src + x + 2 - offset);
-                    const v128_t next_r = wasm_v128_load64_zero(src + x + offset - 1);
-                    l = wasm_i64x2_shuffle(l, next_l, 1, 2);
-                    r = wasm_i64x2_shuffle(next_r, r, 0, 2);
-                }
-            }
-            wasm_v128_store(dst + x, acc);
-        }
-    } else if constexpr (std::is_same_v<InT, float> && std::is_same_v<OutT, float>) {
-        const v128_t cw_v = wasm_f64x2_splat(cw);
-        for (; x + 4 <= right; x += 4) {
-            const v128_t c4 = wasm_v128_load(src + x);
-            v128_t acc0 = wasm_f64x2_mul(wasm_f64x2_promote_low_f32x4(c4), cw_v);
-            v128_t acc1 = wasm_f64x2_mul(
-                wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(c4, c4, 2, 3, 2, 3)), cw_v);
-            v128_t l4 = wasm_v128_load(src + x - radius);
-            v128_t r4 = wasm_v128_load(src + x + radius);
-            for (std::size_t d = 1; d <= radius; ++d) {
-                const v128_t wv = wasm_f64x2_splat(weights[d - 1] * scale);
-                const v128_t s0 = wasm_f64x2_add(
-                    wasm_f64x2_promote_low_f32x4(l4),
-                    wasm_f64x2_promote_low_f32x4(r4));
-                const v128_t s1 = wasm_f64x2_add(
-                    wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(l4, l4, 2, 3, 2, 3)),
-                    wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(r4, r4, 2, 3, 2, 3)));
-                acc0 = wasm_f64x2_add(acc0, wasm_f64x2_mul(s0, wv));
-                acc1 = wasm_f64x2_add(acc1, wasm_f64x2_mul(s1, wv));
-                if (d < radius) {
-                    const std::size_t offset = radius - d + 1;
-                    const v128_t next_l = wasm_v128_load32_zero(src + x + 4 - offset);
-                    const v128_t next_r = wasm_v128_load32_zero(src + x + offset - 1);
-                    l4 = wasm_i32x4_shuffle(l4, next_l, 1, 2, 3, 4);
-                    r4 = wasm_i32x4_shuffle(next_r, r4, 0, 4, 5, 6);
-                }
-            }
-            const v128_t d0 = wasm_f32x4_demote_f64x2_zero(acc0);
-            const v128_t d1 = wasm_f32x4_demote_f64x2_zero(acc1);
-            wasm_v128_store(dst + x, wasm_i32x4_shuffle(d0, d1, 0, 1, 4, 5));
-        }
-    }
-#endif
-    for (; x < right; ++x) {
-        double sum = static_cast<double>(src[x]) * cw;
-        for (std::size_t j = 0; j < radius; ++j) {
-            const std::size_t d = radius - j;
-            const double a = static_cast<double>(src[x - d]);
-            const double b = static_cast<double>(src[x + d]);
-            sum += (a + b) * (weights[j] * scale);
-        }
-        dst[x] = static_cast<OutT>(sum);
-    }
-    for (std::size_t x2 = right; x2 < w; ++x2) border_px(x2);
+    gaussian_span(dst, left, right, weights, radius, scale,
+                  [=](std::size_t k, std::size_t x) { return src + (x - radius + k); });
+    for (std::size_t x = right; x < w; ++x) border_px(x);
 }
 
 template <typename InT, typename OutT>
 void run_gaussian_2d_typed(const InT* src, OutT* dst, std::size_t h, std::size_t w,
                            const double* sigmas, const GaussianBorder* borders,
                            double cval, double truncate, double scale) {
-    const bool do0 = (sigmas[0] > 1e-15);
-    const bool do1 = (sigmas[1] > 1e-15);
-    const std::vector<double> w0 = do0 ? gaussian_weights(sigmas[0], truncate) : std::vector<double>{1.0};
-    const std::vector<double> w1 = do1 ? gaussian_weights(sigmas[1], truncate) : std::vector<double>{1.0};
+    const bool same_sigma = sigmas[0] == sigmas[1];
+    const auto w0 = sigmas[0] > 1e-15 ? gaussian_weights(sigmas[0], truncate) : std::vector<double>{};
+    const auto horizontal = !same_sigma && sigmas[1] > 1e-15
+        ? gaussian_weights(sigmas[1], truncate) : std::vector<double>{};
+    const auto& w1 = same_sigma ? w0 : horizontal;
     const std::size_t r0 = w0.size() / 2;
     const std::size_t r1 = w1.size() / 2;
     const std::size_t count = h * w;
@@ -714,22 +596,7 @@ void run_gaussian_2d_typed(const InT* src, OutT* dst, std::size_t h, std::size_t
         const_row.assign(w, static_cast<InT>(cval));
     }
 
-    if (r0 > 0 && r1 == 0) {
-        slimcv::detail::partition(h, workers, [&](std::size_t y_b, std::size_t y_e, std::size_t) {
-            thread_local std::vector<const InT*> row_ptrs;
-            row_ptrs.resize(2 * r0 + 1);
-            for (std::size_t y = y_b; y < y_e; ++y) {
-                for (std::size_t k = 0; k < 2 * r0 + 1; ++k) {
-                    const std::ptrdiff_t sy = map_border(static_cast<std::ptrdiff_t>(y) + static_cast<std::ptrdiff_t>(k) - static_cast<std::ptrdiff_t>(r0), h, borders[0]);
-                    row_ptrs[k] = (sy < 0) ? const_row.data() : (src + static_cast<std::size_t>(sy) * w);
-                }
-                gaussian_vertical_row(row_ptrs.data(), dst + y * w, w, w0.data(), r0, scale);
-            }
-        });
-        return;
-    }
-
-    if (r0 == 0 && r1 > 0) {
+    if (r0 == 0) {
         slimcv::detail::partition(h, workers, [&](std::size_t y_b, std::size_t y_e, std::size_t) {
             for (std::size_t y = y_b; y < y_e; ++y) {
                 gaussian_horizontal_row(src + y * w, dst + y * w, w, w1.data(), r1, borders[1], cval, scale);
@@ -738,39 +605,52 @@ void run_gaussian_2d_typed(const InT* src, OutT* dst, std::size_t h, std::size_t
         return;
     }
 
-    // Both axes active: strip-fused Vertical (axis 0) -> L2-resident strip -> Horizontal (axis 1).
-    // Uses OutT as the intermediate strip type, matching gaussian_nd_into precision.
-    const std::size_t strip_rows = std::max<std::size_t>(
-        1, std::min<std::size_t>(16, (65536 / sizeof(OutT)) / std::max<std::size_t>(1, w)));
+    // The horizontal pass needs just one rounded vertical row per worker.
+    // Pad it once rather than remapping each border tap. A double cval must
+    // not be rounded through a float32 halo, even with float32 output.
+    const bool exact_halo = std::is_same_v<OutT, double> || borders[1] != GaussianBorder::constant || cval == 0.0;
+    const std::size_t pad = exact_halo && w > 2 * r1 ? r1 : 0;
     slimcv::detail::partition(h, workers, [&](std::size_t y_b, std::size_t y_e, std::size_t) {
-        thread_local std::vector<const InT*> row_ptrs;
-        row_ptrs.resize(2 * r0 + 1);
-        thread_local AlignedByteBuffer strip_buf;
-        strip_buf.clear();
-        strip_buf.resize(strip_rows * w * sizeof(OutT));
-        OutT* strip = reinterpret_cast<OutT*>(strip_buf.data());
-        for (std::size_t y0 = y_b; y0 < y_e; y0 += strip_rows) {
-            const std::size_t y1 = std::min(y_e, y0 + strip_rows);
-            const std::size_t nr = y1 - y0;
-            for (std::size_t r = 0; r < nr; ++r) {
-                const std::size_t y = y0 + r;
-                for (std::size_t k = 0; k < 2 * r0 + 1; ++k) {
-                    const std::ptrdiff_t sy = map_border(static_cast<std::ptrdiff_t>(y) + static_cast<std::ptrdiff_t>(k) - static_cast<std::ptrdiff_t>(r0), h, borders[0]);
-                    row_ptrs[k] = (sy < 0) ? const_row.data() : (src + static_cast<std::size_t>(sy) * w);
-                }
-                gaussian_vertical_row(row_ptrs.data(), strip + r * w, w, w0.data(), r0, scale);
+        thread_local std::vector<const InT*> rows;
+        rows.resize(2 * r0 + 1);
+        thread_local AlignedByteBuffer scratch;
+        OutT* row = nullptr;
+        if (r1) {
+            scratch.clear();
+            scratch.resize((w + 2 * pad) * sizeof(OutT));
+            row = reinterpret_cast<OutT*>(scratch.data()) + pad;
+        }
+        for (std::size_t y = y_b; y < y_e; ++y) {
+            for (std::size_t k = 0; k < rows.size(); ++k) {
+                const auto sy = map_border(static_cast<std::ptrdiff_t>(y + k) - static_cast<std::ptrdiff_t>(r0),
+                                           h, borders[0]);
+                rows[k] = sy < 0 ? const_row.data() : src + static_cast<std::size_t>(sy) * w;
             }
-            for (std::size_t r = 0; r < nr; ++r) {
-                gaussian_horizontal_row(strip + r * w, dst + (y0 + r) * w, w, w1.data(), r1, borders[1], cval, 1.0);
+            auto* out = dst + y * w;
+            gaussian_span(r1 ? row : out, 0, w, w0.data(), r0, scale,
+                          [ptrs = rows.data()](std::size_t k, std::size_t x) { return ptrs[k] + x; });
+            if (pad) {
+                auto extend = [&](std::ptrdiff_t x) {
+                    const auto sx = map_border(x, w, borders[1]);
+                    row[x] = sx < 0 ? static_cast<OutT>(cval) : row[sx];
+                };
+                for (std::size_t j = 0; j < pad; ++j) {
+                    extend(-1 - static_cast<std::ptrdiff_t>(j));
+                    extend(static_cast<std::ptrdiff_t>(w + j));
+                }
+                gaussian_span(out, 0, w, w1.data(), r1, 1.0,
+                              [=](std::size_t k, std::size_t x) { return row - pad + (x + k); });
+            } else if (r1) {
+                gaussian_horizontal_row(row, out, w, w1.data(), r1, borders[1], cval, 1.0);
             }
         }
     });
 }
 
 bool try_gaussian_2d_fast(const void* img_ptr, WasmDType img_dt,
-                          const std::vector<std::size_t>& shape,
-                          const std::vector<double>& sigmas,
-                          const std::vector<GaussianBorder>& borders,
+                          std::span<const std::size_t> shape,
+                          std::span<const double> sigmas,
+                          std::span<const GaussianBorder> borders,
                           double cval, bool preserve_range, double truncate,
                           void* out_ptr, WasmDType out_dt) {
     if (shape.size() != 2 || shape[0] == 0 || shape[1] == 0) return false;
@@ -1236,6 +1116,32 @@ WasmArray filters_gaussian(std::uintptr_t img_ptr, int img_dtype_code, const std
         return out;
     }
 
+    // Match the image SDK's shared kernel and pass order on uniform spatial
+    // inputs. Per-axis parameters, channel exclusions and casts stay below.
+    const auto uniform = [](const auto& values) {
+        return std::all_of(values.begin() + 1, values.end(),
+                           [&](auto value) { return value == values.front(); });
+    };
+    if (ndim != 2 && ndim >= 1 && ndim <= 4 && img.n && uniform(sigmas) && uniform(borders) &&
+        (borders.front() == GaussianBorder::nearest || borders.front() == GaussianBorder::reflect)) {
+        const auto border = borders.front() == GaussianBorder::nearest ? Border::nearest : Border::reflect;
+        if (img.dtype == WasmDType::UInt8 && target_dt == WasmDType::Float64) {
+            slimcv::gaussian_into(img.as_typed<std::uint8_t>(), out.mut_ptr<double>(), img.shape,
+                                  sigmas.front(), border, truncate, preserve_range);
+            return out;
+        }
+        if (img.dtype == target_dt) {
+            if (target_dt == WasmDType::Float32) {
+                slimcv::gaussian_into(img.as_typed<float>(), out.mut_ptr<float>(), img.shape,
+                                      sigmas.front(), border, truncate);
+            } else {
+                slimcv::gaussian_into(img.as_typed<double>(), out.mut_ptr<double>(), img.shape,
+                                      sigmas.front(), border, truncate);
+            }
+            return out;
+        }
+    }
+
     std::vector<GaussianPass> passes;
     for (std::size_t axis = 0; axis < ndim; ++axis) {
         if (sigmas[axis] <= 1e-15) continue;
@@ -1408,10 +1314,13 @@ WasmArray filters_edge_gradient(std::uintptr_t img_ptr, int img_dtype_code, cons
         throw std::invalid_argument("Unknown edge filter: " + filter_name);
     }
 
+    const auto border = parse_gaussian_border(mode_str);
+    const auto source = to_pixel_type(img.dtype);
     const WasmDType out_dt = (img.dtype == WasmDType::Float32) ? WasmDType::Float32 : WasmDType::Float64;
     WasmArray out(out_dt, img.shape);
+    if (img.n == 0) return out;
 
-    if (ndim == 2 && mode_str == "reflect" && img.shape[0] > 0 && img.shape[1] > 0) {
+    if (ndim == 2 && border == GaussianBorder::reflect) {
         const std::size_t h = img.shape[0];
         const std::size_t w = img.shape[1];
         const double outer = smooth_w[0];
@@ -1424,66 +1333,15 @@ WasmArray filters_edge_gradient(std::uintptr_t img_ptr, int img_dtype_code, cons
             edge_gradient_2d_simd(img.as_typed<double>(), out.mut_ptr<double>(), h, w, outer, center, axis);
         } else {
             WasmArray converted(WasmDType::Float64, img.shape);
-            slimcv::convert_into(img.ptr, converted.bytes.data(), img.n, to_pixel_type(img.dtype), PixelType::float64);
+            slimcv::convert_into(img.ptr, converted.bytes.data(), img.n, source, PixelType::float64);
             edge_gradient_2d_simd(converted.ptr<double>(), out.mut_ptr<double>(), h, w, outer, center, axis);
         }
+    } else if (ndim <= 4) {
+        slimcv::gradient_nd_into(img.ptr, out.bytes.data(), source, img.shape, filter, axis, border, cval);
+    } else if (out_dt == WasmDType::Float32) {
+        gradient_high_rank(img, out.mut_ptr<float>(), smooth_w, axis, border, cval);
     } else {
-        const GaussianBorder border = parse_gaussian_border(mode_str);
-        WasmArray work(out_dt, img.shape);
-        slimcv::convert_into(img.ptr, work.bytes.data(), img.n, to_pixel_type(img.dtype), to_pixel_type(out_dt));
-        const std::array<double, 3> deriv_w = {0.5, 0.0, -0.5}; // cross-correlation with [-0.5, 0, 0.5] -> reversed [0.5, 0, -0.5]? Wait: derivative is (f(x+1) - f(x-1)) / 2!
-        // With k = -1..+1: src[i + k] * w[k+1] = src[i-1]*(-0.5) + src[i+1]*(0.5).
-        const std::array<double, 3> deriv_corr = {-0.5, 0.0, 0.5};
-        (void)deriv_w;
-
-        auto run_axis = [&](std::size_t d_axis, WasmArray& dst) {
-            WasmArray tmp_a(out_dt, img.shape);
-            WasmArray tmp_b(out_dt, img.shape);
-            if (out_dt == WasmDType::Float32) {
-                std::memcpy(tmp_a.bytes.data(), work.bytes.data(), work.bytes.size());
-                for (std::size_t ax = 0; ax < ndim; ++ax) {
-                    const auto& w = (ax == d_axis) ? deriv_corr : smooth_w;
-                    convolve_1d_3tap(tmp_a.ptr<float>(), tmp_b.mut_ptr<float>(), img.shape, ax, w, border, cval);
-                    std::swap(tmp_a.bytes, tmp_b.bytes);
-                }
-                std::memcpy(dst.bytes.data(), tmp_a.bytes.data(), dst.bytes.size());
-            } else {
-                std::memcpy(tmp_a.bytes.data(), work.bytes.data(), work.bytes.size());
-                for (std::size_t ax = 0; ax < ndim; ++ax) {
-                    const auto& w = (ax == d_axis) ? deriv_corr : smooth_w;
-                    convolve_1d_3tap(tmp_a.ptr<double>(), tmp_b.mut_ptr<double>(), img.shape, ax, w, border, cval);
-                    std::swap(tmp_a.bytes, tmp_b.bytes);
-                }
-                std::memcpy(dst.bytes.data(), tmp_a.bytes.data(), dst.bytes.size());
-            }
-        };
-
-        if (axis >= 0) {
-            run_axis(static_cast<std::size_t>(axis), out);
-        } else {
-            std::memset(out.bytes.data(), 0, out.bytes.size());
-            WasmArray grad(out_dt, img.shape);
-            const double norm = std::sqrt(static_cast<double>(ndim));
-            for (std::size_t d_axis = 0; d_axis < ndim; ++d_axis) {
-                run_axis(d_axis, grad);
-                if (out_dt == WasmDType::Float32) {
-                    float* dst = out.mut_ptr<float>();
-                    const float* g = grad.ptr<float>();
-                    for (std::size_t i = 0; i < img.n; ++i) dst[i] += g[i] * g[i];
-                } else {
-                    double* dst = out.mut_ptr<double>();
-                    const double* g = grad.ptr<double>();
-                    for (std::size_t i = 0; i < img.n; ++i) dst[i] += g[i] * g[i];
-                }
-            }
-            if (out_dt == WasmDType::Float32) {
-                float* dst = out.mut_ptr<float>();
-                for (std::size_t i = 0; i < img.n; ++i) dst[i] = static_cast<float>(std::sqrt(dst[i]) / norm);
-            } else {
-                double* dst = out.mut_ptr<double>();
-                for (std::size_t i = 0; i < img.n; ++i) dst[i] = std::sqrt(dst[i]) / norm;
-            }
-        }
+        gradient_high_rank(img, out.mut_ptr<double>(), smooth_w, axis, border, cval);
     }
 
     if (has_mask) {
@@ -2546,9 +2404,9 @@ int gaussian_2d_raw(const void* src, WasmDType dt, std::size_t h, std::size_t w,
     if (target_dt != WasmDType::Float32 && target_dt != WasmDType::Float64) {
         return -2;
     }
-    const std::vector<std::size_t> shape{h, w};
-    const std::vector<double> sigmas{sr, sc};
-    const std::vector<GaussianBorder> borders{border, border};
+    const std::array shape{h, w};
+    const std::array sigmas{sr, sc};
+    const std::array borders{border, border};
     return slimcv::wasm::filters::try_gaussian_2d_fast(
                src, dt, shape, sigmas, borders, cval, preserve_range, truncate, dst, target_dt)
                ? 0

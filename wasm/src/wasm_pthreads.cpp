@@ -299,6 +299,7 @@ void wasm_parallel_partition_raw(std::size_t length, int threads, PartitionThunk
         thunk(ctx, std::size_t{0}, length, std::size_t{0});
         return;
     }
+    threads = WorkerScope::constrain(threads);
     const int team = static_cast<int>(std::min<std::size_t>(
         static_cast<std::size_t>(std::min(threads, kMaxTeamSize)),
         length));

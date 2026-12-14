@@ -85,16 +85,6 @@ function makeCSRMatrix(
   };
 }
 
-function extractChannel2D(arr: NDArray, chIndex: number, nCh: number): NDArray {
-  const [h, w] = arr.shape;
-  const n = h * w;
-  const buf = allocTypedArray(arr.dtype, n);
-  for (let i = 0; i < n; ++i) {
-    (buf as any)[i] = (arr.data as any)[i * nCh + chIndex];
-  }
-  return new NDArray(buf, [h, w], arr.dtype);
-}
-
 export function createMetricsModule(mod: SlimCVWasmModule) {
   function mean_squared_error(image0: ArrayInput, image1: ArrayInput): number {
     try {
@@ -238,7 +228,7 @@ export function createMetricsModule(mod: SlimCVWasmModule) {
     const sharesInputBuffer = (x: NDArray, y: NDArray): boolean =>
       x === y || (x.data === y.data && x.dtype === y.dtype && sameShape(x, y));
 
-    const run2D = (x: NDArray, y: NDArray) => {
+    const runChannel = (x: NDArray, y: NDArray) => {
       const sameBuf = sharesInputBuffer(x, y);
       const res = withInputBuffer(mod, x, (p0, dt0, sh0) => {
         const run = (p1: typeof p0, dt1: typeof dt0, sh1: typeof sh0) =>
@@ -261,50 +251,50 @@ export function createMetricsModule(mod: SlimCVWasmModule) {
 
     try {
       if (channelAxis === null || channelAxis === undefined) {
-        const { score, gradArr, fullArr } = run2D(a1, a2);
+        const { score, gradArr, fullArr } = runChannel(a1, a2);
         if (gradient && full) return [score, gradArr!, fullArr!];
         if (gradient) return [score, gradArr!];
         if (full) return [score, fullArr!];
         return score;
       }
 
-      const normAxis = resolveChannelAxis(channelAxis, a1.ndim);
-      const channelsLast = normAxis === a1.ndim - 1;
-      const m1 = channelsLast ? a1 : a1.moveaxis(normAxis, -1);
-      const m2 = sharesInputBuffer(a1, a2) ? m1 : channelsLast ? a2 : a2.moveaxis(normAxis, -1);
-      if (m1.ndim !== 3) {
-        throw new Error('structural_similarity with channel_axis expects 3D (H, W, C) images');
+      const axis = resolveChannelAxis(channelAxis, a1.ndim);
+      if (!Number.isInteger(axis) || a1.ndim < 2 || a1.ndim > 5) {
+        throw new Error('structural_similarity expects 1 to 4 spatial dimensions and a channel axis');
       }
-      const [h, w, nch] = m1.shape;
-      if (nch <= 0) {
-        throw new Error('channel_axis must have at least 1 channel');
-      }
-
+      const nch = a1.shape[axis];
+      if (nch <= 0) throw new Error('channel_axis must have at least 1 channel');
+      const shape = a1.shape.filter((_, i) => i !== axis);
+      const pixels = a1.size / nch;
+      const stride = a1.shape.slice(axis + 1).reduce((a, b) => a * b, 1);
+      const c1 = new NDArray(allocTypedArray(a1.dtype, pixels), shape, a1.dtype);
+      const c2 = sharesInputBuffer(a1, a2) ? c1 : new NDArray(allocTypedArray(a2.dtype, pixels), shape, a2.dtype);
+      const gradData = gradient ? NDArray.zeros(a1.shape) : null;
+      const fullData = full ? NDArray.zeros(a1.shape) : null;
       let scoreSum = 0;
-      const gradData = gradient ? new Float64Array(h * w * nch) : null;
-      const fullData = full ? new Float64Array(h * w * nch) : null;
       for (let ch = 0; ch < nch; ++ch) {
-        const c1 = extractChannel2D(m1, ch, nch);
-        const c2 = m1 === m2 ? c1 : extractChannel2D(m2, ch, nch);
-        const { score, gradArr, fullArr } = run2D(c1, c2);
-        scoreSum += score;
-        if (gradData && gradArr) {
-          const g = gradArr.data as Float64Array;
-          for (let i = 0; i < h * w; ++i) gradData[i * nch + ch] = g[i];
+        for (let start = 0; start < pixels; start += stride) {
+          const base = start * nch + ch * stride;
+          for (let j = 0; j < stride; ++j) {
+            c1.data[start + j] = a1.data[base + j];
+            if (c2 !== c1) c2.data[start + j] = a2.data[base + j];
+          }
         }
-        if (fullData && fullArr) {
-          const f = fullArr.data as Float64Array;
-          for (let i = 0; i < h * w; ++i) fullData[i * nch + ch] = f[i];
+        const { score, gradArr, fullArr } = runChannel(c1, c2);
+        scoreSum += score;
+        if (!gradData && !fullData) continue;
+        for (let start = 0; start < pixels; start += stride) {
+          const base = start * nch + ch * stride;
+          for (let j = 0; j < stride; ++j) {
+            if (gradData && gradArr) gradData.data[base + j] = gradArr.data[start + j];
+            if (fullData && fullArr) fullData.data[base + j] = fullArr.data[start + j];
+          }
         }
       }
       const meanScore = scoreSum / nch;
-      const restore = (buf: Float64Array): NDArray => {
-        const arr = new NDArray(buf, [h, w, nch], 'float64');
-        return channelsLast ? arr : arr.moveaxis(-1, normAxis);
-      };
-      if (gradient && full) return [meanScore, restore(gradData!), restore(fullData!)];
-      if (gradient) return [meanScore, restore(gradData!)];
-      if (full) return [meanScore, restore(fullData!)];
+      if (gradData && fullData) return [meanScore, gradData, fullData];
+      if (gradData) return [meanScore, gradData];
+      if (fullData) return [meanScore, fullData];
       return meanScore;
     } catch (err) {
       throw translateWasmError(mod, err);

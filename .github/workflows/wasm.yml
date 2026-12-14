@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'wasm/**'
+      - 'cmake/**'
       - 'src/**'
       - 'include/**'
       - 'third_party/pocketfft/**'
@@ -16,6 +17,7 @@ on:
     branches: [main]
     paths:
       - 'wasm/**'
+      - 'cmake/**'
       - 'src/**'
       - 'include/**'
       - 'third_party/pocketfft/**'
@@ -39,7 +41,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Read the pinned emsdk version
         id: emsdk
-        run: echo "version=$(cat emsdk-version.txt)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(tr -d '\r\n' < emsdk-version.txt)" >> "$GITHUB_OUTPUT"
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: ${{ steps.emsdk.outputs.version }}
@@ -54,9 +56,8 @@ jobs:
           SLIMCV_WASM_BUILD_DIR: /tmp/slimcv-wasm-build
         run: bash scripts/build.sh
       - run: node scripts/verify_api_completeness.mjs
+      - run: npm run test:unit
       - run: npm test
-      - run: node --test test/ndarray.test.mjs test/contingency.test.mjs test/memory-growth.test.mjs
-      - run: node test/test_pthread_guard.mjs
       - name: Smoke test the packed npm package
         run: |
           package_dir=$(mktemp -d)

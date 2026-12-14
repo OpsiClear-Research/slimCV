@@ -6,6 +6,7 @@ import {
   callRawArrayOp,
   codeToDType,
   dtypeToCode,
+  inferDType,
   readOutputArray,
   readOutputArrayList,
   toVecDouble,
@@ -89,6 +90,40 @@ function resolveSigmasFromRange(
     return out;
   }
   return normalizeSigmasArg(sigmas);
+}
+
+type RankTarget = NDArray | DTypeName | null;
+type RankArgument<Extra = object> = RankTarget | (Extra & {
+  out?: RankTarget;
+  mask?: ArrayLikeInput | null;
+  shift_x?: number;
+  shift_y?: number;
+});
+
+function checkRankLayout(arr: NDArray): void {
+  const { shape, strides, data, dtype } = arr;
+  let size = 1;
+  for (let axis = shape.length - 1; axis >= 0; --axis) {
+    if (!Number.isSafeInteger(shape[axis]) || shape[axis] <= 0 || strides[axis] !== size) {
+      throw new RangeError('Rank arrays must be nonempty and contiguous');
+    }
+    size *= shape[axis];
+  }
+  const storage = dtype === 'bool' ? 'uint8' : dtype === 'complex64' ? 'float32' :
+    dtype === 'complex128' ? 'float64' : dtype;
+  const components = dtype === 'complex64' || dtype === 'complex128' ? 2 : 1;
+  if (strides.length !== shape.length || inferDType(data) !== storage ||
+      data.length !== size * components || data.byteLength > 0x7fffffff) {
+    throw new RangeError('Rank array storage must match its shape and dtype');
+  }
+}
+
+function rankOverlaps(out: NDArray, input: ArrayLikeInput | null): boolean {
+  if (input == null || Array.isArray(input)) return false;
+  const src = ArrayBuffer.isView(input) ? input : input.data;
+  const dst = out.data;
+  return src.buffer === dst.buffer && src.byteOffset < dst.byteOffset + dst.byteLength &&
+    dst.byteOffset < src.byteOffset + src.byteLength;
 }
 
 const DEFAULT_RANK_FOOTPRINTS = new Map<number, NDArray>();
@@ -1401,9 +1436,17 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     mode: BorderMode = 'reflect',
     cval = 0.0,
   ): NDArray {
-    const ax = axis === null || axis === undefined ? -1 : axis;
-    return withInputBuffer(mod, image, (ptr, dt, sh) =>
-      withOptionalInputBuffer(mod, mask, (mPtr, mDt, mSh, mArr) => {
+    return withInputBuffer(mod, image, (ptr, dt, sh, arr) => {
+      // Only an omitted axis means magnitude. Normalize explicit negative
+      // indices before crossing the native -1 sentinel boundary.
+      let ax = -1;
+      if (axis !== null && axis !== undefined) {
+        if (!Number.isInteger(axis) || axis < -arr.ndim || axis >= arr.ndim) {
+          throw new RangeError(`axis ${axis} out of bounds for ${arr.ndim}D image`);
+        }
+        ax = axis < 0 ? arr.ndim + axis : axis;
+      }
+      return withOptionalInputBuffer(mod, mask, (mPtr, mDt, mSh, mArr) => {
         try {
           return readOutputArray(
             mod,
@@ -1412,8 +1455,8 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
         } catch (err) {
           throw translateWasmError(mod, err);
         }
-      }),
-    );
+      });
+    });
   }
 
   function sobel(
@@ -1443,6 +1486,7 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
         );
         if (res !== null) return res;
       }
+      image = arr;
     }
     return callEdgeGradient('sobel', image, mask, axis, mode, cval);
   }
@@ -2293,7 +2337,7 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     opCode: number,
     image: ArrayLikeInput,
     footprint: ArrayLikeInput | null,
-    out: NDArray | DTypeName | null = null,
+    out: RankArgument = null,
     mask: ArrayLikeInput | null = null,
     shift_x = 0,
     shift_y = 0,
@@ -2304,15 +2348,67 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     s1 = 10,
     n_bins: number | null = null,
   ): NDArray {
+    if (isOptionsObject(out)) {
+      const opts = out as Record<string, any>;
+      out = opts.out ?? null;
+      mask = opts.mask ?? null;
+      shift_x = opts.shift_x ?? 0;
+      shift_y = opts.shift_y ?? 0;
+      if (opCode === 16) {
+        n_bins = opts.n_bins ?? null;
+      } else if (opCode >= 17 && opCode <= 25) {
+        p0 = opts.p0 ?? 0;
+        if (opCode !== 23 && opCode !== 25) p1 = opts.p1 ?? 1;
+      } else if (opCode >= 26 && opCode <= 28) {
+        s0 = opts.s0 ?? 10;
+        s1 = opts.s1 ?? 10;
+      } else {
+        shift_z = opts.shift_z ?? 0;
+      }
+    }
+
     const arr = asNDArray(image);
-    const fp = footprint === null || footprint === undefined ? defaultRankFootprint(arr.ndim) : asNDArray(footprint);
+    const ndim = arr.ndim;
+    if (ndim < 1 || ndim > 4) throw new RangeError('Rank image must have 1 to 4 dimensions');
+    const fp = footprint == null ? defaultRankFootprint(ndim) : asNDArray(footprint);
     const outArr = out instanceof NDArray ? out : null;
     const outDtCode = outArr ? dtypeToCode(outArr.dtype) : typeof out === 'string' ? dtypeToCode(out) : -1;
-    const nBinsArg = n_bins === null || n_bins === undefined ? -1 : n_bins;
+    const useND = ndim === 1 || ndim === 4 || (ndim === 3 && opCode >= 16 && opCode <= 28);
+    if (useND) {
+      checkRankLayout(arr);
+      checkRankLayout(fp);
+      if (outDtCode === undefined || (out != null && !outArr && typeof out !== 'string')) {
+        throw new TypeError('Rank output must be an NDArray or dtype');
+      }
+      if (outArr) {
+        checkRankLayout(outArr);
+        if (outArr.ndim !== ndim + Number(opCode === 16) || arr.shape.some((d, i) => d !== outArr.shape[i])) {
+          throw new RangeError('Rank output shape must match image shape and histogram depth');
+        }
+        if (opCode === 16) {
+          const depth = outArr.shape[ndim];
+          if (n_bins != null && n_bins !== depth) throw new RangeError('Rank output depth must match n_bins');
+          n_bins = depth;
+        }
+        // Check the original views: asNDArray and the WASM staging buffers may have copied them.
+        if (rankOverlaps(outArr, image) || rankOverlaps(outArr, footprint) || rankOverlaps(outArr, mask)) {
+          throw new RangeError('Rank output must not overlap the image, footprint or mask');
+        }
+      }
+      if (shift_x !== (shift_x | 0) || (ndim > 1 && shift_y !== (shift_y | 0)) ||
+          (ndim === 4 && shift_z !== (shift_z | 0)) || s0 !== (s0 | 0) || s1 !== (s1 | 0)) {
+        throw new RangeError('Rank shifts and bilateral radii must be signed 32-bit integers');
+      }
+      if (n_bins != null && (n_bins <= 0 || n_bins !== (n_bins | 0))) {
+        throw new RangeError('n_bins must be a positive integer');
+      }
+    }
+    const nBinsArg = n_bins ?? -1;
 
     return withInputBuffer(mod, arr, (ptr, dt, sh) =>
       withInputBuffer(mod, fp, (fpPtr, fpDt, fpSh) =>
         withOptionalInputBuffer(mod, mask, (mPtr, mDt, mSh, mArr) => {
+          if (useND && mArr) checkRankLayout(mArr);
           try {
             const wasmArr = mod.rank_apply(
               ptr,
@@ -2349,118 +2445,50 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     return (
       image: ArrayLikeInput,
       footprint: ArrayLikeInput,
-      out: NDArray | DTypeName | null = null,
+      out: RankArgument<{ shift_z?: number }> = null,
       mask: ArrayLikeInput | null = null,
       shift_x = 0,
       shift_y = 0,
       shift_z = 0,
-    ): NDArray => {
-      if (isOptionsObject(out)) {
-        const opts = out as Record<string, any>;
-        return runRank(
-          opCode,
-          image,
-          footprint,
-          opts.out ?? null,
-          opts.mask ?? null,
-          opts.shift_x ?? 0,
-          opts.shift_y ?? 0,
-          opts.shift_z ?? 0,
-        );
-      }
-      return runRank(opCode, image, footprint, out, mask, shift_x, shift_y, shift_z);
-    };
+    ): NDArray => runRank(opCode, image, footprint, out, mask, shift_x, shift_y, shift_z);
   }
 
   function makePercentile2Rank(opCode: number) {
     return (
       image: ArrayLikeInput,
       footprint: ArrayLikeInput,
-      out: NDArray | DTypeName | null = null,
+      out: RankArgument<{ p0?: number; p1?: number }> = null,
       mask: ArrayLikeInput | null = null,
       shift_x = 0,
       shift_y = 0,
       p0 = 0,
       p1 = 1,
-    ): NDArray => {
-      if (isOptionsObject(out)) {
-        const opts = out as Record<string, any>;
-        return runRank(
-          opCode,
-          image,
-          footprint,
-          opts.out ?? null,
-          opts.mask ?? null,
-          opts.shift_x ?? 0,
-          opts.shift_y ?? 0,
-          0,
-          opts.p0 ?? 0,
-          opts.p1 ?? 1,
-        );
-      }
-      return runRank(opCode, image, footprint, out, mask, shift_x, shift_y, 0, p0, p1);
-    };
+    ): NDArray => runRank(opCode, image, footprint, out, mask, shift_x, shift_y, 0, p0, p1);
   }
 
   function makePercentile1Rank(opCode: number) {
     return (
       image: ArrayLikeInput,
       footprint: ArrayLikeInput,
-      out: NDArray | DTypeName | null = null,
+      out: RankArgument<{ p0?: number }> = null,
       mask: ArrayLikeInput | null = null,
       shift_x = 0,
       shift_y = 0,
       p0 = 0,
-    ): NDArray => {
-      if (isOptionsObject(out)) {
-        const opts = out as Record<string, any>;
-        return runRank(
-          opCode,
-          image,
-          footprint,
-          opts.out ?? null,
-          opts.mask ?? null,
-          opts.shift_x ?? 0,
-          opts.shift_y ?? 0,
-          0,
-          opts.p0 ?? 0,
-          0,
-        );
-      }
-      return runRank(opCode, image, footprint, out, mask, shift_x, shift_y, 0, p0, 0);
-    };
+    ): NDArray => runRank(opCode, image, footprint, out, mask, shift_x, shift_y, 0, p0, 0);
   }
 
   function makeBilateralRank(opCode: number) {
     return (
       image: ArrayLikeInput,
       footprint: ArrayLikeInput,
-      out: NDArray | DTypeName | null = null,
+      out: RankArgument<{ s0?: number; s1?: number }> = null,
       mask: ArrayLikeInput | null = null,
       shift_x = 0,
       shift_y = 0,
       s0 = 10,
       s1 = 10,
-    ): NDArray => {
-      if (isOptionsObject(out)) {
-        const opts = out as Record<string, any>;
-        return runRank(
-          opCode,
-          image,
-          footprint,
-          opts.out ?? null,
-          opts.mask ?? null,
-          opts.shift_x ?? 0,
-          opts.shift_y ?? 0,
-          0,
-          0,
-          1,
-          opts.s0 ?? 10,
-          opts.s1 ?? 10,
-        );
-      }
-      return runRank(opCode, image, footprint, out, mask, shift_x, shift_y, 0, 0, 1, s0, s1);
-    };
+    ): NDArray => runRank(opCode, image, footprint, out, mask, shift_x, shift_y, 0, 0, 1, s0, s1);
   }
 
   const rank_minimum = makeStandardRank(0);
@@ -2472,7 +2500,7 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
   const rank_median = (
     image: ArrayLikeInput,
     footprint: ArrayLikeInput | null = null,
-    out: NDArray | DTypeName | null = null,
+    out: RankArgument<{ shift_z?: number }> = null,
     mask: ArrayLikeInput | null = null,
     shift_x = 0,
     shift_y = 0,
@@ -2490,7 +2518,7 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
   const rank_windowed_histogram = (
     image: ArrayLikeInput,
     footprint: ArrayLikeInput,
-    out: NDArray | DTypeName | null = null,
+    out: RankArgument<{ n_bins?: number | null }> = null,
     mask: ArrayLikeInput | null = null,
     shift_x = 0,
     shift_y = 0,

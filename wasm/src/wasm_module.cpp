@@ -2,7 +2,11 @@
 #include "slimcv/image.hpp"
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
+#include <cmath>
+#include <span>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 extern "C" {
 void slimcv_wasm_shutdown_pool();
@@ -31,95 +35,67 @@ bool has_pthreads() {
 #endif
 }
 
-WasmArray smoke_rgb2gray(std::uintptr_t ptr, int dtype_code, const std::vector<double>& shape_js) {
-    auto view = WasmInputView::from_wasm_heap(ptr, dtype_code, shape_js);
-    if (view.shape.size() != 3 || view.shape[2] != 3) {
-        throw std::invalid_argument("rgb2gray expects (H, W, 3) input");
+namespace {
+WasmInputView image_view(std::uintptr_t ptr, int dtype_code, const std::vector<double>& shape_js,
+                         bool rgb = false) {
+    if (rgb && (shape_js.empty() || shape_js.back() != 3)) {
+        throw std::invalid_argument("rgb2gray expects a final axis of size 3");
     }
-    const std::size_t h = view.shape[0];
-    const std::size_t w = view.shape[1];
-    if (view.dtype == WasmDType::UInt8) {
-        WasmArray out = WasmArray::create<double>({h, w});
-        slimcv::rgb2gray_into(view.as_typed<std::uint8_t>(), out.mut_ptr<double>(), h, w);
-        return out;
+    const auto rank = shape_js.size() - (rgb ? 1 : 0);
+    if (rank < 1 || rank > 4) throw std::invalid_argument("Expected 1 to 4 spatial dimensions");
+    for (const double extent : shape_js) {
+        if (!std::isfinite(extent) || extent <= 0 || extent != std::floor(extent)) {
+            throw std::invalid_argument("Image dimensions must be positive integers");
+        }
     }
-    if (view.dtype == WasmDType::Float32) {
-        WasmArray out = WasmArray::create<float>({h, w});
-        slimcv::rgb2gray_into(view.as_typed<float>(), out.mut_ptr<float>(), h, w);
-        return out;
+    return WasmInputView::from_wasm_heap(ptr, dtype_code, shape_js);
+}
+
+template <typename Apply>
+WasmArray apply_image(WasmInputView view, Apply apply, bool promote_float = false) {
+    const bool single = view.dtype == WasmDType::Float32 && !promote_float;
+    WasmArray out(single ? WasmDType::Float32 : WasmDType::Float64, std::move(view.shape));
+    const std::span<const std::size_t> spatial(out.shape);
+    if (single) {
+        apply(view.as_typed<float>(), out.mut_ptr<float>(), spatial);
+    } else if (view.dtype == WasmDType::UInt8) {
+        apply(view.as_typed<std::uint8_t>(), out.mut_ptr<double>(), spatial);
+    } else {
+        const auto src = view_as_const<double>(view);
+        apply(src.data(), out.mut_ptr<double>(), spatial);
     }
-    if (view.dtype == WasmDType::Float64) {
-        WasmArray out = WasmArray::create<double>({h, w});
-        slimcv::rgb2gray_into(view.as_typed<double>(), out.mut_ptr<double>(), h, w);
-        return out;
-    }
-    auto f64 = copy_cast_real<double>(view.ptr, view.n, view.dtype);
-    WasmArray out = WasmArray::create<double>({h, w});
-    slimcv::rgb2gray_into(f64.data(), out.mut_ptr<double>(), h, w);
     return out;
+}
+} // namespace
+
+WasmArray smoke_rgb2gray(std::uintptr_t ptr, int dtype_code, const std::vector<double>& shape_js) {
+    auto view = image_view(ptr, dtype_code, shape_js, true);
+    view.shape.pop_back();
+    return apply_image(std::move(view), [](const auto* src, auto* dst, auto spatial) {
+        slimcv::rgb2gray_into(src, dst, spatial);
+    });
 }
 
 WasmArray smoke_gaussian2d(std::uintptr_t ptr, int dtype_code, const std::vector<double>& shape_js,
                            double sigma, const std::string& mode, double truncate, bool preserve_range) {
-    auto view = WasmInputView::from_wasm_heap(ptr, dtype_code, shape_js);
-    if (view.shape.size() != 2) {
-        throw std::invalid_argument("smoke_gaussian2d expects 2D input");
-    }
-    Border border = Border::reflect;
+    Border border;
     if (mode == "nearest" || mode == "edge") border = Border::nearest;
     else if (mode == "reflect" || mode == "mirror") border = Border::reflect;
     else throw std::invalid_argument("Unsupported border mode: " + mode);
 
-    const std::size_t h = view.shape[0];
-    const std::size_t w = view.shape[1];
-    if (view.dtype == WasmDType::UInt8) {
-        WasmArray out = WasmArray::create<double>({h, w});
-        slimcv::gaussian_into(view.as_typed<std::uint8_t>(), out.mut_ptr<double>(), h, w,
-                                 sigma, border, truncate, preserve_range);
-        return out;
-    }
-    if (view.dtype == WasmDType::Float32 && !preserve_range) {
-        WasmArray out = WasmArray::create<float>({h, w});
-        slimcv::gaussian_into(view.as_typed<float>(), out.mut_ptr<float>(), h, w, sigma, border, truncate);
-        return out;
-    }
-    if (view.dtype == WasmDType::Float64) {
-        WasmArray out = WasmArray::create<double>({h, w});
-        slimcv::gaussian_into(view.as_typed<double>(), out.mut_ptr<double>(), h, w, sigma, border, truncate);
-        return out;
-    }
-    auto f64 = copy_cast_real<double>(view.ptr, view.n, view.dtype);
-    WasmArray out = WasmArray::create<double>({h, w});
-    slimcv::gaussian_into(f64.data(), out.mut_ptr<double>(), h, w, sigma, border, truncate);
-    return out;
+    return apply_image(image_view(ptr, dtype_code, shape_js), [=]<class T>(const T* src, auto* dst, auto spatial) {
+        if constexpr (std::is_same_v<T, std::uint8_t>) {
+            slimcv::gaussian_into(src, dst, spatial, sigma, border, truncate, preserve_range);
+        } else {
+            slimcv::gaussian_into(src, dst, spatial, sigma, border, truncate);
+        }
+    }, preserve_range);
 }
 
 WasmArray smoke_sobel2d(std::uintptr_t ptr, int dtype_code, const std::vector<double>& shape_js) {
-    auto view = WasmInputView::from_wasm_heap(ptr, dtype_code, shape_js);
-    if (view.shape.size() != 2) {
-        throw std::invalid_argument("smoke_sobel2d expects 2D input");
-    }
-    const std::size_t h = view.shape[0];
-    const std::size_t w = view.shape[1];
-    if (view.dtype == WasmDType::UInt8) {
-        WasmArray out = WasmArray::create<double>({h, w});
-        slimcv::sobel_into(view.as_typed<std::uint8_t>(), out.mut_ptr<double>(), h, w);
-        return out;
-    }
-    if (view.dtype == WasmDType::Float32) {
-        WasmArray out = WasmArray::create<float>({h, w});
-        slimcv::sobel_into(view.as_typed<float>(), out.mut_ptr<float>(), h, w);
-        return out;
-    }
-    if (view.dtype == WasmDType::Float64) {
-        WasmArray out = WasmArray::create<double>({h, w});
-        slimcv::sobel_into(view.as_typed<double>(), out.mut_ptr<double>(), h, w);
-        return out;
-    }
-    auto f64 = copy_cast_real<double>(view.ptr, view.n, view.dtype);
-    WasmArray out = WasmArray::create<double>({h, w});
-    slimcv::sobel_into(f64.data(), out.mut_ptr<double>(), h, w);
-    return out;
+    return apply_image(image_view(ptr, dtype_code, shape_js), [](const auto* src, auto* dst, auto spatial) {
+        slimcv::sobel_into(src, dst, spatial);
+    });
 }
 
 std::vector<double> make_vec_double_from_ptr(std::uintptr_t ptr, std::size_t n) {

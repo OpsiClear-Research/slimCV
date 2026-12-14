@@ -52,9 +52,6 @@ void components_relabel_write_fast(const void*, std::size_t, std::size_t,
     const std::vector<std::uint64_t>&, std::uint64_t, std::unordered_map<std::uint64_t, std::uint64_t>&,
     void*, void*, void*, std::size_t);
 bool components_clear_border_fast(const ComponentsView&, void*, std::size_t, std::size_t);
-template<class T>
-bool slic_planar_into(const T*, std::size_t, const std::array<std::size_t, 4>&,
-                      const SlicOptions&, std::ptrdiff_t*, std::size_t);
 }
 
 namespace slimcv::wasm::segmentation {
@@ -688,7 +685,7 @@ WasmArray expand_labels_wasm(
     double distance, const std::vector<double>& spacing_js) {
     auto view = WasmInputView::from_wasm_heap(ptr, dt, shape_js);
     const std::size_t rank = view.shape.size();
-    if (rank < 1 || rank > 3) throw std::invalid_argument("expand_labels supports 1D, 2D, and 3D arrays");
+    if (rank < 1 || rank > 4) throw std::invalid_argument("expand_labels supports 1D to 4D arrays");
     if (spacing_js.size() != rank) throw std::invalid_argument("spacing length must match label_image ndim");
 
     WasmArray out(view.dtype, view.shape);
@@ -1627,18 +1624,17 @@ RandomWalkerResultBox random_walker_wasm(
     auto dview = WasmInputView::from_wasm_heap(dptr, ddt, dshape_js);
     auto lview = WasmInputView::from_wasm_heap(lptr, ldt, lshape_js);
     if (dview.shape != lview.shape) throw std::invalid_argument("data and labels shapes must match");
-    if (dview.shape.size() != 2 && dview.shape.size() != 3) {
-        throw std::invalid_argument("random_walker supports 2D and 3D images");
-    }
+    if (dview.shape.empty() || dview.shape.size() > RandomWalkerOptions::max_rank)
+        throw std::invalid_argument("random_walker supports 1D through 4D scalar fields");
+    if (spacing_js.size() != dview.shape.size())
+        throw std::invalid_argument("Input argument spacing incorrect length");
 
     RandomWalkerOptions opts;
     opts.beta = beta;
     opts.tolerance = tol;
     opts.probability_tolerance = prob_tol;
     opts.return_probabilities = return_full_prob;
-    for (std::size_t i = 0; i < 3; ++i) {
-        opts.spacing[i] = (i < spacing_js.size()) ? spacing_js[i] : 1.0;
-    }
+    std::copy(spacing_js.begin(), spacing_js.end(), opts.spacing.begin());
 
     ConstTypedView<double> d_f64;
     const void* data_ptr = dview.ptr;
@@ -1662,19 +1658,29 @@ RandomWalkerResultBox random_walker_wasm(
         out_lbl_dt = WasmDType::Int32;
     }
 
-    const auto res = slimcv::random_walker(data_ptr, data_pt, lbl_ptr, lbl_pt, dview.shape, opts);
+    struct ProbabilityOutput {
+        const std::vector<std::size_t>& shape;
+        WasmArray array;
+
+        static double* allocate(void* context, std::size_t classes) {
+            auto& output = *static_cast<ProbabilityOutput*>(context);
+            std::vector<std::size_t> shape(output.shape.size() + 1);
+            shape[0] = classes;
+            std::copy(output.shape.begin(), output.shape.end(), shape.begin() + 1);
+            output.array = WasmArray::create<double>(std::move(shape));
+            return output.array.mut_ptr<double>();
+        }
+    } probabilities{dview.shape, {}};
+    const auto res = slimcv::detail::random_walker_with_output(
+        data_ptr, data_pt, lbl_ptr, lbl_pt, dview.shape, opts, ProbabilityOutput::allocate, &probabilities);
     if (!res.has_value()) {
         throw std::runtime_error("random_walker failed (degenerate or unsupported input)");
     }
 
-    if (return_full_prob) {
-        std::vector<std::size_t> out_shape{res->classes};
-        out_shape.insert(out_shape.end(), dview.shape.begin(), dview.shape.end());
-        return {WasmArray::from_vector(res->probabilities, out_shape),
-                res->convergence_warning, res->probability_warning};
-    }
+    if (return_full_prob)
+        return {std::move(probabilities.array), res->convergence_warning, res->probability_warning};
 
-    WasmArray out(out_lbl_dt, dview.shape);
+    WasmArray out(out_lbl_dt, std::move(dview.shape));
     const std::size_t n = res->labels.size();
     switch (out_lbl_dt) {
         case WasmDType::Int8: { auto* p = out.mut_ptr<std::int8_t>(); for (std::size_t i = 0; i < n; ++i) p[i] = static_cast<std::int8_t>(res->labels[i]); break; }
@@ -1951,8 +1957,8 @@ bool slic_2d_planar_simd128(
         max_size = static_cast<std::size_t>(std::min(mx, static_cast<double>(pixels)));
     }
 
-    const double sy = opts.spacing[1];
-    const double sx = opts.spacing[2];
+    const double sy = opts.spacing[0];
+    const double sx = opts.spacing[1];
     const float step_f = static_cast<float>(std::max(seed_y, seed_x));
     const double spatial_weight = 1.0 / (step_f * step_f);
     const double initial_distance = std::numeric_limits<double>::max();
@@ -2161,17 +2167,24 @@ WasmArray slic_wasm(
     bool slic_zero, std::ptrdiff_t start_label
 ) {
     auto view = WasmInputView::from_wasm_heap(ptr, dt, shape_js);
-    if (spatial_rank != 2 && spatial_rank != 3) {
-        throw std::invalid_argument("slic supports 2D and 3D spatial images");
-    }
-    if (view.shape.size() != spatial_rank && view.shape.size() != spatial_rank + 1) {
-        throw std::invalid_argument("slic image rank mismatch");
-    }
-
+    if (spatial_rank < 1 || spatial_rank > 4 ||
+        (view.shape.size() != spatial_rank && view.shape.size() != spatial_rank + 1))
+        throw std::invalid_argument("slic requires 1 to 4 spatial axes and an optional channel axis");
+    if (view.n > (1u << 26) || std::any_of(view.shape.begin(), view.shape.end(),
+                                          [](std::size_t n) { return n > (1u << 20); }))
+        throw std::invalid_argument("slic image exceeds storage limits");
+    if (spacing_js.size() != spatial_rank || sigma_js.size() != spatial_rank)
+        throw std::invalid_argument("slic requires one spacing and sigma per spatial axis");
     bool any_sigma = false;
-    for (double s : sigma_js) if (s > 0.0) any_sigma = true;
-    if (spacing_js.size() < 3 || (any_sigma && sigma_js.size() < 3)) {
-        throw std::invalid_argument("slic requires three spacing and active sigma entries");
+    for (std::size_t i = 0; i < spatial_rank; ++i) {
+        const double s = sigma_js[i];
+        if (!(spacing_js[i] >= 1. / 1024 && spacing_js[i] <= 1024.))
+            throw std::invalid_argument("slic requires finite positive spacing in [1/1024, 1024]");
+        // gaussian_weights_1d squares signed integer kernel offsets.
+        const double radius = std::floor(4. * s + .5);
+        if (!(s >= 0. && radius * radius <= std::numeric_limits<int>::max()))
+            throw std::invalid_argument("slic sigma is negative, non-finite or exceeds the kernel limit");
+        any_sigma |= s > 0.;
     }
 
     SlicOptions opts;
@@ -2183,50 +2196,31 @@ WasmArray slic_wasm(
     opts.max_size_factor = max_size_factor;
     opts.slic_zero = slic_zero;
     opts.start_label = start_label;
-    for (std::size_t i = 0; i < 3; ++i) opts.spacing[i] = spacing_js[i];
+    std::copy(spacing_js.begin(), spacing_js.end(), opts.spacing.begin());
 
-    std::array<std::size_t, 4> shape4{1, 1, 1, 1};
-    for (std::size_t ax = 0; ax < spatial_rank; ++ax) {
-        shape4[3 - spatial_rank + ax] = view.shape[ax];
-    }
-    if (view.shape.size() == spatial_rank + 1) shape4[3] = view.shape[spatial_rank];
-    const std::vector<std::size_t> out_shape(view.shape.begin(), view.shape.begin() + spatial_rank);
-    const std::size_t spatial_n = checked_numel(out_shape);
-    const std::size_t C = shape4[3];
-    if (!spatial_n) return WasmArray::create<std::int32_t>(out_shape);
-    if (!C) throw std::runtime_error("slic failed on unsupported or non-finite input");
-
-    const auto copy_labels = [&](const std::vector<std::ptrdiff_t>& labels) {
-        WasmArray out = WasmArray::create<std::int32_t>(out_shape);
-        auto* dst = out.mut_ptr<std::int32_t>();
-        for (std::size_t i = 0; i < spatial_n; ++i) dst[i] = static_cast<std::int32_t>(labels[i]);
-        return out;
-    };
+    const std::size_t C = view.shape.size() == spatial_rank ? 1 : view.shape.back();
+    if (!C) throw std::invalid_argument("slic requires at least one channel");
+    const std::size_t spatial_n = view.n / C;
+    static_assert(sizeof(std::ptrdiff_t) == sizeof(std::int32_t));
+    WasmArray out = WasmArray::create<std::int32_t>(
+        std::vector<std::size_t>(view.shape.begin(), view.shape.begin() + spatial_rank));
+    if (!spatial_n) return out;
+    const auto& shape = out.shape;
+    auto* labels = out.mut_ptr<std::ptrdiff_t>();
     const auto finish = [&](const std::vector<double>& values) {
-        if (spatial_rank == 2 && (C == 1 || C == 3)) {
-            WasmArray out = WasmArray::create<std::int32_t>(out_shape);
-            if (slic_2d_planar_simd128(values.data(), shape4[1], shape4[2], C,
-                                       opts, out.mut_ptr<std::int32_t>())) {
-                return out;
-            }
-        }
-        std::vector<std::ptrdiff_t> labels(spatial_n);
-        const bool ok = C > 1
-            ? slimcv::slic_planar_into(values.data(), values.size(), shape4,
-                                          opts, labels.data(), spatial_n)
-            : slimcv::slic_prepared_into(values.data(), values.size(), shape4,
-                                            opts, labels.data(), spatial_n);
-        if (!ok) throw std::runtime_error("slic failed on unsupported or non-finite input");
-        return copy_labels(labels);
+        if (spatial_rank == 2 && (C == 1 || C == 3) &&
+            slic_2d_planar_simd128(values.data(), shape[0], shape[1], C, opts, out.mut_ptr<std::int32_t>()))
+            return;
+        if (!slimcv::slic_prepared_into(values.data(), values.size(), shape, C, opts, labels, spatial_n, true))
+            throw std::runtime_error("slic failed on unsupported or non-finite input");
     };
 
     const double inv_comp = 1.0 / compactness;
     const auto prepare = [&](const auto* raw, double scale, bool direct) {
-        if (direct && !convert2lab && !any_sigma) {
-            std::vector<std::ptrdiff_t> labels(spatial_n);
-            if (slimcv::slic_into(raw, view.n, shape4, opts, labels.data(), spatial_n)) {
-                return copy_labels(labels);
-            }
+        if (direct && !convert2lab && !any_sigma && compactness >= 1. / 1024 && compactness <= 1024.) {
+            if (!slimcv::slic_into(raw, view.n, shape, C, opts, labels, spatial_n))
+                throw std::runtime_error("slic failed on unsupported or non-finite input");
+            return;
         }
 
         const auto bounds = slic_sample_bounds(raw, view.n, scale);
@@ -2234,7 +2228,8 @@ WasmArray slic_wasm(
         const double high = bounds[1];
         const double inv_span = high != low ? 1.0 / (high - low) : 0.0;
         const bool lab = convert2lab && C == 3;
-        const bool finite_bounds = std::isfinite(low) && std::isfinite(high);
+        if (!std::isfinite(high - low))
+            throw std::invalid_argument("slic requires a finite input range");
         const bool planar_lab = lab && !any_sigma;
         const auto normalize = [&](double v) {
             return inv_span != 0.0 ? (v - low) * inv_span : 0.0;
@@ -2268,7 +2263,7 @@ WasmArray slic_wasm(
                 };
 #ifdef __wasm_simd128__
                 if constexpr (std::is_same_v<SampleT, double>) {
-                    if (pair && finite_bounds) {
+                    if (pair) {
                         const double* s = raw + 3 * p;
                         const v128_t s0 = wasm_v128_load(s);
                         const v128_t s1 = wasm_v128_load(s + 2);
@@ -2305,7 +2300,7 @@ WasmArray slic_wasm(
                 }
 #endif
                 double rgb[2][3]{};
-                bool simd = finite_bounds;
+                bool simd = true;
                 for (std::size_t lane = 0; lane < 1 + static_cast<std::size_t>(pair); ++lane) {
                     for (std::size_t c = 0; c < 3; ++c) {
                         const double v = static_cast<double>(raw[3 * (p + lane) + c]) * scale;
@@ -2352,35 +2347,39 @@ WasmArray slic_wasm(
             }
         }
 
+        // Reuse the smoothing scratch as the planar feature buffer.
+        std::vector<double> planar;
         if (any_sigma) {
-            if (spatial_rank == 2 && (C == 1 || C == 3) &&
-                (sigma_js[1] > 0.0 || sigma_js[2] > 0.0)) {
-                const std::vector<double> wy = shape4[1] > 1 && sigma_js[1] > 0.0
+            if (spatial_rank == 2 && (C == 1 || C == 3)) {
+                const std::vector<double> wy = shape[0] > 1 && sigma_js[0] > 0.0
+                    ? gaussian_weights_1d(sigma_js[0]) : std::vector<double>{};
+                const std::vector<double> wx = shape[1] > 1 && sigma_js[1] > 0.0
                     ? gaussian_weights_1d(sigma_js[1]) : std::vector<double>{};
-                const std::vector<double> wx = shape4[2] > 1 && sigma_js[2] > 0.0
-                    ? gaussian_weights_1d(sigma_js[2]) : std::vector<double>{};
                 if (!wy.empty() || !wx.empty()) {
-                    std::vector<double> smoothed(work.size());
+                    planar.resize(work.size());
                     gaussian_2d_double_simd128(
-                        work.data(), smoothed.data(), shape4[1], shape4[2], C,
+                        work.data(), planar.data(), shape[0], shape[1], C,
                         wy, GaussianBorder::reflect, wx, GaussianBorder::reflect);
-                    work = std::move(smoothed);
                 }
             } else {
-                const std::vector<std::size_t> shape4_vec(shape4.begin(), shape4.end());
                 std::vector<GaussianPass> passes;
-                for (std::size_t ax = 0; ax < 3; ++ax) {
-                    if (shape4[ax] > 1 && sigma_js[ax] > 0.0) {
+                for (std::size_t ax = 0; ax < spatial_rank; ++ax) {
+                    if (shape[ax] > 1 && sigma_js[ax] > 0.0) {
                         passes.push_back(GaussianPass{
                             ax, gaussian_weights_1d(sigma_js[ax]), GaussianBorder::reflect, 0.0});
                     }
                 }
                 if (!passes.empty()) {
-                    std::vector<double> smoothed(work.size());
-                    slimcv::gaussian_nd_into(work.data(), smoothed.data(), PixelType::float64,
-                                                PixelType::float64, shape4_vec, passes, true);
-                    work = std::move(smoothed);
+                    planar.resize(work.size());
+                    slimcv::gaussian_nd_into(work.data(), planar.data(), PixelType::float64,
+                                              PixelType::float64, view.shape, passes, true);
                 }
+            }
+            if (!planar.empty()) {
+                if (C == 1)
+                    work = std::move(planar);
+                else
+                    work.swap(planar);
             }
         }
 
@@ -2389,7 +2388,7 @@ WasmArray slic_wasm(
             return finish(work);
         }
 
-        std::vector<double> planar(work.size());
+        planar.resize(work.size());
         for (std::size_t i = 0; i < spatial_n; ++i) {
             for (std::size_t c = 0; c < C; ++c) {
                 planar[c * spatial_n + i] = work[i * C + c] * inv_comp;
@@ -2400,16 +2399,20 @@ WasmArray slic_wasm(
 
     switch (view.dtype) {
         case WasmDType::UInt8:
-            return prepare(view.as_typed<std::uint8_t>(), 1.0 / 255.0, true);
+            prepare(view.as_typed<std::uint8_t>(), 1.0 / 255.0, true);
+            break;
         case WasmDType::Float32:
-            return prepare(view.as_typed<float>(), 1.0, true);
+            prepare(view.as_typed<float>(), 1.0, true);
+            break;
         case WasmDType::Float64:
-            return prepare(view.as_typed<double>(), 1.0, true);
+            prepare(view.as_typed<double>(), 1.0, true);
+            break;
         default: {
             const auto raw = view_as_const<double>(view);
-            return prepare(raw.data(), 1.0, false);
+            prepare(raw.data(), 1.0, false);
         }
     }
+    return out;
 }
 
 // ---------------------------------------------------------------------------

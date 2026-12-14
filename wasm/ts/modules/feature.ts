@@ -1557,6 +1557,10 @@ export function createFeatureModule(mod: SlimCVWasmModule) {
     );
   }
 
+  const templatePadding = [
+    'constant', 'edge', 'reflect', 'symmetric', 'wrap', 'linear_ramp', 'minimum', 'maximum', 'mean', 'median',
+  ];
+
   function match_template(
     image: ArrayLikeInput,
     template: ArrayLikeInput,
@@ -1564,11 +1568,12 @@ export function createFeatureModule(mod: SlimCVWasmModule) {
     mode = 'constant',
     constant_values = 0,
   ): NDArray {
-    void mode;
+    const border = templatePadding.indexOf(mode);
+    if (border < 0) throw new Error(`Unsupported match_template padding mode: ${mode}`);
     try {
       return withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
         withInputBuffer(mod, template, (tPtr, tDt, tSh) =>
-          readOutputArray(mod, mod.feature_match_template(iPtr, iDt, iSh, tPtr, tDt, tSh, Boolean(pad_input), constant_values)),
+          readOutputArray(mod, mod.feature_match_template(iPtr, iDt, iSh, tPtr, tDt, tSh, Boolean(pad_input), border, constant_values)),
         ),
       );
     } catch (err) {
