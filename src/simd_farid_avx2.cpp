@@ -140,6 +140,10 @@ void store(double* output,__m256d value,bool replace,bool square) {
 }
 template<class Input, class Output>
 std::size_t line(const Input* input, Output* output, std::size_t x, std::size_t end) {
+    // MSVC can fold a packed +0 even under /fp:strict. Load the initial
+    // accumulator once so both paths retain the scalar (+0, -0) zero sign.
+    volatile Output identity = 0;
+    const auto zero = identity;
     if constexpr (std::is_same_v<Input, float>) {
         // A finite binary32 sum near a rounding boundary is exact in
         // binary64 (at most 24 + 25 + 1 bits). At larger exponent gaps
@@ -158,14 +162,14 @@ std::size_t line(const Input* input, Output* output, std::size_t x, std::size_t 
                 // (including signaling NaNs) before doing any arithmetic.
                 const auto special = _mm256_cmpgt_epi32(high, _mm256_set1_epi32(0x7f7fffff));
                 if (_mm256_movemask_ps(_mm256_castsi256_ps(special))) break;
-                const auto neg = _mm256_sub_ps(_mm256_setzero_ps(), a);
+                const auto neg = _mm256_sub_ps(_mm256_set1_ps(zero), a);
                 _mm256_storeu_ps(output + x, _mm256_add_ps(neg, b));
             }
         }
     }
     const auto left = _mm256_set1_pd(-1.), right = _mm256_set1_pd(1.);
     for (; x + 4 <= end; x += 4) {
-        auto sum = _mm256_add_pd(_mm256_setzero_pd(), _mm256_mul_pd(load(input + x - 1), left));
+        auto sum = _mm256_add_pd(_mm256_set1_pd(zero), _mm256_mul_pd(load(input + x - 1), left));
         sum = _mm256_add_pd(sum, _mm256_mul_pd(load(input + x + 1), right));
         store(output + x, sum, true, false);
     }

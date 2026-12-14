@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -79,8 +80,14 @@ void line_specials() {
     constexpr std::array<std::size_t, 1> shape{21};
     std::array<T, 21> input{}, output;
     const auto inf = std::numeric_limits<T>::infinity();
-    input[1] = input[19] = std::numeric_limits<T>::quiet_NaN();
     input[2] = input[20] = -T(0);
+    if constexpr (std::is_same_v<T, float>) {
+        // Exercise the eight-wide finite path before the NaNs and infinities
+        // force the four-wide ordered products and the scalar tail.
+        gradient_nd_into(input.data(), output.data(), type, shape, EdgeFilter::prewitt);
+        require(output[1] == 0 && !std::signbit(output[1]), "finite 1D float32 derivative lost positive zero");
+    }
+    input[1] = input[19] = std::numeric_limits<T>::quiet_NaN();
     input[3] = input[5] = inf;
     input[4] = 1;
     input[6] = 6;
@@ -298,7 +305,7 @@ void partitioned_rows(const std::array<std::size_t, Rank>& shape, int axis, Bord
 #endif
 } // namespace
 
-int main() {
+int main() try {
     slimcv::pipeline::set_tuning_path("");
     lines();
     line_specials<float>();
@@ -321,4 +328,7 @@ int main() {
     partitioned_rows(std::array<std::size_t, 3>{7, 31, 547}, 1, Border::wrap);
     partitioned_rows(std::array<std::size_t, 4>{3, 5, 17, 131}, -1, Border::constant);
 #endif
+} catch (const std::exception& error) {
+    std::cerr << "FAIL native gradient SDK (AVX2=" << slimcv::has_avx2() << "): " << error.what() << '\n';
+    return 1;
 }
