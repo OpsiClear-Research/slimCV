@@ -6,7 +6,8 @@
 #include "slimcv/metrics.hpp"
 #include "slimcv/normalized_mutual_information.hpp"
 #include "slimcv/structural_similarity.hpp"
-#include "slimcv/uniform_filter.hpp"
+#include "slimcv/gaussian_nd.hpp"
+#include "uniform_filter.hpp"
 #include "slimcv/variation_of_information.hpp"
 #include <emscripten/bind.h>
 #include <algorithm>
@@ -1036,11 +1037,10 @@ std::vector<WasmArray> structural_similarity(
     if (v0.shape != v1.shape) {
         throw std::invalid_argument("Input images must have the same dimensions.");
     }
-    if (v0.shape.size() != 2) {
-        throw std::invalid_argument("structural_similarity expects 2D images (or pass channel_axis)");
+    const auto& shape = v0.shape;
+    if (shape.empty() || shape.size() > 4) {
+        throw std::invalid_argument("structural_similarity expects 1 to 4 spatial dimensions");
     }
-    const std::size_t rows = v0.shape[0];
-    const std::size_t cols = v0.shape[1];
     const std::size_t win_size = (win_size_arg > 0)
         ? static_cast<std::size_t>(win_size_arg)
         : (gaussian_weights ? static_cast<std::size_t>(2 * static_cast<int>(3.5 * sigma + 0.5) + 1) : 7);
@@ -1048,7 +1048,7 @@ std::vector<WasmArray> structural_similarity(
     if (win_size % 2 != 1) {
         throw std::invalid_argument("Window size must be odd.");
     }
-    if (win_size > rows || win_size > cols) {
+    if (std::any_of(shape.begin(), shape.end(), [win_size](auto length) { return length < win_size; })) {
         throw std::invalid_argument("win_size exceeds image extent.");
     }
     if (k1 < 0.0 || k2 < 0.0 || sigma <= 0.0) {
@@ -1061,59 +1061,83 @@ std::vector<WasmArray> structural_similarity(
         data_range = l0.second - l0.first;
     }
 
-    const double NP = static_cast<double>(win_size * win_size);
-    const double cov_norm = use_sample_covariance ? (NP / (NP - 1.0)) : 1.0;
+    double window_volume = 1.0;
+    std::size_t crop_count = 1;
+    for (auto length : shape) {
+        window_volume *= static_cast<double>(win_size);
+        crop_count *= length - win_size + 1;
+    }
+    const double cov_norm = use_sample_covariance ? window_volume / (window_volume - 1.0) : 1.0;
     const double C1 = (k1 * data_range) * (k1 * data_range);
     const double C2 = (k2 * data_range) * (k2 * data_range);
-
-    if (!gaussian_weights && !need_grad && !need_full && win_size >= 3 && rows >= win_size && cols >= win_size) {
-        const double mssim = ssim_uniform_fast(v0, v1, rows, cols, win_size, cov_norm, C1, C2);
-        return {WasmArray::from_vector(std::vector<double>{mssim}, {1})};
+    const auto score_result = [](double value) {
+        std::vector<WasmArray> result;
+        result.emplace_back(WasmDType::Float64, std::vector<std::size_t>{1});
+        result.front().mut_ptr<double>()[0] = value;
+        return result;
+    };
+    const bool uniform_score = !gaussian_weights && !need_grad && !need_full && win_size >= 3;
+    if (uniform_score && shape.size() == 2) {
+        return score_result(ssim_uniform_fast(v0, v1, shape[0], shape[1], win_size, cov_norm, C1, C2));
     }
 
-    // General float64 implementation supporting all dtypes, data_range, gaussian_weights, gradient, full
-    const std::size_t n = rows * cols;
+    // This API computes in double for all input types, including float32.
+    const std::size_t n = v0.n;
     const auto x = view_as_const<double>(v0);
-    const auto y = view_as_const<double>(v1);
-
-    const std::vector<double> kernel = gaussian_weights
-        ? make_gaussian_kernel_1d(sigma, win_size)
-        : make_uniform_kernel_1d(win_size);
-
-    std::unique_ptr<double[]> ux(new double[n]), uy(new double[n]), xx(new double[n]),
-        yy(new double[n]), xy(new double[n]), uxx(new double[n]), uyy(new double[n]), uxy(new double[n]);
-    separable_filter_2d(x.data(), ux.get(), rows, cols, kernel);
-    separable_filter_2d(y.data(), uy.get(), rows, cols, kernel);
-    {
-        std::size_t i = 0;
-#ifdef __wasm_simd128__
-        for (; i + 2 <= n; i += 2) {
-            const v128_t vx = wasm_v128_load(x.data() + i);
-            const v128_t vy = wasm_v128_load(y.data() + i);
-            wasm_v128_store(xx.get() + i, wasm_f64x2_mul(vx, vx));
-            wasm_v128_store(yy.get() + i, wasm_f64x2_mul(vy, vy));
-            wasm_v128_store(xy.get() + i, wasm_f64x2_mul(vx, vy));
-        }
-#endif
-        for (; i < n; ++i) {
-            xx[i] = x[i] * x[i];
-            yy[i] = y[i] * y[i];
-            xy[i] = x[i] * y[i];
-        }
+    const bool same = v0.ptr == v1.ptr && v0.dtype == v1.dtype;
+    const auto other = same ? ConstTypedView<double>{} : view_as_const<double>(v1);
+    const auto& y = same ? x : other;
+    if (uniform_score && win_size <= 255 && k1 == 0.01 && k2 == 0.03) {
+        double score;
+        if (structural_similarity_score(x.data(), y.data(), PixelType::float64, shape, win_size,
+                                        data_range, use_sample_covariance, score))
+            return score_result(score);
     }
-    separable_filter_2d(xx.get(), uxx.get(), rows, cols, kernel);
-    separable_filter_2d(yy.get(), uyy.get(), rows, cols, kernel);
-    separable_filter_2d(xy.get(), uxy.get(), rows, cols, kernel);
 
-    const std::size_t pad = (win_size - 1) / 2;
-    const std::size_t crop_count = (rows - 2 * pad) * (cols - 2 * pad);
+    // Keep the original horizontal-then-vertical 2D kernel. On other ranks,
+    // use rolling sums for uniform windows and the native symmetric filter
+    // for Gaussian weights or values outside the rolling kernel's FP domain.
+    std::vector<double> kernel;
+    if (gaussian_weights) kernel = make_gaussian_kernel_1d(sigma, win_size);
+    else if (shape.size() == 2) kernel = make_uniform_kernel_1d(win_size);
+    std::unique_ptr<double[]> scratch;
+    if (!gaussian_weights && shape.size() > 2) scratch.reset(new double[n]);
+    const int workers = detail::active_workers(n);
+    const auto mean = [&](const double* src, double* dst) {
+        if (shape.size() == 2) {
+            separable_filter_2d(src, dst, shape[0], shape[1], kernel);
+            return;
+        }
+        if (!gaussian_weights && detail::uniform_filter_axes_into(
+                src, dst, scratch.get(), n, shape, win_size, workers)) return;
+        if (kernel.empty()) kernel = make_uniform_kernel_1d(win_size);
+        gaussian_nd_uniform_into(src, dst, PixelType::float64, PixelType::float64,
+                                 shape.data(), shape.size(), kernel.data(), kernel.size(),
+                                 GaussianBorder::reflect, 0., true);
+    };
 
-    if (!need_grad && !need_full) {
-        double sum_s = 0.0;
-        for (std::size_t r = pad; r < rows - pad; ++r) {
-            const std::size_t roff = r * cols;
-            for (std::size_t c = pad; c < cols - pad; ++c) {
-                const std::size_t i = roff + c;
+    std::unique_ptr<double[]> ux(new double[n]), uy(new double[n]), uxx(new double[n]),
+        uyy(new double[n]), uxy(new double[n]), product(new double[n]);
+    mean(x.data(), ux.get());
+    mean(y.data(), uy.get());
+    const auto mean_product = [&](const double* a, const double* b, double* output) {
+        for (std::size_t i = 0; i < n; ++i) product[i] = a[i] * b[i];
+        mean(product.get(), output);
+    };
+    mean_product(x.data(), x.data(), uxx.get());
+    mean_product(y.data(), y.data(), uyy.get());
+    mean_product(x.data(), y.data(), uxy.get());
+
+    WasmArray full_arr;
+    if (need_full) full_arr = WasmArray::create<double>(shape);
+    double* const map = need_full ? full_arr.mut_ptr<double>() : nullptr;
+    const double inv_m = 1.0 / static_cast<double>(crop_count);
+    double sum_s = 0.0;
+    // The gradient is with respect to the cropped score. Reuse the second
+    // moments for its three weight fields and zero them outside the crop.
+    const auto evaluate = [&](std::size_t begin, std::size_t end, bool interior) {
+        if (interior || need_full) {
+            for (auto i = begin; i < end; ++i) {
                 const double vx = cov_norm * (uxx[i] - ux[i] * ux[i]);
                 const double vy = cov_norm * (uyy[i] - uy[i] * uy[i]);
                 const double vxy = cov_norm * (uxy[i] - ux[i] * uy[i]);
@@ -1121,79 +1145,46 @@ std::vector<WasmArray> structural_similarity(
                 const double a2 = 2.0 * vxy + C2;
                 const double b1 = ux[i] * ux[i] + uy[i] * uy[i] + C1;
                 const double b2 = vx + vy + C2;
-                sum_s += (a1 * a2) / (b1 * b2);
+                const double d = b1 * b2;
+                const double s = (a1 * a2) / d;
+                if (map) map[i] = s;
+                if (interior) sum_s += s;
+                if (need_grad && interior) {
+                    const double sb2 = s / b2;
+                    uxx[i] = inv_m * (2.0 * cov_norm * (a1 / d));
+                    uyy[i] = inv_m * (-cov_norm * sb2);
+                    uxy[i] = inv_m * 2.0 * ((ux[i] * a2 - cov_norm * ux[i] * a1) / d -
+                                            (uy[i] * s) / b1 + cov_norm * uy[i] * sb2);
+                }
             }
         }
-        const double mssim = sum_s / static_cast<double>(crop_count);
-        return {WasmArray::from_vector(std::vector<double>{mssim}, {1})};
-    }
-
-    WasmArray full_arr;
-    std::unique_ptr<double[]> s_owned;
-    double* S = nullptr;
-    if (need_full) {
-        full_arr = WasmArray::create<double>({rows, cols});
-        S = full_arr.mut_ptr<double>();
-    } else {
-        s_owned.reset(new double[n]);
-        S = s_owned.get();
-    }
-
-    std::unique_ptr<double[]> A1(new double[n]), A2(new double[n]), B1(new double[n]), B2(new double[n]), D(new double[n]);
-    for (std::size_t i = 0; i < n; ++i) {
-        const double vx = cov_norm * (uxx[i] - ux[i] * ux[i]);
-        const double vy = cov_norm * (uyy[i] - uy[i] * uy[i]);
-        const double vxy = cov_norm * (uxy[i] - ux[i] * uy[i]);
-        A1[i] = 2.0 * ux[i] * uy[i] + C1;
-        A2[i] = 2.0 * vxy + C2;
-        B1[i] = ux[i] * ux[i] + uy[i] * uy[i] + C1;
-        B2[i] = vx + vy + C2;
-        D[i] = B1[i] * B2[i];
-        S[i] = (A1[i] * A2[i]) / D[i];
-    }
-
-    double sum_s = 0.0;
-    for (std::size_t r = pad; r < rows - pad; ++r) {
-        for (std::size_t c = pad; c < cols - pad; ++c) {
-            sum_s += S[r * cols + c];
+        if (need_grad && !interior) {
+            std::fill(uxx.get() + begin, uxx.get() + end, 0.0);
+            std::fill(uyy.get() + begin, uyy.get() + end, 0.0);
+            std::fill(uxy.get() + begin, uxy.get() + end, 0.0);
         }
-    }
-    const double mssim = sum_s / static_cast<double>(crop_count);
+    };
+    const auto pad = win_size / 2;
+    std::size_t cursor = 0;
+    detail::for_each_window_row(shape, pad, pad, [&](std::size_t begin, std::size_t end) {
+        evaluate(cursor, begin, false);
+        evaluate(begin, end, true);
+        cursor = end;
+    });
+    evaluate(cursor, n, false);
 
-    std::vector<WasmArray> out;
-    out.push_back(WasmArray::from_vector(std::vector<double>{mssim}, {1}));
-
+    auto out = score_result(sum_s / static_cast<double>(crop_count));
     if (need_grad) {
-        const double inv_m = 1.0 / static_cast<double>(crop_count);
-        std::vector<double> w_alpha(n, 0.0), w_beta(n, 0.0), w_gamma(n, 0.0);
-        for (std::size_t r = pad; r < rows - pad; ++r) {
-            for (std::size_t c = pad; c < cols - pad; ++c) {
-                const std::size_t i = r * cols + c;
-                const double a1d = A1[i] / D[i];
-                const double sb2 = S[i] / B2[i];
-                w_alpha[i] = inv_m * (2.0 * cov_norm * a1d);
-                w_beta[i] = inv_m * (-cov_norm * sb2);
-                w_gamma[i] = inv_m * 2.0 * (
-                    (ux[i] * A2[i] - cov_norm * ux[i] * A1[i]) / D[i] -
-                    (uy[i] * S[i]) / B1[i] +
-                    cov_norm * uy[i] * sb2);
-            }
-        }
-        std::unique_ptr<double[]> f_alpha(new double[n]), f_beta(new double[n]), f_gamma(new double[n]);
-        separable_filter_2d(w_alpha.data(), f_alpha.get(), rows, cols, kernel);
-        separable_filter_2d(w_beta.data(), f_beta.get(), rows, cols, kernel);
-        separable_filter_2d(w_gamma.data(), f_gamma.get(), rows, cols, kernel);
-        WasmArray grad = WasmArray::create<double>({rows, cols});
+        mean(uxx.get(), ux.get());
+        mean(uyy.get(), uy.get());
+        mean(uxy.get(), product.get());
+        WasmArray grad = WasmArray::create<double>(shape);
         double* gptr = grad.mut_ptr<double>();
-        for (std::size_t i = 0; i < n; ++i) {
-            gptr[i] = x[i] * f_alpha[i] + 2.0 * y[i] * f_beta[i] + f_gamma[i];
-        }
+        for (std::size_t i = 0; i < n; ++i)
+            gptr[i] = x[i] * ux[i] + 2.0 * y[i] * uy[i] + product[i];
         out.push_back(std::move(grad));
     }
-
-    if (need_full) {
-        out.push_back(std::move(full_arr));
-    }
+    if (need_full) out.push_back(std::move(full_arr));
     return out;
 }
 

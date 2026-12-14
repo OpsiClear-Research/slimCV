@@ -21,6 +21,18 @@
 #pragma GCC optimize ("fp-contract=off")
 #endif
 
+#if defined(SLIMCV_AVX2) && (defined(_M_X64) || defined(__x86_64__))
+#include <immintrin.h>
+#define SLIMCV_WINDOWED_RESAMPLE_SIMD
+#if defined(_MSC_VER) && !defined(__clang__)
+#define SLIMCV_WINDOWED_RESAMPLE_AVX2 __declspec(noinline)
+#elif defined(__clang__)
+#define SLIMCV_WINDOWED_RESAMPLE_AVX2 __attribute__((target("avx2"), noinline))
+#else
+#define SLIMCV_WINDOWED_RESAMPLE_AVX2 __attribute__((target("avx2"), optimize("fp-contract=off"), noinline))
+#endif
+#endif
+
 namespace slimcv {
 namespace {
 
@@ -393,6 +405,39 @@ std::vector<Working> reduce_box(const Input* src, std::size_t src_width, std::si
     return out;
 }
 
+#ifdef SLIMCV_WINDOWED_RESAMPLE_SIMD
+SLIMCV_WINDOWED_RESAMPLE_AVX2
+std::size_t resample_vert_f64_avx2(const double* src, double* dst, std::size_t row_width,
+                                   const double* weights, std::size_t taps) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    std::size_t j = 0;
+    for (; j + 8 <= row_width; j += 8) {
+        auto sum0 = _mm256_setzero_pd();
+        auto sum1 = _mm256_setzero_pd();
+        const double* row = src + j;
+        for (std::size_t k = 0; k < taps; ++k, row += row_width) {
+            const auto w = _mm256_set1_pd(weights[k]);
+            sum0 = _mm256_add_pd(sum0, _mm256_mul_pd(w, _mm256_loadu_pd(row)));
+            sum1 = _mm256_add_pd(sum1, _mm256_mul_pd(w, _mm256_loadu_pd(row + 4)));
+        }
+        _mm256_storeu_pd(dst + j, sum0);
+        _mm256_storeu_pd(dst + j + 4, sum1);
+    }
+    for (; j + 4 <= row_width; j += 4) {
+        auto sum = _mm256_setzero_pd();
+        const double* row = src + j;
+        for (std::size_t k = 0; k < taps; ++k, row += row_width) {
+            const auto w = _mm256_set1_pd(weights[k]);
+            sum = _mm256_add_pd(sum, _mm256_mul_pd(w, _mm256_loadu_pd(row)));
+        }
+        _mm256_storeu_pd(dst + j, sum);
+    }
+    return j;
+}
+#endif
+
 template<bool Associate, class Input, class Intermediate, class Weight>
 void filter_horizontal(const Input* src, Intermediate* dst, std::size_t rows,
                        std::size_t src_width, std::size_t row_width, std::size_t channels,
@@ -409,22 +454,41 @@ void filter_horizontal(const Input* src, Intermediate* dst, std::size_t rows,
             for (const auto& [first, offset, taps] : plan.ranges) {
                 const auto* weights = plan.weights.data() + offset;
                 const auto* pixel = input + first * channels;
-                for (std::size_t ch = 0; ch < channels; ++ch) {
-#ifdef SLIMCV_AVX2
-                    if constexpr (fixed) {
-                        if (simd && taps >= 8) {
-                            *output++ = detail::resample_horiz_u8_avx2(pixel + ch, channels, weights, taps);
-                            continue;
+                if constexpr (!fixed && !Associate) {
+                    if (channels == 1) {
+                        double sum = 0.0;
+                        for (std::size_t k = 0; k < taps; ++k)
+                            sum += static_cast<double>(weights[k]) * static_cast<double>(pixel[k]);
+                        *output++ = from_double<Intermediate>(sum);
+                    } else {
+                        double sum[4]{};
+                        for (std::size_t k = 0; k < taps; ++k) {
+                            const double w = static_cast<double>(weights[k]);
+                            const auto* p = pixel + k * channels;
+                            for (std::size_t ch = 0; ch < channels; ++ch)
+                                sum[ch] += w * static_cast<double>(p[ch]);
                         }
+                        for (std::size_t ch = 0; ch < channels; ++ch)
+                            *output++ = from_double<Intermediate>(sum[ch]);
                     }
+                } else {
+                    for (std::size_t ch = 0; ch < channels; ++ch) {
+#ifdef SLIMCV_AVX2
+                        if constexpr (fixed) {
+                            if (simd && taps >= 8) {
+                                *output++ = detail::resample_horiz_u8_avx2(pixel + ch, channels, weights, taps);
+                                continue;
+                            }
+                        }
 #endif
-                    Accumulator sum = fixed ? detail::kHalf : 0;
-                    for (std::size_t k = 0; k < taps; ++k) {
-                        sum += static_cast<Accumulator>(weights[k]) *
-                               read_sample<Accumulator, Associate>(pixel + k * channels, ch, channels, alpha_shift);
+                        Accumulator sum = fixed ? detail::kHalf : 0;
+                        for (std::size_t k = 0; k < taps; ++k) {
+                            sum += static_cast<Accumulator>(weights[k]) *
+                                   read_sample<Accumulator, Associate>(pixel + k * channels, ch, channels, alpha_shift);
+                        }
+                        if constexpr (fixed) *output++ = detail::resample_clip_u8(sum);
+                        else *output++ = from_double<Intermediate>(sum);
                     }
-                    if constexpr (fixed) *output++ = detail::resample_clip_u8(sum);
-                    else *output++ = from_double<Intermediate>(sum);
                 }
             }
         }
@@ -438,7 +502,7 @@ void filter_vertical(const Intermediate* src, Output* dst, std::size_t y_min,
     static constexpr bool fixed = std::is_same_v<Weight, std::int32_t>;
     using Accumulator = std::conditional_t<fixed, std::int64_t, double>;
 #ifdef SLIMCV_AVX2
-    const bool simd = !Alpha && (fixed || std::is_same_v<Output, float>) && has_avx2();
+    const bool simd = !Alpha && (fixed || std::is_same_v<Output, float> || std::is_same_v<Output, double>) && has_avx2();
 #endif
     detail::partition(plan.ranges.size(), workers, [&](std::size_t begin, std::size_t end, std::size_t) {
         for (std::size_t r = begin; r < end; ++r) {
@@ -472,6 +536,11 @@ void filter_vertical(const Intermediate* src, Output* dst, std::size_t y_min,
                 } else if constexpr (std::is_same_v<Output, float>) {
                     if (simd) j = detail::resample_vert_f32_avx2(input, output, row_width, weights, taps);
                 }
+#ifdef SLIMCV_WINDOWED_RESAMPLE_SIMD
+                else if constexpr (std::is_same_v<Output, double>) {
+                    if (simd && row_width >= 4) j = resample_vert_f64_avx2(input, output, row_width, weights, taps);
+                }
+#endif
 #endif
                 for (; j < row_width; ++j) {
                     if constexpr (fixed) output[j] = detail::resample_clip_u8(dot(j));

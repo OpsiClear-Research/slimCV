@@ -1831,3 +1831,135 @@ def test_wave11_safety_and_fastpath_regressions():
                 xx.graph.route_through_array(nan_c, (0, 0), (11, 11), geometric=True)
     finally:
         xx.set_num_threads(prev_th)
+
+
+def test_wave14_topology_and_graph_reductions():
+    pytest.importorskip("skimage")
+    import scipy.sparse as sp
+    import slimcv as xx
+    from skimage import filters as sk_filters
+    from skimage import graph as sk_graph
+    from skimage import measure as sk_measure
+    from skimage import morphology as sk_morph
+    from skimage import segmentation as sk_seg
+
+    prev_th = xx.get_num_threads()
+    try:
+        rng = np.random.default_rng(20261214)
+
+        # 1. central_pixel > 10,000-vertex cliff (10,005-node unit chain: center=5002, min sum=5002*5003)
+        n_chain = 10005
+        rows = np.concatenate([np.arange(n_chain - 1, dtype=np.int32), np.arange(1, n_chain, dtype=np.int32)])
+        cols = np.concatenate([np.arange(1, n_chain, dtype=np.int32), np.arange(n_chain - 1, dtype=np.int32)])
+        chain = sp.csr_matrix((np.ones(rows.size, dtype=np.float64), (rows, cols)), shape=(n_chain, n_chain))
+        c_idx, c_sums = xx.graph.central_pixel(chain)
+        assert int(c_idx) == 5002
+        assert c_sums[5002] == float(5002 * 5003)
+        assert c_sums[0] == float((n_chain - 1) * n_chain // 2)
+
+        # 2. cut_normalized with > 48 disconnected components + built-in plain RAG contraction
+        labels_grid = np.arange(64, dtype=np.int32).reshape(8, 8)
+        labels_64 = np.repeat(np.repeat(labels_grid, 4, axis=0), 4, axis=1)
+        img_64 = np.stack([labels_64 / 64.0, (labels_64 % 8) / 8.0, (labels_64 // 8) / 8.0], axis=-1)
+        rag_xx = xx.graph.rag_mean_color(img_64, labels_64, mode="similarity")
+        rag_sk = sk_graph.rag_mean_color(img_64, labels_64, mode="similarity")
+        assert_array_equal(
+            xx.graph.cut_threshold(labels_64, rag_xx, 0.5, in_place=False),
+            sk_graph.cut_threshold(labels_64, rag_sk, 0.5, in_place=False),
+        )
+        # Disconnect graph into > 48 components to exercise sparse fallback
+        rag_disc_xx = xx.graph.RAG()
+        rag_disc_sk = sk_graph.RAG()
+        for i in range(60):
+            rag_disc_xx.add_node(i, labels=[i])
+            rag_disc_sk.add_node(i, labels=[i])
+        for i in range(0, 60, 2):
+            rag_disc_xx.add_edge(i, i + 1, weight=0.5)
+            rag_disc_sk.add_edge(i, i + 1, weight=0.5)
+        lbl60 = np.arange(60, dtype=np.int32).reshape(6, 10)
+        nc_xx = xx.graph.cut_normalized(lbl60, rag_disc_xx, in_place=False, rng=np.random.default_rng(7))
+        nc_sk = sk_graph.cut_normalized(lbl60, rag_disc_sk, in_place=False, rng=np.random.default_rng(7))
+        assert nc_xx.shape == nc_sk.shape and np.unique(nc_xx).size == np.unique(nc_sk).size
+
+        # 3. Lifted > 512 cliffs: Zhang skeletonize, Guo-Hall thin, convex_hull_image/object
+        big = np.zeros((520, 520), dtype=bool)
+        big[40:120, 50:490] = True
+        big[100:480, 220:280] = True
+        big[360:430, 80:460] = True
+        assert_array_equal(xx.morphology.skeletonize(big, method="zhang"), sk_morph.skeletonize(big, method="zhang"))
+        assert_array_equal(xx.morphology.thin(big), sk_morph.thin(big))
+        assert_array_equal(xx.morphology.thin(big, max_num_iter=520), sk_morph.thin(big, max_num_iter=520))
+        assert_array_equal(xx.morphology.convex_hull_image(big), sk_morph.convex_hull_image(big))
+        assert_array_equal(xx.morphology.convex_hull_object(big), sk_morph.convex_hull_object(big))
+
+        # 4. 2D & 3D Lee skeletonize parity
+        small_2d = np.zeros((48, 48), dtype=bool)
+        small_2d[8:40, 12:36] = True
+        small_2d[16:32, 18:30] = False
+        assert_array_equal(xx.morphology.skeletonize(small_2d, method="lee"), sk_morph.skeletonize(small_2d, method="lee"))
+        vol_3d = np.zeros((16, 16, 16), dtype=bool)
+        vol_3d[3:13, 3:13, 3:13] = True
+        vol_3d[6:10, 6:10, 6:10] = False
+        assert_array_equal(xx.morphology.skeletonize(vol_3d, method="lee"), sk_morph.skeletonize(vol_3d, method="lee"))
+
+        # 5. Lifted > 192 medial_axis cliff
+        ma_img = np.zeros((200, 200), dtype=bool)
+        ma_img[25:175, 40:160] = True
+        ma_img[70:130, 80:120] = False
+        s_xx, d_xx = xx.morphology.medial_axis(ma_img, return_distance=True, rng=np.random.default_rng(13))
+        s_sk, d_sk = sk_morph.medial_axis(ma_img, return_distance=True, rng=np.random.default_rng(13))
+        assert_array_equal(s_xx, s_sk)
+        assert_allclose(d_xx, d_sk)
+
+        # 6. Lifted > 131,072 find_contours cliff across uint8, float32, float64
+        yy, xx_g = np.ogrid[-200:200, -200:200]
+        disc = (yy * yy + xx_g * xx_g).astype(np.float64)
+        for dt, lvl in ((np.uint8, 120.5), (np.float32, 10000.0), (np.float64, 10000.0)):
+            arr = np.clip(disc / 300.0, 0, 255).astype(dt) if dt == np.uint8 else disc.astype(dt)
+            c_xx = xx.measure.find_contours(arr, level=lvl)
+            c_sk = sk_measure.find_contours(arr, level=lvl)
+            assert len(c_xx) == len(c_sk)
+            for a, b in zip(c_xx, c_sk):
+                assert_allclose(a, b, rtol=1e-12, atol=1e-12)
+
+        # 7. Sparse-unknown random_walker (< 50% unknown) + direct float/3D local_extrema
+        rw_img = rng.random((40, 40), dtype=np.float64)
+        markers = np.ones((40, 40), dtype=np.int32)
+        markers[15:25, 15:25] = 0
+        markers[20, 20] = 2
+        assert_array_equal(xx.segmentation.random_walker(rw_img, markers, beta=10.0),
+                           sk_seg.random_walker(rw_img, markers, beta=10.0))
+
+        fl = rng.random((32, 32), dtype=np.float32)
+        assert_array_equal(xx.morphology.local_minima(fl), sk_morph.local_minima(fl))
+        assert_array_equal(xx.morphology.local_maxima(fl), sk_morph.local_maxima(fl))
+        vol_i = rng.integers(0, 12, size=(10, 12, 14), dtype=np.int16)
+        assert_array_equal(xx.morphology.local_minima(vol_i), sk_morph.local_minima(vol_i))
+        assert_array_equal(xx.morphology.local_maxima(vol_i), sk_morph.local_maxima(vol_i))
+
+        # 8. Marching cubes step_size=2 on 3x3x3 + parallel 2D/3D bool label + scanline flood_fill
+        v3 = np.zeros((3, 3, 3), dtype=np.float32)
+        v3[0, 0, 0] = 2.0
+        for classic in (False, True):
+            m_xx = xx.measure.marching_cubes(v3, level=1.0, step_size=2, method="lorensen" if classic else "lewiner")
+            m_sk = sk_measure.marching_cubes(v3, level=1.0, step_size=2, method="lorensen" if classic else "lewiner")
+            assert len(m_xx[0]) == len(m_sk[0]) and len(m_xx[1]) == len(m_sk[1])
+
+        for th in (1, 4):
+            xx.set_num_threads(th)
+            b2 = rng.random((128, 128)) > 0.55
+            assert_array_equal(xx.measure.label(b2), sk_measure.label(b2))
+            b3 = rng.random((24, 24, 24)) > 0.65
+            assert_array_equal(xx.measure.label(b3), sk_measure.label(b3))
+            assert_array_equal(xx.morphology.remove_small_holes(b2, max_size=16),
+                               sk_morph.remove_small_holes(b2, max_size=16))
+            assert_array_equal(xx.segmentation.flood_fill(vol_i[0], (5, 5), 99, tolerance=2),
+                               sk_seg.flood_fill(vol_i[0], (5, 5), 99, tolerance=2))
+            assert_allclose(xx.measure.euler_number(b2, connectivity=1), sk_measure.euler_number(b2, connectivity=1))
+            assert_allclose(xx.measure.euler_number(b3, connectivity=1), sk_measure.euler_number(b3, connectivity=1))
+            assert_allclose(xx.measure.perimeter(b2), sk_measure.perimeter(b2))
+            assert_allclose(xx.measure.perimeter_crofton(b2), sk_measure.perimeter_crofton(b2))
+            assert_array_equal(xx.filters.apply_hysteresis_threshold(fl, 0.3, 0.7),
+                               sk_filters.apply_hysteresis_threshold(fl, 0.3, 0.7))
+    finally:
+        xx.set_num_threads(prev_th)

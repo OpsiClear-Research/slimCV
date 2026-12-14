@@ -1,11 +1,21 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
+#include "bind_pixel_type.hpp"
+#include "slimcv/join_segmentations.hpp"
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
+#include <array>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
+
+namespace slimcv::detail {
+std::optional<JoinType> join_segmentations_into(const ComponentsView&, const ComponentsView&,
+    const std::function<bool(JoinType, JoinType, std::uint64_t, std::uint64_t&, JoinParameters&)>& prepare,
+    const std::function<void*(unsigned, JoinType, std::size_t)>& allocate);
+}
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
@@ -141,24 +151,104 @@ Obj clear_border(Obj labels, Py_ssize_t buffer, Obj bg, Obj mask, Obj out) {
     auto comp = c.attr("morphology").attr("label")(out, "background"_a = 0, "return_num"_a = true);
     return c.attr("consumer_clear")(c.attr("consumer_indices")(comp[0]), borders, comp[1], out, bg);
 }
+b::dtype ranked_dtype(const b::dtype& original, slimcv::JoinType type) {
+    if ((original.kind() == 'i') == type.is_signed) return original;
+    return b::dtype("u" + std::to_string(type.bytes));
+}
+
+Obj join_native(Obj left, Obj right, const Shape& dims, bool mappings, Obj& factor) {
+    if (dims.empty() || !b::is_exact_ndarray(left) || !b::is_exact_ndarray(right)) return nb::none();
+    const auto x = nb::borrow<b::array>(left), y = nb::borrow<b::array>(right);
+    const auto eligible = [](const b::array& a) {
+        const auto dt = a.dtype();
+        // The original flattened-map adapter owns the read-only, swapped and
+        // metadata-dependent protocols. Do not bypass its errors or descriptors.
+        return a.size() && a.writeable() && PyTypeNum_ISINTEGER(dt.num()) &&
+               b::is_native_byteorder(dt) && !b::has_metadata(dt);
+    };
+    if (!eligible(x) || !eligible(y)) return nb::none();
+    const auto xd = x.dtype(), yd = y.dtype();
+    const auto view = [](const b::array& a) {
+        return slimcv::ComponentsView{a.data(), b::pixel_type(a.dtype()), false, false,
+            {a.shape(), a.shape() + a.ndim()}, {a.strides(), a.strides() + a.ndim()}};
+    };
+    const auto xv = view(x), yv = view(y);
+    const b::ViewRequirements requirements{.writeable = true, .match_strides = true, .match_data = true,
+                                           .require_c_style = false, .require_aligned = false};
+    const b::ValidatedView x_view(x, xd, "join input changed during allocation", requirements);
+    const b::ValidatedView y_view(y, yd, "join input changed during allocation", requirements);
+    b::dtype sum_dtype;
+    std::array<b::array, 4> outputs;
+    const auto n = np();
+    const auto prepare = [&](slimcv::JoinType xt, slimcv::JoinType yt, std::uint64_t maximum,
+                             std::uint64_t& multiplier, slimcv::JoinParameters& p) {
+        nb::gil_scoped_acquire acquire;
+        // Preserve the original NumPy scalar width, overflow warning, and
+        // NumPy 1 vs 2 scalar/array promotion, without materializing relabels.
+        factor = yd.attr("type")(nb::int_(maximum)) + n.attr("uint8")(1);
+        if (factor <= nb::int_(0)) return false;
+        const auto result_type = n.attr("result_type");
+        const auto product = b::dtype::from_args(result_type(factor, b::array(ranked_dtype(xd, xt), 0)));
+        sum_dtype = b::dtype::from_args(result_type(product, ranked_dtype(yd, yt)));
+        const auto div = mappings ? b::dtype::from_args(result_type(b::array(sum_dtype, 0), factor)) : sum_dtype;
+        if (!PyTypeNum_ISINTEGER(sum_dtype.num()) || !PyTypeNum_ISINTEGER(div.num())) return false;
+        const auto type = [](const b::dtype& dt) -> slimcv::JoinType {
+            return {static_cast<unsigned>(dt.itemsize()), dt.kind() == 'i'};
+        };
+        p = {type(product), type(sum_dtype), type(div), mappings};
+        multiplier = nb::cast<std::uint64_t>(nb::int_(factor));
+        return true;
+    };
+    const auto allocate = [&](unsigned field, slimcv::JoinType t, std::size_t size) -> void* {
+        nb::gil_scoped_acquire acquire;
+        const auto length = static_cast<Py_ssize_t>(size);
+        if (field == 0) {
+            outputs[0] = b::empty_c_array(sum_dtype, x_view.shape_data(), static_cast<int>(x_view.ndim()));
+            x_view.validate();
+            y_view.validate();
+        } else {
+            const auto dt = field == 1 ? ranked_dtype(sum_dtype, t) : field == 2 ? xd : yd;
+            outputs[field] = b::empty_c_array(dt, &length, 1);
+        }
+        return outputs[field].mutable_data();
+    };
+    x_view.validate();
+    y_view.validate();
+    std::optional<slimcv::JoinType> result;
+    {
+        nb::gil_scoped_release release;
+        result = slimcv::detail::join_segmentations_into(xv, yv, prepare, allocate);
+    }
+    if (!result) return nb::none();
+    if (result->is_signed != (sum_dtype.kind() == 'i'))
+        outputs[0].attr("dtype") = ranked_dtype(sum_dtype, *result);
+    if (!mappings) return outputs[0];
+    return nb::make_tuple(outputs[0], ArrayMap(outputs[1], outputs[2]), ArrayMap(outputs[1], outputs[3]));
+}
+
 Obj join_segmentations(Obj a, Obj b, bool mappings) {
-    if (shape(a) != shape(b))
+    const auto dims = shape(a);
+    if (dims != shape(b))
         throw nb::value_error(("Cannot join segmentations of different shape. s1.shape: " +
                                nb::cast<std::string>(nb::str(Obj(a.attr("shape")))) +
                                ", s2.shape: " + nb::cast<std::string>(nb::str(Obj(b.attr("shape")))))
                                   .c_str());
+    Obj factor = nb::none();
+    auto native = join_native(a, b, dims, mappings, factor);
+    if (!native.is_none()) return native;
     auto x = relabel_sequential(a, 1), y = relabel_sequential(b, 1);
-    auto factor = core().attr("consumer_max")(b) + np().attr("uint8")(1);
-    if (factor <= nb::int_(0))
-        unsupported("join_segmentations");
+    if (factor.is_none()) factor = b.attr("max")() + np().attr("uint8")(1);
+    const bool wrapped_factor = factor <= nb::int_(0);
     auto product = np().attr("result_type")(factor, x[0]);
     auto sum = np().attr("result_type")(product, y[0].attr("dtype"));
-    auto encoded = core().attr("join_encode")(x[0], y[0], nb::int_(factor), product, sum);
+    auto encoded = wrapped_factor ? factor * Obj(x[0]) + Obj(y[0])
+                                  : core().attr("join_encode")(x[0], y[0], nb::int_(factor), product, sum);
     auto joined = relabel_sequential(encoded, 1);
     if (!mappings)
         return joined[0];
     Obj keys = joined[2].attr("in_values"), vals = joined[2].attr("out_values");
-    auto pair = core().attr("join_divmod")(vals, nb::int_(factor), np().attr("result_type")(vals, factor));
+    auto pair = wrapped_factor ? np().attr("divmod")(vals, factor)
+                               : core().attr("join_divmod")(vals, nb::int_(factor), np().attr("result_type")(vals, factor));
     return nb::make_tuple(joined[0], ArrayMap(keys, x[2][pair[0]]), ArrayMap(keys, y[2][pair[1]]));
 }
 Obj checkerboard_level_set(Obj dims, long long size) {
@@ -305,8 +395,19 @@ Obj mark_boundaries(Obj image, Obj labels, Obj color, Obj outline, const std::st
     return out;
 }
 Obj expand_labels(Obj image, double distance, Obj spacing) {
-    auto sampling = np().attr("broadcast_to")(spacing, shape(image).size()).attr("tolist")();
-    return checked(core().attr("expand_labels_integer")(image, distance, nb::tuple(sampling)), "expand_labels");
+    auto labels = b::as_array(image);
+    if (labels.ndim() < 1 || labels.ndim() > 4)
+        throw nb::value_error("expand_labels requires a 1D to 4D label image");
+    // Reject oversized views before materializing a strided label field.
+    if (!labels.size() || labels.size() > 64 * 1024 * 1024 ||
+        *std::max_element(labels.shape(), labels.shape() + labels.ndim()) > 65536)
+        throw nb::value_error("expand_labels shape is outside the native domain");
+    if (!b::is_aligned_c(labels))
+        labels = b::prepare_aligned_c_array(labels, false);
+    if (PyArray_Check(spacing.ptr()))
+        b::check_array_storage_with_buffers(nb::borrow<b::array>(spacing));
+    auto sampling = np().attr("broadcast_to")(spacing, labels.ndim()).attr("tolist")();
+    return checked(core().attr("expand_labels_integer")(labels, distance, sampling), "expand_labels");
 }
 } // namespace
 void bind_segmentation_algorithms(nb::module_&);

@@ -37,11 +37,16 @@ bool solve(std::vector<double>& matrix, std::vector<double>& rhs, std::size_t wi
                              matrix.begin() + column * width);
             for (std::size_t k = 0; k < 2; ++k) std::swap(rhs[pivot * 2 + k], rhs[column * 2 + k]);
         }
+        const double* pivot_row = matrix.data() + column * width;
+        const double pivot_diag = pivot_row[column];
+        const double rhs0 = rhs[column * 2], rhs1 = rhs[column * 2 + 1];
         for (std::size_t row = column + 1; row < width; ++row) {
-            const double factor = matrix[row * width + column] / matrix[column * width + column];
+            double* target_row = matrix.data() + row * width;
+            const double factor = target_row[column] / pivot_diag;
             for (std::size_t k = column + 1; k < width; ++k)
-                matrix[row * width + k] -= factor * matrix[column * width + k];
-            for (std::size_t k = 0; k < 2; ++k) rhs[row * 2 + k] -= factor * rhs[column * 2 + k];
+                target_row[k] -= factor * pivot_row[k];
+            rhs[row * 2] -= factor * rhs0;
+            rhs[row * 2 + 1] -= factor * rhs1;
         }
     }
     for (std::size_t row = width; row-- > 0;) {
@@ -65,9 +70,9 @@ bool thin_plate_spline_fit(const double* src, const double* dst, std::size_t cou
     std::vector<double> matrix(width * width), rhs(width * 2);
     std::copy_n(dst, count * 2, rhs.begin());
     for (std::size_t i = 0; i < count; ++i) {
+        const double xi = src[2 * i], yi = src[2 * i + 1];
         for (std::size_t j = 0; j < i; ++j) {
-            const auto kernel = static_cast<float>(radial(src[2 * i] - src[2 * j],
-                                                          src[2 * i + 1] - src[2 * j + 1]));
+            const auto kernel = static_cast<float>(radial(xi - src[2 * j], yi - src[2 * j + 1]));
             matrix[i * width + j] = matrix[j * width + i] = kernel;
         }
         matrix[i * width + count] = matrix[count * width + i] = 1;
@@ -88,6 +93,8 @@ bool thin_plate_spline_apply(const double* src, const double* weights, std::size
         (rows && (!coords || !output)) || !bounded(src, 2 * count, 1e6) ||
         !bounded(weights, 2 * (count + 3), 1e18)) return false;
     const auto* affine = weights + 2 * count;
+    const double a0 = affine[0], a1 = affine[1], a2 = affine[2];
+    const double a3 = affine[3], a4 = affine[4], a5 = affine[5];
     const auto workload = rows * std::min(count, std::size_t(16));
     std::atomic<bool> supported{true};
     detail::partition(rows, detail::active_workers(workload), [&](auto begin, auto end, auto) {
@@ -103,8 +110,8 @@ bool thin_plate_spline_apply(const double* src, const double* weights, std::size
                 sum_x += kernel * weights[2 * i];
                 sum_y += kernel * weights[2 * i + 1];
             }
-            output[2 * row] = (affine[0] + (affine[2] * x + affine[4] * y)) + sum_x;
-            output[2 * row + 1] = (affine[1] + (affine[3] * x + affine[5] * y)) + sum_y;
+            output[2 * row] = (a0 + (a2 * x + a4 * y)) + sum_x;
+            output[2 * row + 1] = (a1 + (a3 * x + a5 * y)) + sum_y;
         }
     });
     return supported.load(std::memory_order_relaxed);

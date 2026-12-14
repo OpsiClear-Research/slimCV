@@ -5,11 +5,13 @@
 #include "resample_detail.hpp"
 #include "execution.hpp"
 #include "resize_cast.hpp"
+#include "slimcv/pipeline_resources.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 #ifdef SLIMCV_AVX2
@@ -85,30 +87,59 @@ double map_coordinate(double coordinate,std::ptrdiff_t length,GaussianBorder bor
     }
     return coordinate;
 }
-ZoomPlan make_plan(const std::vector<std::size_t>& input,
-                   const std::vector<std::size_t>& output,std::size_t padding,
-                   const ZoomOptions& options) {
-    ZoomPlan plan;plan.count=size(output);plan.output_strides=strides(output);
-    plan.order=options.order;plan.cval=options.cval;plan.axes.resize(input.size());
-    const auto source_strides=strides(input);const auto taps=std::size_t(options.order+1);
+struct ZoomGeometry {
+    std::vector<std::vector<ZoomPoint>> axes;
+    std::vector<std::size_t> output_strides;
+    std::vector<std::uint8_t> footprint;
+    std::size_t count=0,corners=1;
+    int order=1;
+
+    ZoomPlan view(double cval) const {
+        return {axes,output_strides,footprint,count,corners,order,cval};
+    }
+};
+struct CachedZoom {
+    ZoomGeometry geometry;
+    std::vector<std::size_t> input;
+    std::size_t padding;
+    GaussianBorder border;
+};
+// The sampler receives contiguous storage, including any spline padding.
+// Shapes determine all element strides, independently of pixel type.
+struct ZoomGrid {
+    const std::vector<std::size_t>& input;
+    const std::vector<std::size_t>& output;
+    std::size_t input_count,output_count,padding;
+    int order;
+    GaussianBorder border;
+
+    ZoomGeometry build() const;
+    std::shared_ptr<const CachedZoom> cached() const;
+};
+ZoomGeometry ZoomGrid::build() const {
+    ZoomGeometry plan;plan.count=output_count;plan.output_strides=strides(output);
+    plan.order=order;plan.axes.resize(input.size());
+    auto source_stride=input_count;
+    const auto taps=std::size_t(order+1);
     for(std::size_t axis=0;axis<input.size();++axis) {
         if(plan.corners>limit/taps)throw std::overflow_error("zoom footprint overflow");
         plan.corners*=taps;
+        source_stride/=input[axis];
         auto& points=plan.axes[axis];points.resize(output[axis]);
         const double scale=double(input[axis]-2*padding)/double(output[axis]);
         for(std::size_t i=0;i<points.size();++i) {
             double coordinate=(double(i)+.5)*scale-.5+double(padding);
-            if(options.border!=GaussianBorder::constant && options.border!=GaussianBorder::nearest)
-                coordinate=map_coordinate(coordinate,std::ptrdiff_t(input[axis]),options.border);
-            auto& point=points[i];point.weights=spline_weights(coordinate,options.order);
-            const auto start=std::ptrdiff_t(std::floor(coordinate+(options.order&1 ? 0. : .5)))-options.order/2;
+            if(border!=GaussianBorder::constant && border!=GaussianBorder::nearest)
+                coordinate=map_coordinate(coordinate,std::ptrdiff_t(input[axis]),border);
+            auto& point=points[i];point.weights=spline_weights(coordinate,order);
+            const auto start=std::ptrdiff_t(std::floor(coordinate+(order&1 ? 0. : .5)))-order/2;
             for(std::size_t tap=0;tap<taps;++tap) {
                 auto index=start+std::ptrdiff_t(tap);
-                if(options.border==GaussianBorder::constant && (index<0 || std::size_t(index)>=input[axis]))
+                if(border==GaussianBorder::constant && (index<0 || std::size_t(index)>=input[axis]))
                     point.offsets[tap]=-1;
                 else {
-                    index=std::ptrdiff_t(map_coordinate(double(index),std::ptrdiff_t(input[axis]),options.border));
-                    point.offsets[tap]=index*std::ptrdiff_t(source_strides[axis]);
+                    index=std::ptrdiff_t(map_coordinate(double(index),std::ptrdiff_t(input[axis]),border));
+                    point.offsets[tap]=index*std::ptrdiff_t(source_stride);
                 }
             }
         }
@@ -138,6 +169,40 @@ ZoomPlan make_plan(const std::vector<std::size_t>& input,
     }
     return plan;
 }
+std::shared_ptr<const CachedZoom> ZoomGrid::cached() const {
+    namespace resource=pipeline::resource;
+    if(!resource::active() || !resource::standard_fp())return {};
+
+    // Bypass oversized tables before allocating a cache entry. The footprint
+    // has rank * taps^rank bytes even when every output axis is short.
+    auto remaining=resource::Store::max_bytes-sizeof(CachedZoom);
+    std::size_t corners=1;
+    const auto taps=std::size_t(order+1);
+    for(auto length:output) {
+        if(length>remaining/sizeof(ZoomPoint))return {};
+        remaining-=length*sizeof(ZoomPoint);
+        if(corners>remaining/taps)return {};
+        corners*=taps;
+    }
+    const auto per_axis=sizeof(std::vector<ZoomPoint>)+2*sizeof(std::size_t)+corners;
+    if(output.size()>remaining/per_axis)return {};
+
+    return resource::get_fp<CachedZoom>([&](const CachedZoom& entry) {
+        if(entry.geometry.order!=order || entry.border!=border ||
+           entry.padding!=padding || entry.input!=input)return false;
+        for(std::size_t axis=0;axis<output.size();++axis)
+            if(entry.geometry.axes[axis].size()!=output[axis])return false;
+        return true;
+    },[&] {
+        return CachedZoom{build(),input,padding,border};
+    },[](const CachedZoom& entry) {
+        const auto& g=entry.geometry;
+        auto bytes=sizeof(entry)+(entry.input.capacity()+g.output_strides.capacity())*sizeof(std::size_t)
+                  +g.axes.capacity()*sizeof(std::vector<ZoomPoint>)+g.footprint.capacity();
+        for(const auto& points:g.axes)bytes+=points.capacity()*sizeof(ZoomPoint);
+        return bytes;
+    });
+}
 template<class Input> double sample(const Input* input,const ZoomPlan& plan,
               const ZoomPoint* const* points) {
     double total=0.;const auto rank=plan.axes.size();
@@ -157,11 +222,11 @@ template<class Input> double sample(const Input* input,const ZoomPlan& plan,
     }
     return total;
 }
-template<class Input> void pad_into(const Input* input,double* output,const std::vector<std::size_t>& shape,
+template<class Input> void pad_into(const Input* input,std::span<double> output,const std::vector<std::size_t>& shape,
               const std::vector<std::size_t>& padded,std::size_t padding,
               GaussianBorder border,double cval) {
     const auto source_strides=strides(shape),target_strides=strides(padded);
-    const auto count=size(padded);
+    const auto count=output.size();
     partition(count,active_workers(count),[&](std::size_t begin,std::size_t end,std::size_t) {
         for(auto i=begin;i<end;++i) {
             std::size_t index=0;bool outside=false;
@@ -234,32 +299,41 @@ template<class T,bool Boolean=false> void zoom(const T* input,T* output,PixelTyp
         return;
     }
     if(input==output)throw std::invalid_argument("zoom output must not alias input");
-    auto source_shape=input_shape;std::vector<double> coefficients;
-    std::size_t padding=0;
-    if(options.order>1) {
-        if(options.border==GaussianBorder::nearest || options.border==GaussianBorder::constant)padding=12;
-        for(auto& length:source_shape) {
+    const std::size_t padding=options.order>1 &&
+        (options.border==GaussianBorder::nearest || options.border==GaussianBorder::constant) ? 12 : 0;
+    std::vector<std::size_t> padded;
+    if(padding) {
+        padded=input_shape;
+        for(auto& length:padded) {
             if(length>limit-2*padding)throw std::overflow_error("zoom padding overflow");
             length+=2*padding;
         }
-        coefficients.resize(size(source_shape));
+    }
+    const auto& source_shape=padding ? padded : input_shape;
+    const auto source_count=padding ? size(padded) : input_count;
+    std::vector<double> coefficients;
+    if(options.order>1) {
+        coefficients.resize(source_count);
         if(padding) {
-            pad_into(input,coefficients.data(),input_shape,source_shape,padding,options.border,options.cval);
-            spline_filter_into(coefficients.data(),coefficients.data(),source_shape,options.order,
-                               options.border,options.legacy_reflect,options.allow_simd);
+            pad_into(input,coefficients,input_shape,source_shape,padding,options.border,options.cval);
         } else {
             // Promotion happens before the spline recurrence. The native
             // float32 pad constant above rounds in its original storage type.
             partition(input_count,active_workers(input_count),[&](std::size_t begin,std::size_t end,std::size_t) {
                 for(auto i=begin;i<end;++i)coefficients[i]=double(input[i]);
             });
-            spline_filter_into(coefficients.data(),coefficients.data(),source_shape,options.order,
-                               options.border,options.legacy_reflect,options.allow_simd);
         }
+        spline_filter_into(coefficients.data(),coefficients.data(),source_shape,options.order,
+                           options.border,options.legacy_reflect,options.allow_simd);
     }
-    const auto plan=make_plan(source_shape,output_shape,padding,options);
-    if(options.order>1)sample_into<double,T,Boolean>(coefficients.data(),output,PixelType::float64,type,plan,options);
-    else sample_into<T,T,Boolean>(input,output,type,type,plan,options);
+    const ZoomGrid grid{source_shape,output_shape,source_count,output_count,padding,options.order,options.border};
+    const auto apply=[&](const ZoomGeometry& geometry) {
+        const auto plan=geometry.view(options.cval);
+        if(options.order>1)sample_into<double,T,Boolean>(coefficients.data(),output,PixelType::float64,type,plan,options);
+        else sample_into<T,T,Boolean>(input,output,type,type,plan,options);
+    };
+    if(auto cached=grid.cached())apply(cached->geometry);
+    else apply(grid.build());
 }
 } // namespace
 void zoom_typed_into(const void* input,void* output,PixelType type,
@@ -344,22 +418,23 @@ template<class T,bool Boolean=false>bool profile(const ProfileInput& input,const
     }
     if(!std::isfinite(cval)||std::fegetround()!=FE_TONEAREST)return false;
     const int team=count>=parallel_min?workers:1;const bool vectorized=has_avx2();
-    std::vector<ZoomPlan> plans(static_cast<std::size_t>(team));
+    std::vector<ZoomGeometry> plans(static_cast<std::size_t>(team));
     std::vector<std::vector<const ZoomPoint*>> points(static_cast<std::size_t>(team),std::vector<const ZoomPoint*>(2));
     std::vector<unsigned char> refused(static_cast<std::size_t>(team),0);
     for(auto& plan:plans){
         plan.axes.assign(2,std::vector<ZoomPoint>(4));plan.output_strides={1,1};
-        plan.count=4;plan.corners=order?4:1;plan.order=order;plan.cval=cval;
+        plan.count=4;plan.corners=order?4:1;plan.order=order;
         plan.footprint=order?std::vector<std::uint8_t>{0,0,0,1,1,0,1,1}:std::vector<std::uint8_t>{0,0};
     }
     partition(count,team,[&](auto begin,auto end,auto worker){
         std::fenv_t saved;if(std::feholdexcept(&saved)){refused[worker]=1;return;}
-        auto& plan=plans[worker];auto& current=points[worker];bool accepted=std::fegetround()==FE_TONEAREST;
+        auto& geometry=plans[worker];const auto plan=geometry.view(cval);
+        auto& current=points[worker];bool accepted=std::fegetround()==FE_TONEAREST;
         for(auto i=begin;i<end&&accepted;){
             const auto lanes=std::min(std::size_t(4),end-i);
             for(std::size_t lane=0;lane<lanes;++lane){
-                accepted&=profile_point(plan.axes[0][lane],coordinates[i+lane],input.height,row,order,border);
-                accepted&=profile_point(plan.axes[1][lane],coordinates[count+i+lane],input.width,col,order,border);
+                accepted&=profile_point(geometry.axes[0][lane],coordinates[i+lane],input.height,row,order,border);
+                accepted&=profile_point(geometry.axes[1][lane],coordinates[count+i+lane],input.width,col,order,border);
             }
             if(!accepted)break;
             std::size_t done=0;

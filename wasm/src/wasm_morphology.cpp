@@ -34,10 +34,15 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
 #endif
+
+namespace slimcv::wasm::measure {
+std::pair<WasmArray, double> label_image(const WasmInputView&, WasmDType, double background, int connectivity);
+}
 
 namespace slimcv::wasm::morphology {
 
@@ -572,16 +577,21 @@ WasmArray morphology_run(
 WasmArray morphology_isotropic(std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_sh,
                                double radius, const std::vector<double>& spacing, int op) {
     auto view = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_sh);
-    if (view.shape.empty() || view.shape.size() > 3) {
-        throw std::invalid_argument("isotropic morphology supports 1D to 3D images");
+    if (view.shape.empty() || view.shape.size() > 4) {
+        throw std::invalid_argument("isotropic morphology supports 1D to 4D images");
     }
     if (spacing.size() != view.shape.size()) {
         throw std::invalid_argument("spacing length must match image rank");
     }
-    auto mask = to_canonical_bool(view);
+    std::vector<std::uint8_t> mask;
+    const auto* data = view.as_typed<std::uint8_t>();
+    if (view.dtype != WasmDType::Bool && view.dtype != WasmDType::UInt8 && view.dtype != WasmDType::Int8) {
+        mask = to_canonical_bool(view);
+        data = mask.data();
+    }
     WasmArray out = WasmArray::create<bool>(view.shape);
     slimcv::isotropic_morphology_into(
-        mask.data(), mask.size(),
+        data, view.n,
         view.shape.size(), view.shape.data(),
         spacing.data(), radius,
         static_cast<slimcv::IsotropicOperation>(op),
@@ -1229,6 +1239,7 @@ WasmArray morphology_local_extrema(
 static slimcv::MaxTreeType to_max_tree_type(WasmDType dt) {
     using T = slimcv::MaxTreeType;
     switch (dt) {
+        case WasmDType::Bool:
         case WasmDType::UInt8: return T::u8;
         case WasmDType::UInt16: return T::u16;
         case WasmDType::UInt32: return T::u32;
@@ -1240,39 +1251,6 @@ static slimcv::MaxTreeType to_max_tree_type(WasmDType dt) {
         case WasmDType::Float32: return T::f32;
         case WasmDType::Float64: return T::f64;
         default: throw std::invalid_argument("max_tree requires real numeric dtype");
-    }
-}
-
-template <typename T>
-static WasmArray invert_max_tree_image(const WasmInputView& iv) {
-    WasmArray out(iv.dtype, iv.shape);
-    const T* src = iv.as_typed<T>();
-    T* dst = out.mut_ptr<T>();
-    for (std::size_t i = 0; i < iv.n; ++i) {
-        if constexpr (std::is_floating_point_v<T>) {
-            dst[i] = T{1} - src[i];
-        } else if constexpr (std::is_unsigned_v<T>) {
-            dst[i] = std::numeric_limits<T>::max() - src[i];
-        } else {
-            dst[i] = static_cast<T>(-1) - src[i];
-        }
-    }
-    return out;
-}
-
-static WasmArray invert_for_max_tree(const WasmInputView& iv) {
-    switch (iv.dtype) {
-        case WasmDType::UInt8: return invert_max_tree_image<std::uint8_t>(iv);
-        case WasmDType::UInt16: return invert_max_tree_image<std::uint16_t>(iv);
-        case WasmDType::UInt32: return invert_max_tree_image<std::uint32_t>(iv);
-        case WasmDType::UInt64: return invert_max_tree_image<std::uint64_t>(iv);
-        case WasmDType::Int8: return invert_max_tree_image<std::int8_t>(iv);
-        case WasmDType::Int16: return invert_max_tree_image<std::int16_t>(iv);
-        case WasmDType::Int32: return invert_max_tree_image<std::int32_t>(iv);
-        case WasmDType::Int64: return invert_max_tree_image<std::int64_t>(iv);
-        case WasmDType::Float32: return invert_max_tree_image<float>(iv);
-        case WasmDType::Float64: return invert_max_tree_image<double>(iv);
-        default: throw std::invalid_argument("Unsupported dtype for max_tree invert");
     }
 }
 
@@ -1291,216 +1269,66 @@ std::vector<WasmArray> morphology_max_tree(
     const auto mt_type = to_max_tree_type(iv.dtype);
     const std::size_t n = iv.n;
     const std::size_t rank = iv.shape.size();
+    if (rank > 4) throw std::invalid_argument("max_tree spatial rank must be in 1..4");
+    if (n > std::size_t(std::numeric_limits<std::ptrdiff_t>::max()) / (8 * (operation >= 4 ? rank : 1))) {
+        throw std::overflow_error("max_tree workspace size overflow");
+    }
     const bool provided = (parent_ptr != 0 && trav_ptr != 0);
 
     ConstTypedView<std::int64_t> prov_parent, prov_trav;
     if (provided) {
         auto pv = WasmInputView::from_wasm_heap(parent_ptr, parent_dt, parent_sh);
         auto tv = WasmInputView::from_wasm_heap(trav_ptr, trav_dt, trav_sh);
-        if (pv.n != n || tv.n != n) {
-            throw std::invalid_argument("Provided parent/traverser size mismatch");
+        if (pv.n != n || tv.n != n || tv.shape.size() != 1) {
+            throw std::invalid_argument("Provided parent/traverser size or rank mismatch");
         }
-        prov_parent = view_as_const<std::int64_t>(pv);
-        prov_trav = view_as_const<std::int64_t>(tv);
-    }
-
-    if (rank == 2 || rank == 3) {
-        slimcv::MaxTreeImage img_desc{iv.ptr, mt_type, n, rank, {{1, 1, 1}}};
-        for (std::size_t d = 0; d < rank; ++d) img_desc.shape[d] = iv.shape[d];
-        slimcv::MaxTreeParameters params{
-            static_cast<slimcv::MaxTreeOperation>(operation),
-            provided ? 1 : connectivity,
-            threshold};
-
-        WasmArray out_arr;
-        if (operation == 1) out_arr = WasmArray::create<std::uint64_t>(iv.shape);
-        else if (operation >= 2) out_arr = WasmArray(iv.dtype, iv.shape);
-
-        WasmArray p_out, t_out;
-        if (!provided) {
-            p_out = WasmArray::create<std::int64_t>(iv.shape);
-            t_out = WasmArray::create<std::int64_t>({n});
-        }
-        std::vector<std::int64_t> roots(provided ? 0 : n), scratch(provided ? 0 : n);
-        std::vector<std::int64_t> low(operation >= 4 ? n * rank : 0), high(operation >= 4 ? n * rank : 0);
-        std::vector<std::uint64_t> inverted((operation == 3 || operation == 5)
-            ? (n * dtype_size(iv.dtype) + 7) / 8
-            : 0);
-        std::vector<double> attribute(operation >= 2 ? n : 0);
-
-        slimcv::MaxTreeWorkspace ws{
-            provided ? slimcv::MaxTreeSpan<std::int64_t>{nullptr, 0}
-                     : slimcv::MaxTreeSpan<std::int64_t>{p_out.mut_ptr<std::int64_t>(), n},
-            provided ? slimcv::MaxTreeSpan<std::int64_t>{nullptr, 0}
-                     : slimcv::MaxTreeSpan<std::int64_t>{t_out.mut_ptr<std::int64_t>(), n},
-            {roots.data(), roots.size()},
-            {scratch.data(), scratch.size()},
-            {inverted.empty() ? nullptr : inverted.data(), inverted.empty() ? 0 : n},
-            {attribute.data(), attribute.size()},
-            {low.data(), low.size()},
-            {high.data(), high.size()}};
-        slimcv::MaxTreeProvided sup = provided
-            ? slimcv::MaxTreeProvided{{prov_parent.data(), n}, {prov_trav.data(), n}}
-            : slimcv::MaxTreeProvided{{nullptr, 0}, {nullptr, 0}};
-        slimcv::MaxTreeBuffer out_buf{
-            operation ? out_arr.bytes.data() : nullptr,
-            operation ? n : 0};
-
-        if (slimcv::max_tree_ineligibility(img_desc, params, ws, out_buf, sup) == nullptr) {
-            slimcv::max_tree_into(img_desc, params, ws, out_buf, sup);
-            std::vector<WasmArray> res;
-            if (operation == 0) {
-                res.push_back(std::move(p_out));
-                res.push_back(std::move(t_out));
-            } else {
-                res.push_back(std::move(out_arr));
-            }
-            return res;
-        }
-    }
-
-    // Staged path for general ranks (1D or small axes < 4) using max_tree_stages
-    const bool is_closing = (operation == 3 || operation == 5);
-    WasmArray work_img = is_closing ? invert_for_max_tree(iv) : iv.to_owned();
-    slimcv::max_tree_stages::Image s_img{work_img.bytes.data(), mt_type, n};
-
-    WasmArray p_arr, t_arr;
-    const std::int64_t* p_ptr = nullptr;
-    const std::int64_t* t_ptr = nullptr;
-    if (provided) {
-        p_ptr = prov_parent.data();
-        t_ptr = prov_trav.data();
-    } else {
-        p_arr = WasmArray::create<std::int64_t>(iv.shape);
-        t_arr = WasmArray::create<std::int64_t>({n});
-        auto* p_mut = p_arr.mut_ptr<std::int64_t>();
-        auto* t_mut = t_arr.mut_ptr<std::int64_t>();
-        std::fill_n(p_mut, n, std::int64_t{0});
-        std::iota(t_mut, t_mut + n, std::int64_t{0});
-        const WasmInputView work_view{work_img.bytes.data(), work_img.dtype, work_img.shape, n};
-        auto vals = view_as_const<double>(work_view);
-        std::stable_sort(t_mut, t_mut + n, [&vals](std::int64_t a, std::int64_t b) {
-            return vals[static_cast<std::size_t>(a)] < vals[static_cast<std::size_t>(b)];
-        });
-
-        std::vector<std::uint8_t> mask(n, 1);
-        const auto strides = slimcv::wasm::c_element_strides(iv.shape);
-        for (std::size_t i = 0; i < n; ++i) {
-            std::size_t rem = i;
-            for (std::size_t d = 0; d < rank; ++d) {
-                const std::size_t coord = rem / strides[d];
-                rem %= strides[d];
-                if (coord == 0 || coord + 1 == iv.shape[d]) {
-                    mask[i] = 0;
-                    break;
+        const auto indices = [n](const WasmInputView& view) {
+            // Plain JS arrays arrive as doubles: ensure a lossless index cast.
+            const auto validate = [n](const auto* values) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    const double value = values[i];
+                    if (!(value >= 0 && value < static_cast<double>(n) && value == std::trunc(value))) {
+                        throw std::invalid_argument("Invalid max_tree parent/traverser index");
+                    }
                 }
-            }
-        }
-
-        std::vector<std::int32_t> shape_i32(rank);
-        for (std::size_t d = 0; d < rank; ++d) shape_i32[d] = static_cast<std::int32_t>(iv.shape[d]);
-
-        struct OffsetItem {
-            std::int32_t raveled;
-            double dist;
-            std::vector<std::int32_t> pt;
+            };
+            if (view.dtype == WasmDType::Float64) validate(view.as_typed<double>());
+            if (view.dtype == WasmDType::Float32) validate(view.as_typed<float>());
+            return view_as_const<std::int64_t>(view);
         };
-        std::vector<OffsetItem> nbrs;
-        std::vector<std::int32_t> cur(rank, -1);
-        while (true) {
-            int l1 = 0;
-            double d2 = 0.0;
-            for (std::size_t d = 0; d < rank; ++d) {
-                l1 += std::abs(cur[d]);
-                d2 += static_cast<double>(cur[d] * cur[d]);
-            }
-            if (l1 > 0 && l1 <= connectivity) {
-                std::int32_t rav = 0;
-                for (std::size_t d = 0; d < rank; ++d) {
-                    rav += cur[d] * static_cast<std::int32_t>(strides[d]);
-                }
-                nbrs.push_back({rav, std::sqrt(d2), cur});
-            }
-            std::size_t d = rank;
-            while (d-- > 0) {
-                if (++cur[d] <= 1) break;
-                cur[d] = -1;
-            }
-            if (d == static_cast<std::size_t>(-1)) break;
-        }
-        std::stable_sort(nbrs.begin(), nbrs.end(), [](const OffsetItem& a, const OffsetItem& b) {
-            return a.dist < b.dist;
-        });
-        std::vector<std::int32_t> structure, points;
-        for (const auto& item : nbrs) {
-            if (std::find(structure.begin(), structure.end(), item.raveled) == structure.end()) {
-                structure.push_back(item.raveled);
-                for (std::int32_t c : item.pt) points.push_back(c);
-            }
-        }
-        std::vector<std::int64_t> roots(n, 0);
-        slimcv::max_tree_stages::build(
-            s_img,
-            {mask.data(), mask.size()},
-            {structure.data(), structure.size()},
-            {shape_i32.data(), shape_i32.size()},
-            {points.data(), points.size()},
-            {p_mut, n},
-            {t_mut, n},
-            {roots.data(), roots.size()});
-        p_ptr = p_mut;
-        t_ptr = t_mut;
+        prov_parent = indices(pv);
+        prov_trav = indices(tv);
     }
 
-    if (operation == 0) {
-        std::vector<WasmArray> res;
-        res.push_back(std::move(p_arr));
-        res.push_back(std::move(t_arr));
-        return res;
-    }
-
-    const slimcv::max_tree_stages::Tree tree{{p_ptr, n}, {t_ptr, n}};
-    if (operation == 1) {
-        WasmArray out = WasmArray::create<std::uint64_t>(iv.shape);
-        std::fill_n(out.mut_ptr<std::uint64_t>(), n, std::uint64_t{1});
-        slimcv::max_tree_stages::local_maxima(s_img, {out.mut_ptr<std::uint64_t>(), n}, tree);
-        std::vector<WasmArray> res;
-        res.push_back(std::move(out));
-        return res;
-    }
-
-    std::vector<double> attr(n, 1.0);
-    if (operation == 2 || operation == 3) {
-        slimcv::max_tree_stages::area(s_img, tree, {attr.data(), attr.size()});
+    const slimcv::MaxTreeImageND image{iv.ptr, mt_type, n, iv.shape};
+    const slimcv::MaxTreeParameters params{
+        static_cast<slimcv::MaxTreeOperation>(operation), provided ? 1 : connectivity, threshold};
+    WasmArray parent, traverser, output;
+    slimcv::MaxTreeSpan<std::int64_t> parent_out{}, traverser_out{};
+    slimcv::MaxTreeProvided supplied{};
+    if (provided) {
+        supplied = {{prov_parent.data(), n}, {prov_trav.data(), n}};
     } else {
-        std::vector<std::int32_t> shape_i32(rank);
-        for (std::size_t d = 0; d < rank; ++d) shape_i32[d] = static_cast<std::int32_t>(iv.shape[d]);
-        std::vector<double> low(n * rank), high(n * rank);
-        const auto strides = slimcv::wasm::c_element_strides(iv.shape);
-        for (std::size_t i = 0; i < n; ++i) {
-            std::size_t rem = i;
-            for (std::size_t d = 0; d < rank; ++d) {
-                const double coord = static_cast<double>(rem / strides[d]);
-                rem %= strides[d];
-                low[i * rank + d] = coord;
-                high[i * rank + d] = coord;
-            }
-        }
-        slimcv::max_tree_stages::extension(
-            s_img, {shape_i32.data(), shape_i32.size()}, tree, {attr.data(), attr.size()},
-            {low.data(), n, rank, rank, 1}, {high.data(), n, rank, rank, 1});
+        parent = WasmArray::create<std::int64_t>(iv.shape);
+        traverser = WasmArray::create<std::int64_t>({n});
+        parent_out = {parent.mut_ptr<std::int64_t>(), n};
+        traverser_out = {traverser.mut_ptr<std::int64_t>(), n};
     }
-
-    WasmArray out = work_img;
-    slimcv::max_tree_stages::direct_filter(
-        s_img, {out.bytes.data(), n}, tree, {attr.data(), attr.size()}, threshold);
-    if (is_closing) {
-        WasmInputView ov{out.bytes.data(), out.dtype, out.shape, out.numel()};
-        out = invert_for_max_tree(ov);
+    if (operation == 1) output = WasmArray::create<std::uint64_t>(iv.shape);
+    else if (operation >= 2) output = WasmArray(iv.dtype, iv.shape);
+    const char* unsupported = nullptr;
+    slimcv::detail::max_tree_binding_into(image, params, parent_out, traverser_out,
+        {output.bytes.data(), operation ? n : 0}, supplied, iv.dtype == WasmDType::Bool, unsupported);
+    if (unsupported) throw std::invalid_argument(unsupported);
+    std::vector<WasmArray> result;
+    result.reserve(operation ? 1 : 2);
+    if (!operation) {
+        result.push_back(std::move(parent));
+        result.push_back(std::move(traverser));
+    } else {
+        result.push_back(std::move(output));
     }
-    std::vector<WasmArray> res;
-    res.push_back(std::move(out));
-    return res;
+    return result;
 }
 
 // Exact 2D Euclidean Distance Transform matching scipy.ndimage.distance_transform_edt
@@ -1816,65 +1644,13 @@ WasmArray morphology_convex_hull_object(std::uintptr_t img_ptr, int img_dt, cons
 MorphologyLabelResult morphology_label(
     std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_sh,
     bool has_bg, double bg_d, int connectivity) {
-    auto iv = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_sh);
-    const bool boolean = (iv.dtype == WasmDType::Bool);
-
-    // Squeeze size-1 axes to support degenerate 1-length axes like (1, H, W)
-    std::vector<std::size_t> active_shape;
-    if (boolean) {
-        active_shape = iv.shape;
-    } else {
-        for (std::size_t d : iv.shape) {
-            if (d != 1) active_shape.push_back(d);
-        }
-        if (active_shape.empty() && !iv.shape.empty()) {
-            active_shape.push_back(1);
-        }
-    }
-    const std::size_t ndim = active_shape.size();
-    if (ndim < 1 || ndim > 3) {
-        throw std::invalid_argument("Only images of dimension 1-3 are supported");
-    }
-    const int conn = connectivity <= 0 ? static_cast<int>(ndim) : connectivity;
-    if (conn < 1 || conn > static_cast<int>(ndim)) {
-        throw std::invalid_argument("Connectivity out of range for image dimension");
-    }
-
-    WasmArray out = WasmArray::create<WasmIntP>(iv.shape);
-    std::size_t count = 0;
-
-    if (boolean) {
-        const std::uint8_t bg = (has_bg && bg_d == 1.0) ? 1 : 0;
-        const auto bool_keys = to_canonical_bool(iv);
-        std::vector<std::intptr_t> labels(iv.n);
-        if constexpr (sizeof(std::intptr_t) == 4) {
-            count = slimcv::components_label_bool_into(bool_keys.data(), labels.data(), false, active_shape, bg, conn);
-        } else {
-            count = slimcv::components_label_bool_into(bool_keys.data(), labels.data(), true, active_shape, bg, conn);
-        }
-        if (!labels.empty()) {
-            std::memcpy(out.bytes.data(), labels.data(), labels.size() * sizeof(std::intptr_t));
-        }
-    } else {
-        slimcv::ComponentsView cv{};
-        cv.data = iv.ptr;
-        cv.type = to_pixel_type(iv.dtype);
-        cv.shape = active_shape;
-        cv.strides = c_strides_bytes(active_shape, dtype_size(iv.dtype));
-        std::vector<std::intptr_t> prepared(iv.n);
-        slimcv::components_prepare_index_into(cv, prepared.data());
-        const std::intptr_t bg = has_bg ? static_cast<std::intptr_t>(bg_d) : 0;
-        std::vector<std::intptr_t> labels(iv.n);
-        count = slimcv::components_label_index_into(prepared.data(), labels.data(), active_shape, bg, conn);
-        if (!labels.empty()) {
-            std::memcpy(out.bytes.data(), labels.data(), labels.size() * sizeof(std::intptr_t));
-        }
-    }
-
-    return MorphologyLabelResult{std::move(out), static_cast<double>(count)};
+    auto [labels, count] = measure::label_image(WasmInputView::from_wasm_heap(img_ptr, img_dt, img_sh),
+                                                cpp_dtype<WasmIntP>(), has_bg ? bg_d : 0.0, connectivity);
+    return {std::move(labels), count};
 }
 
-static WasmArray remove_small_objects_impl(const WasmInputView& iv, double max_size, int connectivity) {
+static WasmArray remove_small_components(const WasmInputView& iv, double max_size, int connectivity,
+                                          bool holes) {
     if (iv.dtype != WasmDType::Bool &&
         iv.dtype != WasmDType::UInt8 && iv.dtype != WasmDType::Int8 &&
         iv.dtype != WasmDType::UInt16 && iv.dtype != WasmDType::Int16 &&
@@ -1882,48 +1658,26 @@ static WasmArray remove_small_objects_impl(const WasmInputView& iv, double max_s
         iv.dtype != WasmDType::UInt64 && iv.dtype != WasmDType::Int64) {
         throw std::invalid_argument("Only bool or integer image types are supported");
     }
-    WasmArray out = iv.to_owned();
-    if (iv.n == 0 || max_size == 0.0) {
-        return out;
-    }
-
-    std::vector<std::intptr_t> components(iv.n);
+    WasmArray out(holes ? WasmDType::Bool : iv.dtype, iv.shape);
+    if (!iv.n) return out;
+    const auto conn = std::clamp(connectivity, 0, static_cast<int>(iv.shape.size()));
     if (iv.dtype == WasmDType::Bool) {
-        auto bool_keys = to_canonical_bool(iv);
-        if (iv.shape.empty()) {
-            components[0] = bool_keys[0] ? 1 : 0;
-        } else {
-            const int conn = std::clamp(connectivity, 1, static_cast<int>(iv.shape.size()));
-            if (connectivity < 1) {
-                for (std::size_t i = 0; i < iv.n; ++i) {
-                    components[i] = bool_keys[i] ? static_cast<std::intptr_t>(i + 1) : 0;
-                }
-            } else {
-                slimcv::components_label_bool_into(
-                    bool_keys.data(), components.data(),
-                    sizeof(std::intptr_t) == 8, iv.shape, 0, conn);
-            }
-        }
+        slimcv::components_filter_bool_into(iv.as_typed<std::uint8_t>(), out.mut_ptr<std::uint8_t>(),
+                                             iv.shape, holes, max_size, conn);
     } else {
-        slimcv::ComponentsView cv{};
-        cv.data = iv.ptr;
-        cv.type = to_pixel_type(iv.dtype);
-        cv.shape = iv.shape;
-        cv.strides = c_strides_bytes(iv.shape, dtype_size(iv.dtype));
-        if (slimcv::consumer_min_negative(cv)) {
-            throw std::invalid_argument(
-                "Negative value labels are not supported. Try relabeling the input with `label`.");
+        const auto bytes = dtype_size(iv.dtype);
+        ComponentsView cv{iv.ptr, to_pixel_type(iv.dtype), false, false, iv.shape, {}};
+        if (holes) {
+            cv.strides = c_strides_bytes(iv.shape, bytes);
+            auto* mask = out.mut_ptr<std::uint8_t>();
+            slimcv::consumer_nonzero_into(cv, mask);
+            slimcv::components_filter_bool_into(mask, mask, iv.shape, true, max_size, conn);
+        } else {
+            // Integer input is already labeled, including disconnected
+            // occurrences of the same key. Do not narrow keys to wasm32.
+            slimcv::components_remove_small_objects_fast(cv, out.bytes.data(), bytes, max_size, conn);
         }
-        slimcv::components_prepare_index_into(cv, components.data());
     }
-
-    const auto counts = slimcv::consumer_count(components.data(), components.size());
-    slimcv::ConsumerRaster target{};
-    target.data = out.bytes.data();
-    target.shape = out.shape;
-    target.itemsize = dtype_size(out.dtype);
-    target.strides = c_strides_bytes(out.shape, target.itemsize);
-    slimcv::consumer_filter_into(components.data(), counts, max_size, target);
     return out;
 }
 
@@ -1931,29 +1685,14 @@ WasmArray morphology_remove_small_objects(
     std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_sh,
     double max_size, int connectivity) {
     auto iv = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_sh);
-    return remove_small_objects_impl(iv, max_size, connectivity);
+    return remove_small_components(iv, max_size, connectivity, false);
 }
 
 WasmArray morphology_remove_small_holes(
     std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_sh,
     double max_size, int connectivity) {
     auto iv = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_sh);
-    if (iv.dtype != WasmDType::Bool &&
-        iv.dtype != WasmDType::UInt8 && iv.dtype != WasmDType::Int8 &&
-        iv.dtype != WasmDType::UInt16 && iv.dtype != WasmDType::Int16 &&
-        iv.dtype != WasmDType::UInt32 && iv.dtype != WasmDType::Int32 &&
-        iv.dtype != WasmDType::UInt64 && iv.dtype != WasmDType::Int64) {
-        throw std::invalid_argument("Only bool or integer image types are supported");
-    }
-    auto bool_keys = to_canonical_bool(iv);
-    for (auto& b : bool_keys) b = b ? 0 : 1;
-    const WasmInputView inv_view{bool_keys.data(), WasmDType::Bool, iv.shape, iv.n};
-    WasmArray filtered = remove_small_objects_impl(inv_view, max_size, connectivity);
-    auto* p = filtered.mut_ptr<std::uint8_t>();
-    for (std::size_t i = 0; i < filtered.numel(); ++i) {
-        p[i] = p[i] ? 0 : 1;
-    }
-    return filtered;
+    return remove_small_components(iv, max_size, connectivity, true);
 }
 
 template <typename T>
@@ -1972,13 +1711,40 @@ static WasmArray remove_by_dist_typed(
     return out;
 }
 
+// The SDK compares double scores. Preserve the order of distinct large
+// integers that would round to the same score, including negative priorities.
+template <typename T>
+static std::vector<double> object_integer_scores(const T* values, std::size_t count) {
+    std::vector<double> scores(count);
+    bool wide = false;
+    for (std::size_t i = 1; i < count; ++i) {
+        scores[i] = static_cast<double>(values[i]);
+        wide = wide || std::abs(scores[i]) >= 0x1p53;
+    }
+    if (!wide) return scores;
+
+    std::vector<std::uint32_t> ids(count - 1);
+    std::iota(ids.begin(), ids.end(), 1u);
+    std::sort(ids.begin(), ids.end(), [values](auto a, auto b) {
+        return values[a] == values[b] ? a < b : values[a] < values[b];
+    });
+    for (std::size_t i = 0; i < ids.size(); ++i) scores[ids[i]] = static_cast<double>(i);
+    return scores;
+}
+
 WasmArray morphology_remove_objects_by_distance(
     std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_sh,
     double min_distance, double p_norm, const std::vector<double>& spacing,
     std::uintptr_t prio_ptr, int prio_dt, const std::vector<double>& prio_sh) {
     auto iv = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_sh);
-    if (iv.shape.empty() || iv.shape.size() > 3) {
-        throw std::invalid_argument("remove_objects_by_distance supports 1D to 3D images");
+    if (iv.shape.empty() || iv.shape.size() > slimcv::object_distance_max_rank) {
+        throw std::invalid_argument("remove_objects_by_distance supports 1D to 4D images");
+    }
+    if (iv.n > slimcv::object_distance_max_elements ||
+        std::any_of(iv.shape.begin(), iv.shape.end(), [](std::size_t n) {
+            return n == 0 || n > slimcv::object_distance_max_extent;
+        })) {
+        throw std::invalid_argument("unsupported object distance shape");
     }
     if (spacing.size() != iv.shape.size()) {
         throw std::invalid_argument("spacing length must match image rank");
@@ -1990,12 +1756,23 @@ WasmArray morphology_remove_objects_by_distance(
     else throw std::invalid_argument("p_norm must be 1, 2, or inf");
 
     ConstTypedView<double> prio;
+    std::vector<double> integer_scores;
     if (prio_ptr != 0) {
         auto pv = WasmInputView::from_wasm_heap(prio_ptr, prio_dt, prio_sh);
-        prio = view_as_const<double>(pv);
+        if (pv.shape.size() != 1 || pv.n == 0) {
+            throw std::invalid_argument("priority must be a nonempty 1D array");
+        }
+        // No supported label can address entries beyond this prefix.
+        pv.n = std::min(pv.n, slimcv::object_distance_max_label + 1);
+        if (pv.dtype == WasmDType::Int64)
+            integer_scores = object_integer_scores(pv.as_typed<std::int64_t>(), pv.n);
+        else if (pv.dtype == WasmDType::UInt64)
+            integer_scores = object_integer_scores(pv.as_typed<std::uint64_t>(), pv.n);
+        else
+            prio = view_as_const<double>(pv);
     }
-    const double* pp = prio.empty() ? nullptr : prio.data();
-    const std::size_t pn = prio.size();
+    const double* pp = integer_scores.empty() ? prio.data() : integer_scores.data();
+    const std::size_t pn = integer_scores.empty() ? prio.size() : integer_scores.size();
 
     switch (iv.dtype) {
         case WasmDType::Int8: return remove_by_dist_typed<std::int8_t>(iv, spacing, min_distance, norm, pp, pn);

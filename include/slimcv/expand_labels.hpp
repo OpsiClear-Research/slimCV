@@ -4,7 +4,7 @@
 
 namespace slimcv {
 
-// Expand a one-, two-, or three-dimensional label image in C order. T is a
+// Expand a one- to four-dimensional label image in C order. T is a
 // fixed-width signed or unsigned integer (8, 16, 32, or 64 bits). The caller
 // supplies aligned, complete and disjoint input/output spans. The shape and
 // sampling arrays have rank entries. Each axis is in [1, 65536] and the image

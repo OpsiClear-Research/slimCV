@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WASM_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_DIR="$(cd "$WASM_DIR/.." && pwd)"
-BUILD_DIR="${SLIMCV_WASM_BUILD_DIR:-$HOME/slimcv-wasm-build}"
+BUILD_DIR="${SLIMCV_WASM_BUILD_DIR:-$REPO_DIR/build/wasm}"
 
 if [ -z "${EMSDK:-}" ]; then
   if [ -f "$HOME/emsdk/emsdk_env.sh" ]; then
@@ -32,9 +32,10 @@ if [ -n "$WASM_OPT_BIN" ]; then
 fi
 
 emcmake cmake -S "$WASM_DIR" -B "$BUILD_DIR" -G Ninja
-BUILD_JOBS="${SLIMCV_WASM_BUILD_JOBS:-8}"
+BUILD_JOBS="${SLIMCV_WASM_BUILD_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 cmake --build "$BUILD_DIR" -j"$BUILD_JOBS"
 
+rm -rf "$WASM_DIR/dist"
 mkdir -p "$WASM_DIR/dist/licenses"
 cp -f "$BUILD_DIR/slimcv.mjs" "$WASM_DIR/dist/"
 
@@ -67,7 +68,6 @@ cp -f "$REPO_DIR/LICENSE" "$REPO_DIR/NOTICE" "$REPO_DIR/third_party/"*-LICENSE.t
 cp -f "$REPO_DIR/third_party/pocketfft/LICENSE.md" "$WASM_DIR/dist/licenses/pocketfft-LICENSE.md"
 
 cd "$WASM_DIR"
-rm -rf "$WASM_DIR/dist/modules" "$WASM_DIR/dist/"*.map "$WASM_DIR/dist/ndarray.js" "$WASM_DIR/dist/types.js"
 if [ -x "./node_modules/.bin/tsc" ]; then
   ./node_modules/.bin/tsc -p tsconfig.json --emitDeclarationOnly
 elif command -v tsc >/dev/null 2>&1; then

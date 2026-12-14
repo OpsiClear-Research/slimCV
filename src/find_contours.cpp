@@ -2,21 +2,23 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cfenv>
+#include <cmath>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 namespace slimcv {
 namespace {
 
-constexpr std::size_t max_pixels = 131072;
 constexpr double magnitude = 0x1p40;
-// A cell emits at most two segments and a segment adds at most two vertices.
-using Index = std::uint32_t;
+// Nodes and path lengths are bounded by their actual vector allocation, not
+// by image dimensions: a saddle can emit two segments and four endpoints.
+using Index = std::size_t;
 constexpr auto no_path = std::numeric_limits<Index>::max();
-static_assert(4 * max_pixels < no_path);
 
 struct EqualPoint {
     bool operator()(ContourPoint a, ContourPoint b) const noexcept {
@@ -31,13 +33,13 @@ struct HashPoint {
         return value == 0.0 ? 0 : result;
     }
 
-    std::uint32_t operator()(ContourPoint point) const noexcept {
+    std::size_t operator()(ContourPoint point) const noexcept {
         const auto row = bits(point.row);
         const auto column = bits(point.column);
         auto hash = row ^ ((column << 29) | (column >> 35));
         // Integer coordinates concentrate their entropy in the high bits.
         hash = (hash ^ (hash >> 33)) * 0xff51afd7ed558ccdULL;
-        return static_cast<std::uint32_t>(hash ^ (hash >> 33));
+        return static_cast<std::size_t>(hash ^ (hash >> 33));
     }
 };
 
@@ -45,12 +47,12 @@ class Endpoints {
     struct Entry {
         ContourPoint point{};
         Index path = no_path;
-        std::uint32_t hash = 0;
+        std::size_t hash = 0;
     };
     std::vector<Entry> entries_;
     std::size_t size_ = 0;
 
-    std::size_t find(ContourPoint point, std::uint32_t hash) const {
+    std::size_t find(ContourPoint point, std::size_t hash) const {
         const auto mask = entries_.size() - 1;
         auto slot = hash & mask;
         while (entries_[slot].path != no_path
@@ -62,6 +64,9 @@ class Endpoints {
 
 public:
     void set(ContourPoint point, Index path) {
+        // Infinite samples can interpolate to NaN. Like distinct Python
+        // float NaNs, these endpoints can never match a future segment.
+        if (std::isnan(point.row) || std::isnan(point.column)) return;
         if (entries_.empty()) entries_.resize(16);
         const auto hash = HashPoint{}(point);
         auto slot = find(point, hash);
@@ -82,7 +87,7 @@ public:
     }
 
     Index take(ContourPoint point) {
-        if (!size_) return no_path;
+        if (!size_ || std::isnan(point.row) || std::isnan(point.column)) return no_path;
         auto hole = find(point, HashPoint{}(point));
         const auto path = entries_[hole].path;
         if (path == no_path) return no_path;
@@ -254,22 +259,8 @@ void classify_row(const Pixel* pixels, std::size_t columns, Threshold level,
     }
 }
 
-constexpr unsigned crossing_index(std::uint32_t bit) {
-    // The shifted De Bruijn product gives a distinct index for each set bit.
-    return std::uint32_t(bit * 0x077cb531u) >> 27;
-}
 
-constexpr auto crossing_positions() {
-    std::array<unsigned, 32> positions{};
-    for (unsigned bit = 0; bit < block_width; ++bit) {
-        positions[crossing_index(1u << bit)] = bit;
-    }
-    return positions;
-}
-
-constexpr auto positions = crossing_positions();
-
-template <class Pixel, class Threshold>
+template <bool SkipNaN, class Pixel, class Threshold>
 Contours trace(const Pixel* image, const std::uint8_t* mask, std::size_t rows,
                std::size_t columns, double level, Threshold threshold, bool connect_high) {
     OrderedContours paths;
@@ -289,12 +280,16 @@ Contours trace(const Pixel* image, const std::uint8_t* mask, std::size_t rows,
             auto crossings = ((top_bits ^ (top_bits >> 1)) | (top_bits ^ bottom_bits)
                               | (top_bits ^ (bottom_bits >> 1))) & valid;
             while (crossings) {
-                const auto bit = positions[crossing_index(crossings & (0u - crossings))];
+                const auto bit = static_cast<unsigned>(std::countr_zero(crossings));
                 crossings &= crossings - 1;
                 const auto column = base + bit;
                 const auto a = row_start + column;
                 const auto b = a + columns;
                 if (mask && !(mask[a] && mask[a + 1] && mask[b] && mask[b + 1])) continue;
+                if constexpr (SkipNaN && std::is_floating_point_v<Pixel>) {
+                    if (std::isnan(image[a]) || std::isnan(image[a + 1]) ||
+                        std::isnan(image[b]) || std::isnan(image[b + 1])) continue;
+                }
                 const auto code = ((top_bits >> bit) & 3u) | (((bottom_bits >> bit) & 3u) << 2);
                 connect_cell(paths, double(row), double(column), level, connect_high,
                              code, image[a], image[a + 1], image[b], image[b + 1]);
@@ -305,10 +300,36 @@ Contours trace(const Pixel* image, const std::uint8_t* mask, std::size_t rows,
     return paths.finish();
 }
 
+template <bool SkipNaN, class Pixel>
+Contours trace_at_level(const Pixel* image, const std::uint8_t* mask, std::size_t rows,
+                        std::size_t columns, double level, bool connect_high) {
+    if constexpr (std::is_same_v<Pixel, std::uint8_t>) {
+        if (!(level >= 0 && level < 255)) return {};
+        // Classification can use the floor; interpolation must use the original level.
+        return trace<false>(image, mask, rows, columns, level, static_cast<std::uint8_t>(level), connect_high);
+    } else {
+        return trace<SkipNaN>(image, mask, rows, columns, level, level, connect_high);
+    }
+}
+
+template <class Pixel>
+bool addressable(std::size_t rows, std::size_t columns) {
+    return find_contours_shape_supported(rows, columns) &&
+           rows <= static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(Pixel) / columns;
+}
+
+template <class Pixel>
+Contours prepared(const Pixel* image, const std::uint8_t* mask, std::size_t rows,
+                  std::size_t columns, double level, bool connect_high) {
+    if (!image || !addressable<Pixel>(rows, columns))
+        throw std::invalid_argument("invalid prepared contour image extent");
+    return trace_at_level<true>(image, mask, rows, columns, level, connect_high);
+}
+
 template <class Pixel>
 bool contours(const Pixel* image, const std::uint8_t* mask, std::size_t rows,
               std::size_t columns, ContourOptions options, Contours& output) {
-    if (!image || !find_contours_shape_supported(rows, columns)
+    if (!image || !addressable<Pixel>(rows, columns)
         || std::fegetround() != FE_TONEAREST
         || (options.default_level && !std::is_same_v<Pixel, double>)
         || (!options.default_level && !in_numeric_range(options.level))) {
@@ -337,24 +358,15 @@ bool contours(const Pixel* image, const std::uint8_t* mask, std::size_t rows,
         }
     }
 
-    if constexpr (std::is_same_v<Pixel, std::uint8_t>) {
-        if (level < 0 || level >= 255) {
-            output.clear();
-            return true;
-        }
-        // Comparing an integer sample to a fractional threshold gives the
-        // same classification as comparing it to the floored threshold.
-        output = trace(image, mask, rows, columns, level, static_cast<std::uint8_t>(level), options.connect_high);
-    } else {
-        output = trace(image, mask, rows, columns, level, level, options.connect_high);
-    }
+    output = trace_at_level<false>(image, mask, rows, columns, level, options.connect_high);
     return true;
 }
 
 }  // namespace
 
 bool find_contours_shape_supported(std::size_t rows, std::size_t columns) {
-    return rows >= 2 && columns >= 2 && rows <= max_pixels / columns;
+    return rows >= 2 && columns >= 2 &&
+           rows <= static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / columns;
 }
 
 bool find_contours(const double* image, const std::uint8_t* mask, std::size_t rows,
@@ -371,5 +383,20 @@ bool find_contours(const std::uint8_t* image, const std::uint8_t* mask, std::siz
                    std::size_t columns, ContourOptions options, Contours& output) {
     return contours(image, mask, rows, columns, options, output);
 }
+
+namespace detail {
+Contours trace_contours(const double* image, const std::uint8_t* mask, std::size_t rows,
+                       std::size_t columns, double level, bool connect_high) {
+    return prepared(image, mask, rows, columns, level, connect_high);
+}
+Contours trace_contours(const float* image, const std::uint8_t* mask, std::size_t rows,
+                       std::size_t columns, double level, bool connect_high) {
+    return prepared(image, mask, rows, columns, level, connect_high);
+}
+Contours trace_contours(const std::uint8_t* image, const std::uint8_t* mask, std::size_t rows,
+                       std::size_t columns, double level, bool connect_high) {
+    return prepared(image, mask, rows, columns, level, connect_high);
+}
+}  // namespace detail
 
 }  // namespace slimcv

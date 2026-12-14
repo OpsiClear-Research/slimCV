@@ -69,18 +69,35 @@ template<class T> static void scan_difference(
     // One rolling coordinate vector; no allocation/division per copied pixel.
     std::array<std::ptrdiff_t,rank_limit> coordinate{};
     std::ptrdiff_t source=0;std::size_t target=origin;
+    bool all_finite=true;
     for(std::size_t i=0;i<n;++i) {
         T value;std::memcpy(&value,reinterpret_cast<const char*>(input)+source,sizeof(T));
         padded[target]=value;
+        all_finite&=std::isfinite(value);
+        if(i+1==n)break;
         for(auto a=ndim;a-->0;) {
             if(++coordinate[a]<g.shape[a]){source+=g.strides[a];target+=strides[a];break;}
-            source-=coordinate[a]*g.strides[a]-g.strides[a];
+            source-=(coordinate[a]-1)*g.strides[a];
             target-=std::size_t(coordinate[a]-1)*strides[a];coordinate[a]=0;
         }
     }
     const auto last=std::size_t(g.kernel_shape.back()),rows=k/last;
-    std::vector<std::size_t> row_offset(rows);
-    for(std::size_t r=0;r<rows;++r)row_offset[r]=offset(r*last,g.kernel_shape,strides);
+    struct ActiveRow {std::size_t row_off,kernel_off,j_first,j_last;};
+    std::vector<ActiveRow> active_rows;
+    active_rows.reserve(rows);
+    const T inf=std::numeric_limits<T>::infinity();
+    for(std::size_t r=0;r<rows;++r) {
+        const auto roff=offset(r*last,g.kernel_shape,strides);
+        const auto koff=r*last;
+        if(all_finite) {
+            std::size_t j_first=0,j_last=last;
+            while(j_first<j_last && difference[koff+j_first]==inf)++j_first;
+            while(j_last>j_first && difference[koff+j_last-1]==inf)--j_last;
+            if(j_first<j_last)active_rows.push_back({roff,koff,j_first,j_last});
+        } else {
+            active_rows.push_back({roff,koff,0,last});
+        }
+    }
     // Compare pixel-tap work against the threshold without multiplying.
     // Source order within each output is never reassociated.
     const auto width=ndim==1?std::size_t{1}:std::size_t(g.shape.back());
@@ -92,10 +109,10 @@ template<class T> static void scan_difference(
             const auto first=row*width;
             auto base=offset(first,g.shape,strides);
             for(auto i=first;i<first+width;++i,++base) {
-                T minimum=std::numeric_limits<T>::infinity();
-                for(std::size_t r=0;r<rows;++r) {
-                    const auto start=base+row_offset[r],kernel=r*last;
-                    for(std::size_t j=0;j<last;++j) {
+                T minimum=inf;
+                for(const auto& ar:active_rows) {
+                    const auto start=base+ar.row_off,kernel=ar.kernel_off;
+                    for(std::size_t j=ar.j_first;j<ar.j_last;++j) {
                         const T value=padded[start+j]+difference[kernel+j];
                         if(minimum>value||(safe&&std::isnan(value)))minimum=value;
                     }
@@ -143,7 +160,9 @@ template<class T> std::vector<T> rolling_ball(const T* input,const RollingBallGe
         std::vector<detail::RollingAxis> axes(ndim,{axis.data(),axis.size(),1.});
         if(!detail::ball_kernel_into({axes.data(),ndim,count},radius,radius*radius,kernel.data(),workers))
             throw std::domain_error("rolling_ball ball primitive refused arithmetic environment");
-        generated.assign(kernel.begin(),kernel.end());custom=generated.data();
+        generated.resize(count);
+        for(std::size_t i=0;i<count;++i)generated[i]=static_cast<T>(kernel[i]);
+        custom=generated.data();
     }
     if(g.kernel_shape.size()!=ndim)throw std::invalid_argument("rolling_ball kernel rank mismatch");
     const auto k=product(g.kernel_shape,true);std::size_t center=0;

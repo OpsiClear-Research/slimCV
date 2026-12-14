@@ -225,7 +225,7 @@ template<class Input, class Output> ConversionInfo convert(const Input* p, Outpu
             throw std::invalid_argument("zero-size array to reduction operation minimum which has no identity");
         else if constexpr (integer<Input> && integer<Output> && value_bits<Input> > value_bits<Output>)
             throw std::invalid_argument("zero-size array to reduction operation maximum which has no identity");
-        return info;
+        else return info;
     }
     const int threads = detail::active_workers(n);
     // Global extrema are needed only by range validation and data-dependent

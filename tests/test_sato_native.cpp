@@ -21,7 +21,11 @@ template<class T> void check(std::size_t count,std::size_t n){
  std::fill(prior.begin(),prior.end(),T(25));require(sato_accumulate_into(pointers.data(),prior.data(),result.data(),count,n,single,single,single,single,2.));for(auto value:result)require(value==T(25));
  for(auto& field:fields)std::fill(field.begin(),field.end(),T(1));
  if(n==3){require(sato_accumulate_into(pointers.data(),nullptr,result.data(),count,n,single,true,single,single,1.));for(auto value:result)require(value==T(0) && !std::signbit(value));}
- fields[0][0]=T(NAN);require(!sato_accumulate_into(pointers.data(),nullptr,result.data(),count,n,single,true,single,single,1.));
+ for(std::size_t f=0;f<fields.size();++f)for(std::size_t lane:{std::size_t(0),count>7 ? std::size_t(7) : count-1}){
+  for(auto& field:fields)std::fill(field.begin(),field.end(),T(1));
+  fields[f][lane]=T(NAN);
+  require(!sato_accumulate_into(pointers.data(),nullptr,result.data(),count,n,single,true,single,single,1.));
+ }
 }
 int main(){
  check<float>(19,2);check<double>(19,2);check<float>(19,3);check<double>(19,3);check<float>(266247,3);check<double>(266247,3);

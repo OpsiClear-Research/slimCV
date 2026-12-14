@@ -1,5 +1,7 @@
 """Native dispatch entry points shared by runtime aliases and coverage tools."""
 
+from contextlib import contextmanager
+
 NATIVE_FUNCTIONS = {
     'data': ('binary_blobs', 'checkerboard', 'file_hash', 'shepp_logan_phantom'),
     'future': (
@@ -170,7 +172,7 @@ def rank_contract(api):
             arithmetic='Ascending occupied-bin Otsu with original strict floating comparisons, or lowest-bin majority tie; empty populations emit zero',
             providers='Own C++ histogram kernels; explicit dtype/allocation/index providers preserve captured buffers and signed-char conversion order; no upstream algorithm forwarding',
             workers='Sole process-global native worker limit, default one; optional parallel workers',
-            buffers='Source-qualified disjoint 2D/3D prepared buffers and captured-bin-safe stores; unsupported overlap is rejected before writes',
+            buffers='Disjoint 1D..4D prepared buffers and captured-bin-safe stores; unsupported overlap is rejected before writes',
             protocol_scope='Frozen502 cases/32 provider traces/256 independent oracles and qualified endian-provider supplements; unrepresented protocols remain unassessed',
             public_parity_test='tests/test_rank_decisions_public.py',
             frozen_contract=None,
@@ -185,7 +187,7 @@ def rank_contract(api):
             arithmetic='Strict g-s1<i<g+s0 occupied-bin count/weighted sums, signed integer division and raw unsigned/bool stores; no reassociation',
             providers='Own C++ histogram/conversion foundations; NumPy metadata and structural output operations. Buffers/char shifts precede s0/s1 index hooks; no upstream image algorithm forwarding',
             workers='Sole process-global native worker limit, default one; optional parallel workers, serial certified feedback',
-            buffers='Source-qualified 2D prepared buffers, captured-bin-safe radii, permanent masked centers and certified same-word feedback; unsafe scopes explicitly rejected',
+            buffers='1D..4D prepared buffers, captured-bin-safe radii and permanent masked centers; certified same-word feedback only in 2D, otherwise disjoint output required',
             protocol_scope='Frozen708/96 plus680 zero-population and396 masked-center observations; unrepresented mutation/feedback scopes remain unassessed',
             public_parity_test='tests/test_rank_bilateral_public.py',
             frozen_contract=None,
@@ -202,7 +204,7 @@ def rank_contract(api):
             providers='Own C++ kernels and conversion foundations; explicit NumPy metadata/allocation providers. Buffer/signed-char shifts precede PyFloat conversion; no upstream rank algorithm forwarding',
             workers='Sole process-global native worker limit, default one; optional parallel workers; NumPy provider pools external',
             simd='Typed rolling histogram updates and four-block AVX2 integer count/weighted-prefix transport; scalar-equivalent arithmetic',
-            buffers='2D inputs, disjoint prepared buffers and qualified output strides; output reshape/error stages retained. Unsupported or unsafe scopes rejected before stores',
+            buffers='1D..4D inputs, disjoint prepared buffers and qualified output strides; output reshape/error stages retained. Unsupported or unsafe scopes rejected before stores',
             protocol_scope='Frozen1544 cases,54parameter traces and explicit callback-error provenance guards; unrepresented mutation protocols remain unassessed',
             public_parity_test='tests/test_rank_percentile_public.py',frozen_contract=None,
             public_contract=None,parity_evidence=None,performance_evidence=None)
@@ -223,7 +225,7 @@ def rank_contract(api):
             providers='Own C++ kernels; explicit NumPy preparation/allocation/index providers and literal source-ordered protocol metadata, without upstream rank algorithm forwarding',
             workers='Sole process-global native worker limit, default one; optional parallel workers; NumPy provider pools external',
             simd='Existing rolling histogram/extrema/sum transport and typed AVX2 vector-channel multiplication with scalar-compatible arithmetic order',
-            buffers='Qualified disjoint prepared read/output domains; overlapping or unsafe scalar/vector storage rejected before writes',
+            buffers='Disjoint prepared read/output domains with 1D..4D spatial shape; histogram depth is a separate trailing axis. Overlapping or unsafe scalar/vector storage rejected before writes',
             protocol_scope='Frozen995 cases plus explicit noise shape/copy/shift and vector premax/depth provider checks; unrepresented protocols remain unassessed',
             public_parity_test='tests/test_rank_statistics_public.py',
             frozen_contract=None,
@@ -244,7 +246,7 @@ def rank_contract(api):
             providers='Own C++ uint8/uint16 histogram kernels. NumPy owns preparation, dtype/error/warning semantics, structural output operations and staged stateful floating conversions; no upstream rank image algorithm forwarding',
             workers='one actual process-global C++ worker policy, default one; optional parallel workers, small workloads remain serial; NumPy/BLAS provider pools controlled separately',
             simd='Runtime AVX2 and portable loops; equalize has int64 blocked-prefix SIMD, other operations reuse extrema/uniform-run or sum SIMD paths',
-            buffers='Qualified disjoint prepared image/mask/output read-write domains; overlapping prepared buffers remain excluded. Public R2 alias admission is unchanged; private alias capability480 does not admit R3 overlap',
+            buffers='Qualified disjoint 1D..4D prepared image/mask/output read-write domains; overlapping prepared buffers remain excluded. Public R2 alias admission is unchanged; private alias capability480 does not admit R3 overlap',
             unsafe_buffers='Undersized masks/outputs and zero-depth outputs safely rejected; upstream undefined memory behavior excluded from parity',
             protocol_scope='Sealed ordinary ndarray/type/layout/metadata and defined rejection contracts; arbitrary unrepresented array/subclass protocols and callback interleavings are not newly claimed',
             capability=8191,public_parity_test='tests/test_rank_intensity_public.py',
@@ -257,7 +259,7 @@ def rank_contract(api):
         implementation='cpp-rolling-histogram-runtime-simd',
         providers='NumPy astype after integer downcast warning hooks, signed maximum stage, owned dtype stages for stateful floating policies and reference-bearing comparisons; qualified R2 feedback uses own C++ histogram, historical plain uint8 compatibility fallback only when alias interface or operation bit is absent',
         workers='one actual process-global C++ worker policy, default one; optional four',
-        buffers='Qualified rank-alias-v1 R2 feedback executes serially on the shared native core. Full-bin uint16 mixed-byte domains and zero invariants are explicit; unrepresented/unsafe domains remain pending and raise NotImplementedError before writes. Historical plain uint8 compatibility fallback remains only when native alias interface/bit is absent' if r2 else 'Defined safe v1 output aliases use serial upstream traversal order; unsafe buffer extents rejected',
+        buffers='1D and 4D require disjoint output. In 2D/3D, qualified rank-alias-v1 R2 feedback executes serially on the shared native core. Full-bin uint16 mixed-byte domains and zero invariants are explicit; unrepresented/unsafe domains remain pending and raise NotImplementedError before writes. Historical plain uint8 compatibility fallback remains only when native alias interface/bit is absent' if r2 else '1D and 4D require disjoint output. In 2D/3D, defined safe v1 output aliases use serial upstream traversal order; unsafe buffer extents rejected',
         unsafe_buffers='Undersized masks/outputs and zero-depth outputs safely rejected; upstream undefined memory behavior excluded from parity',
         capability=511,public_parity_test='tests/test_rank_public.py',
         frozen_contract=None,
@@ -595,6 +597,8 @@ ISOTROPIC_FUNCTIONS = (
 
 
 def native_dtypes(api):
+    if api in BMP_CASES:
+        return ('uint8',)
     if api in ('feature.local_binary_pattern', 'draw.polygon_perimeter', 'draw.rectangle_perimeter', 'filters.try_all_threshold'):
         return ('uint8',)
     if api == 'transform.resize_local_mean':
@@ -611,7 +615,7 @@ def native_dtypes(api):
                'future.fit_segmenter', 'future.manual_lasso_segmentation', 'future.manual_polygon_segmentation', 'future.predict_segmenter',
                'graph.route_through_array', 'graph.shortest_path', 'graph.pixel_graph',
                'graph.rag_mean_color', 'graph.rag_boundary', 'graph.central_pixel', 'graph.cut_threshold', 'graph.cut_normalized', 'graph.merge_hierarchical', 'graph.show_rag',
-               'io.concatenate_images', 'io.imread', 'io.imread_collection', 'io.imread_collection_wrapper', 'io.imsave', 'io.load_sift', 'io.load_surf', 'io.pop', 'io.push',
+               'io.concatenate_images', 'io.load_sift', 'io.load_surf', 'io.pop', 'io.push',
                'measure.marching_cubes', 'measure.ransac', 'morphology.remove_objects_by_distance',
                'segmentation.active_contour', 'transform.estimate_transform', 'transform.radon', 'transform.iradon', 'transform.iradon_sart', 'transform.warp_coords',
                'util.lookfor'):
@@ -723,7 +727,7 @@ def execution_kind(api):
 
 def needs_color_input(api):
     """Default parity/benchmark sample layout, reviewed alongside the registry."""
-    return (api.startswith('color.') and api not in ('color.label2rgb','color.gray2rgb','color.gray2rgba','color.xyz_tristimulus_values')) or api in ('segmentation.felzenszwalb', 'segmentation.quickshift', 'segmentation.slic')
+    return (api.startswith('color.') and api not in ('color.label2rgb','color.gray2rgb','color.gray2rgba','color.xyz_tristimulus_values')) or api in (*BMP_CASES, 'segmentation.felzenszwalb', 'segmentation.quickshift', 'segmentation.slic')
 
 
 def flood_fill_contract():
@@ -733,7 +737,98 @@ def flood_fill_contract():
         gaps='Bool tolerance source-limit frontier, non-POD/protocol/extended types, Windows-original/fullFP/genuine/performance remain pending')
 
 
-def default_call(api, image):
+BMP_CASES = ('io.imread', 'io.imsave', 'io.imread_collection', 'io.imread_collection_wrapper')
+DESCRIPTOR_WIDTHS = {'io.load_sift': 128, 'io.load_surf': 64}
+FILE_CASES = (*BMP_CASES, *DESCRIPTOR_WIDTHS)
+STACK_CASES = ('io.pop', 'io.push')
+MANUAL_CASES = ('future.manual_polygon_segmentation', 'future.manual_lasso_segmentation')
+RAG_CASES = ('graph.cut_normalized', 'graph.cut_threshold', 'graph.merge_hierarchical')
+# These inputs contain a package-specific object or a mutable estimator.
+LOCAL_ARGUMENTS = (*RAG_CASES, 'measure.ransac', 'transform.warp_coords', 'future.fit_segmenter')
+
+
+def _descriptor_file(api, directory, count):
+    """Lowe SIFT and SURF text formats have different headers and record layouts."""
+    width = DESCRIPTOR_WIDTHS[api]
+    sift = api == 'io.load_sift'
+    path = directory / ('features.key' if sift else 'features.surf')
+    with path.open('w', encoding='ascii', newline='\n') as stream:
+        # SURF counts the Laplacian sign as part of the descriptor length.
+        stream.write(f'{count} {width}\n' if sift else f'{width + 1}\n{count}\n')
+        for i in range(count):
+            if sift:
+                stream.write(f'{i}.5 {i + 1}.25 2.0 -0.5 ')
+                values = (str((i + j) % 256) for j in range(width))
+            else:
+                stream.write(f'{i + 1}.25 {i}.5 0.5 0.125 0.25 {1 if i % 2 else -1} ')
+                values = (str(((i + j) % 32 - 16) / 64) for j in range(width))
+            stream.write(' '.join(values) + '\n')
+    return str(path)
+
+
+def paired_default_calls(api, image, native, reference, *, directory=None):
+    """Return native args, reference args and shared options, before either timer."""
+    if api in FILE_CASES:
+        if api in DESCRIPTOR_WIDTHS:
+            path = _descriptor_file(api, directory, image.shape[0])
+            return (path,), (path,), {}
+        if api == 'io.imsave':
+            return ((str(directory / 'nat.bmp'), image), (str(directory / 'ref.bmp'), image),
+                    {'check_contrast': False})
+        path = str(directory / 'image.bmp')
+        reference.imsave(path, image, check_contrast=False)
+        if api == 'io.imread_collection_wrapper':
+            return (native.imread,), (reference.imread,), {}
+        args = ([path],) if api == 'io.imread_collection' else (path,)
+        return args, args, {}
+    args, options = default_call(api, image, module=native)
+    if api in LOCAL_ARGUMENTS:
+        original_args, _ = default_call(api, image, module=reference)
+    else:
+        original_args = args
+    return args, original_args, options
+
+
+@contextmanager
+def stack_batch(api, module, image, count):
+    """Reserve one entry per pop; unwind only this batch, including partial failures."""
+    import numpy as np
+    marker = np.empty(0, dtype=np.uint8)
+    module.push(marker)
+    try:
+        if api == 'io.pop':
+            for _ in range(count):
+                module.push(image)
+        yield
+    finally:
+        remaining = 0
+        identities_match = True
+        while (item := module.pop()) is not marker:
+            identities_match &= item is image
+            remaining += 1
+    # On a failed batch propagate the original exception after cleanup.
+    if not identities_match:
+        raise AssertionError(f'{api} did not preserve stack identity/order')
+    if remaining != (count if api == 'io.push' else 0):
+        raise AssertionError(f'{api} left {remaining} images after {count} calls')
+
+
+@contextmanager
+def figure_batch():
+    """Close only figures created by a headless reference batch, even on error."""
+    from matplotlib import pyplot as plt
+    existing = set(plt.get_fignums())
+    try:
+        yield
+    finally:
+        for number in set(plt.get_fignums()) - existing:
+            plt.close(number)
+
+
+def default_call(api, image, *, module=None):
+    if module is None and api in LOCAL_ARGUMENTS:
+        import slimcv
+        module = getattr(slimcv, api.split('.')[0])
     if api in HULL_FUNCTIONS:
         import numpy as np
 
@@ -1166,7 +1261,7 @@ def default_call(api, image):
         if api == 'feature.match_template':
             return (image, image[:min(3, image.shape[0]), :min(3, image.shape[1])].copy()), {}
         if api == 'feature.multiscale_basic_features':
-            return (image,), {'sigma_min': 0.5, 'sigma_max': 2.0, 'num_sigma': 2}
+            return (image,), {'sigma_min': 0.5, 'sigma_max': 2.0, 'num_sigma': 2, 'workers': 1}
         if api in ('feature.fisher_vector', 'feature.learn_gmm'):
             import numpy as np
             rng = np.random.default_rng(7)
@@ -1180,7 +1275,7 @@ def default_call(api, image):
                 from slimcv.feature import learn_gmm
                 gmm = learn_gmm(desc, n_modes=2, gm_args={'covariance_type': 'diag', 'random_state': 0})
             return (desc, gmm), {}
-        if api in ('future.manual_polygon_segmentation', 'future.manual_lasso_segmentation'):
+        if api in MANUAL_CASES:
             return (image,), {}
         if api in ('future.fit_segmenter', 'future.predict_segmenter'):
             import numpy as np
@@ -1197,6 +1292,16 @@ def default_call(api, image):
         if api.startswith('graph.'):
             import numpy as np
             h, w = image.shape[:2]
+            if api == 'graph.cut_normalized':
+                # Sixteen neighboring regions with a distinct left/right color break.
+                # Unlike a three-node RAG, this exercises a real second eigenvector.
+                rows = np.arange(h, dtype=np.int32) * 4 // h
+                cols = np.arange(w, dtype=np.int32) * 4 // w
+                labels = 4 * rows[:, None] + cols
+                palette = np.array([(22 * (c >= 2) + r, 22 * (c >= 2) + c, 22 * (c >= 2))
+                                    for r in range(4) for c in range(4)], dtype=np.uint8)
+                rag = module.rag_mean_color(palette[labels], labels, mode='similarity')
+                return (labels, rag), {'thresh': 0.1, 'in_place': False, 'rng': 739}
             costs = np.ones((h, w), dtype=np.float64) + 0.1 * np.asarray(image, dtype=np.float64)
             rgb_costs = np.stack((costs, costs, costs), axis=-1)
             labels = np.zeros((h, w), dtype=np.int32)
@@ -1206,8 +1311,6 @@ def default_call(api, image):
                 return (costs, (0, 0), (h - 1, w - 1)), {}
             if api in ('graph.shortest_path', 'graph.pixel_graph'):
                 return (costs,), {}
-            from slimcv import graph as gmod
-            rag = gmod.rag_mean_color(rgb_costs, labels)
             if api == 'graph.rag_mean_color':
                 return (rgb_costs, labels), {}
             if api == 'graph.rag_boundary':
@@ -1218,34 +1321,19 @@ def default_call(api, image):
                 for i in range(14):
                     matrix[i, i + 1] = 1
                 return (sparse.csr_array(matrix),), {'nodes': np.arange(15), 'shape': (3, 5)}
+            rag = module.rag_mean_color(rgb_costs, labels)
             if api == 'graph.cut_threshold':
                 return (labels, rag, 0.5), {'in_place': False}
-            if api == 'graph.cut_normalized':
-                return (labels, rag), {'in_place': False, 'rng': 739}
             if api == 'graph.merge_hierarchical':
                 return (labels, rag, 0.5, True, False, lambda g, s, d: {}, lambda g, s, d, n: {'weight': g[s][n].get('weight', 1.0)}), {}
-        if api.startswith('io.'):
-            from pathlib import Path
-            import numpy as np
-            import skimage
-            cam = str(Path(skimage.__file__).resolve().parent / 'data' / 'camera.png')
-            if api == 'io.concatenate_images':
-                return ([image, image[::-1].copy()],), {}
-            if api == 'io.imread':
-                return (cam,), {}
-            if api == 'io.imread_collection':
-                return ([cam],), {}
-            if api == 'io.imread_collection_wrapper':
-                from slimcv import io as iomod
-                return (iomod.imread,), {}
-            if api == 'io.push':
-                return (image,), {}
-            if api == 'io.pop':
-                return (), {}
-            if api == 'io.imsave':
-                return ('_unused.png', np.zeros((4, 4), dtype=np.uint8)), {}
-            if api in ('io.load_sift', 'io.load_surf'):
-                return ('_unused.key',), {}
+        if api == 'io.concatenate_images':
+            return ([image, image[::-1].copy()],), {}
+        if api == 'io.push':
+            return (image,), {}
+        if api == 'io.pop':
+            return (), {}
+        if api in FILE_CASES:
+            raise ValueError(f'{api} requires paired_default_calls with a temporary directory')
         if api == 'measure.marching_cubes':
             import numpy as np
             zz, yy, xx_g = np.mgrid[:8, :8, :8]
@@ -1253,9 +1341,10 @@ def default_call(api, image):
             return (vol, 5.0), {}
         if api == 'measure.ransac':
             import numpy as np
-            from slimcv.measure import LineModelND
-            pts = np.column_stack([np.arange(12, dtype=np.float64), 2.0 * np.arange(12, dtype=np.float64) + 1.0])
-            return (pts, LineModelND, 2, 0.5), {'rng': 739, 'max_trials': 20}
+            x = np.linspace(-4., 4., 64)
+            y = 2. * x + 1. + np.random.default_rng(739).normal(0., 0.02, x.size)
+            y[::4] += 5.
+            return (np.column_stack((x, y)), module.LineModelND, 2, 0.25), {'rng': 739, 'max_trials': 40}
         if api == 'morphology.remove_objects_by_distance':
             import numpy as np
             labels = np.zeros(image.shape[:2], dtype=image.dtype)
@@ -1300,7 +1389,7 @@ def default_call(api, image):
             if api == 'restoration.calibrate_denoiser':
                 return (image, denoise_tv_chambolle, {'weight': [0.1, 0.2]}), {'stride': 2}
             if api == 'restoration.cycle_spin':
-                return (image, denoise_tv_chambolle, 1), {'func_kw': {'weight': 0.1}}
+                return (image, denoise_tv_chambolle, 1), {'func_kw': {'weight': 0.1}, 'workers': 1}
         if api.startswith('segmentation.') and api in (
             'segmentation.slic', 'segmentation.watershed', 'segmentation.felzenszwalb',
             'segmentation.quickshift', 'segmentation.random_walker',
@@ -1350,8 +1439,7 @@ def default_call(api, image):
             import numpy as np
             return (image, np.eye(3, dtype=np.float64)), {}
         if api == 'transform.warp_coords':
-            from slimcv.transform import AffineTransform
-            return (AffineTransform(), image.shape[:2]), {}
+            return (module.AffineTransform(), image.shape[:2]), {}
         if api == 'transform.rotate':
             return (image, 15.0), {}
         if api == 'transform.swirl':
@@ -1858,6 +1946,27 @@ def util_views_default_error(actual,expected):
     return 0.
 
 
+def _partition_ids(labels):
+    """Use each region's first pixel as its ID; numeric label names can differ."""
+    import numpy as np
+    _, first, inverse = np.unique(labels.ravel(), return_index=True, return_inverse=True)
+    return first[inverse]
+
+
+def _check_line_fit(actual, expected):
+    import numpy as np
+    (line, inliers), (original, mask) = actual, expected
+    if line is None or original is None or mask is None or mask.dtype != np.bool_:
+        raise AssertionError('RANSAC did not produce a line and Boolean inliers')
+    np.testing.assert_array_equal(inliers, mask, strict=True)
+    # The SVD may choose either sign for the unit direction of the same line.
+    direction = -line.direction if np.dot(line.direction, original.direction) < 0 else line.direction
+    for got, want in ((line.origin, original.origin), (direction, original.direction)):
+        if got.shape != want.shape or got.dtype != want.dtype or not np.isfinite(got).all():
+            raise AssertionError('invalid RANSAC line parameters')
+        np.testing.assert_allclose(got, want, rtol=1e-10, atol=1e-10, equal_nan=False)
+
+
 def _final477_assert_parity(api, dtype, actual, expected):
     import numpy as np
     if api in ('data.file_hash', 'feature.multiblock_lbp'):
@@ -1871,6 +1980,12 @@ def _final477_assert_parity(api, dtype, actual, expected):
     if api == 'future.fit_segmenter':
         np.testing.assert_array_equal(actual.data, expected.data)
         np.testing.assert_array_equal(actual.labels, expected.labels)
+        return True
+    if api == 'graph.cut_normalized':
+        if (actual.shape != expected.shape or actual.dtype != expected.dtype
+                or actual.dtype.kind not in 'iu'):
+            raise AssertionError('normalized cut requires matching integer label arrays')
+        np.testing.assert_array_equal(_partition_ids(actual), _partition_ids(expected))
         return True
     if api in ('graph.rag_mean_color', 'graph.rag_boundary'):
         assert set(actual.nodes()) == set(expected.nodes())
@@ -1907,9 +2022,7 @@ def _final477_assert_parity(api, dtype, actual, expected):
             np.testing.assert_allclose(a, e, rtol=1e-5, atol=1e-5)
         return True
     if api == 'measure.ransac':
-        assert type(actual) is type(expected) is tuple and len(actual) == 2
-        np.testing.assert_allclose(actual[0].params, expected[0].params, rtol=1e-10, atol=1e-10)
-        np.testing.assert_array_equal(actual[1], expected[1])
+        _check_line_fit(actual, expected)
         return True
     if api == 'registration.phase_cross_correlation':
         assert type(actual) is type(expected) is tuple and len(actual) == 3

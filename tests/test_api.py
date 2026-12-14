@@ -12,7 +12,7 @@ skimage = pytest.importorskip("skimage")
 from skimage import filters as reference_filters, color as reference_color, util as reference_util
 import slimcv as xx
 from _coverage_catalog import native_functions, native_dtypes, needs_color_input, default_call, assert_default_parity, DERIVED_MOMENTS_FUNCTIONS, COORDS_MOMENTS_FUNCTIONS, native_classes, class_metadata_providers, LEVEL_SET_FUNCTIONS, LOCAL_EXTREMA_FUNCTIONS
-from _coverage_catalog import HAAR_FUNCTIONS, PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS
+from _coverage_catalog import HAAR_FUNCTIONS, PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS, paired_default_calls
 from _coverage_catalog import HOUGH_FUNCTIONS, HULL_FUNCTIONS, ISOTROPIC_FUNCTIONS, MEDIAL_FUNCTIONS, THINNING_FUNCTIONS
 from skimage import exposure as reference_exposure
 from skimage import morphology as reference_morphology
@@ -430,7 +430,7 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
         expected = getattr(original, name)(a)
         np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), rtol=1e-5, atol=1e-6, equal_nan=True)
         return
-    args, options = default_call(api,a)
+    args, orig_args, options = paired_default_calls(api, a, native, original)
     if api in ('morphology.diameter_opening', 'morphology.diameter_closing'):
         digest = hashlib.sha256(a.tobytes()).digest()
         key = (api, a.dtype.str, a.shape, digest, tuple(sorted(options.items())))
@@ -492,7 +492,6 @@ def test_every_native_function(native, original, name, dtype, shape, monkeypatch
         else:
             assert isinstance(actual, (float, np.floating)) and np.isfinite(actual)
         return
-    orig_args = (args[0], original.LineModelND, *args[2:]) if api == 'measure.ransac' else args
     try:
         expected = getattr(original, name)(*orig_args,**options)
     except (IndexError,ValueError,RuntimeError) as error:

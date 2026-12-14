@@ -3,13 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
+#if defined(__EMSCRIPTEN__)
+#include <cstdio>
+#else
 #include <fstream>
 #include <iterator>
+#endif
 #include <limits>
-#include <locale>
-#include <sstream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -140,21 +145,46 @@ private:
     }
 };
 
-std::istringstream words(std::string_view text) {
-    std::istringstream input{std::string(text)};
-    input.imbue(std::locale::classic());
-    return input;
+struct NumberScanner {
+    std::string_view sv;
+};
+
+NumberScanner words(std::string_view text) {
+    return {text};
+}
+
+void skip_ascii_ws(std::string_view& sv) {
+    while (!sv.empty()) {
+        const unsigned char ch = static_cast<unsigned char>(sv.front());
+        if (ch != ' ' && (ch < 0x09 || ch > 0x0d)) break;
+        sv.remove_prefix(1);
+    }
 }
 
 template<class T>
-T number(std::istream& input) {
+T number(NumberScanner& input) {
+    skip_ascii_ws(input.sv);
+    if (input.sv.empty()) throw std::invalid_argument("Invalid numeric value in cascade XML");
     T value{};
-    if (!(input >> value)) throw std::invalid_argument("Invalid numeric value in cascade XML");
+    const char* begin = input.sv.data();
+    const char* end = begin + input.sv.size();
+    if (*begin == '+') {
+        ++begin;
+        if (begin == end || *begin == '-' || *begin == '+') {
+            throw std::invalid_argument("Invalid numeric value in cascade XML");
+        }
+    }
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr == begin) {
+        throw std::invalid_argument("Invalid numeric value in cascade XML");
+    }
+    input.sv = std::string_view(ptr, static_cast<std::size_t>(end - ptr));
     return value;
 }
 
-void end_of_numbers(std::istream& input) {
-    if ((input >> std::ws).peek() != std::char_traits<char>::eof()) {
+void end_of_numbers(NumberScanner& input) {
+    skip_ascii_ws(input.sv);
+    if (!input.sv.empty()) {
         throw std::invalid_argument("Unexpected numeric values in cascade XML");
     }
 }
@@ -172,14 +202,23 @@ struct Rectangle {
     float weight;
 };
 
-struct Stump {
-    std::size_t feature;
-    float left, right, threshold;
+struct HaarStump {
+    std::uint32_t rect_count;
+    float threshold;
+    float left;
+    float right;
+};
+
+struct LbpStump {
+    std::uint32_t feature;
+    float left;
+    float right;
     std::array<std::uint32_t, 8> lut{};
 };
 
 struct Stage {
     std::size_t begin, end;
+    std::size_t rect_begin, rect_end;
     float threshold;
 };
 
@@ -222,27 +261,32 @@ void add_detection(std::vector<Cluster>& clusters, const CascadeDetection& box, 
 
 using Offset = std::ptrdiff_t;
 
+template<class Off>
 struct Corners {
-    Offset bottom_right, top_left, top_right, bottom_left;
+    Off bottom_right, top_left, top_right, bottom_left;
 };
 
-Corners corners(int x, int y, int width, int height, Offset stride) {
-    const auto top = stride * y;
-    const auto bottom = stride * (y + height);
-    return {bottom + x + width, top + x, top + x + width, bottom + x};
+template<class Off>
+Corners<Off> corners(int x, int y, int width, int height, Off stride) {
+    const Off top = stride * static_cast<Off>(y);
+    const Off bottom = stride * static_cast<Off>(y + height);
+    return {bottom + static_cast<Off>(x + width), top + static_cast<Off>(x),
+            top + static_cast<Off>(x + width), bottom + static_cast<Off>(x)};
 }
 
-template<class T>
-T area_sum(const T* origin, const Corners& a) {
+template<class T, class Off>
+T area_sum(const T* origin, const Corners<Off>& a) {
     const T sum = origin[a.bottom_right] + origin[a.top_left];
     return (sum - origin[a.top_right]) - origin[a.bottom_left];
 }
 
+template<class Off>
 struct LbpGrid {
-    std::array<Offset, 4> x, y;
+    std::array<Off, 4> x, y;
 };
 
-unsigned lbp_code(const float* img, const LbpGrid& grid) {
+template<class Off>
+unsigned lbp_code(const float* img, const LbpGrid<Off>& grid) {
     const auto& x = grid.x;
     const auto& y = grid.y;
     const auto* p0 = img + y[0];
@@ -267,21 +311,21 @@ int scaled(int length, float scale) {
     return static_cast<int>(static_cast<float>(length) * scale);
 }
 
+template<class Off>
 struct HaarRectangle {
-    Corners area;
+    Corners<Off> area;
     float weight;
 };
-
 } // namespace
 
 struct Cascade::Model {
     int height = 0, width = 0;
     bool haar = false;
     std::vector<Rectangle> lbp_rectangles;
-    std::vector<Rectangle> haar_rectangles;
-    std::vector<std::size_t> haar_feature_offsets;
+    std::vector<Rectangle> haar_stump_rects;
     std::vector<Stage> stages;
-    std::vector<Stump> stumps;
+    std::vector<HaarStump> haar_stumps;
+    std::vector<LbpStump> lbp_stumps;
     std::size_t total_features = 0;
 
     explicit Model(std::string_view xml) {
@@ -301,6 +345,11 @@ struct Cascade::Model {
         }
         const auto& features = cascade.get("features").children;
         total_features = features.size();
+        if (total_features > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
+            throw std::invalid_argument("Too many cascade features");
+        }
+        std::vector<Rectangle> haar_rectangles;
+        std::vector<std::size_t> haar_feature_offsets;
         if (haar) haar_feature_offsets.push_back(0);
         for (const auto& feature : features) {
             if (!haar) {
@@ -327,11 +376,14 @@ struct Cascade::Model {
             if (weak_count < 0 || static_cast<std::size_t>(weak_count) > weak.size()) {
                 throw std::invalid_argument("Invalid cascade stump count");
             }
-            const auto begin = stumps.size();
+            const auto begin = haar ? haar_stumps.size() : lbp_stumps.size();
+            const auto rect_begin = haar_stump_rects.size();
             for (std::ptrdiff_t j = 0; j < weak_count; ++j) {
-                stumps.push_back(stump(weak[static_cast<std::size_t>(j)]));
+                parse_stump(weak[static_cast<std::size_t>(j)], haar_rectangles, haar_feature_offsets);
             }
-            stages.push_back({begin, stumps.size(), scalar<float>(stage.get("stageThreshold"))});
+            const auto end = haar ? haar_stumps.size() : lbp_stumps.size();
+            stages.push_back({begin, end, rect_begin, haar_stump_rects.size(),
+                              scalar<float>(stage.get("stageThreshold"))});
         }
     }
 
@@ -350,25 +402,36 @@ private:
         return result;
     }
 
-    Stump stump(const XmlNode& node) const {
+    void parse_stump(const XmlNode& node,
+                     const std::vector<Rectangle>& haar_rectangles,
+                     const std::vector<std::size_t>& haar_feature_offsets) {
         auto input = words(node.get("internalNodes").value);
         const auto left_child = number<int>(input);
         const auto right_child = number<int>(input);
+        if (left_child != 0 || right_child != -1) {
+            throw std::invalid_argument("Cascade requires decision stumps");
+        }
         const auto feature = number<std::size_t>(input);
         if (feature >= total_features) throw std::invalid_argument("Invalid cascade feature index");
         auto leaves = words(node.get("leafValues").value);
-        Stump result{feature, number<float>(leaves), number<float>(leaves), 0.f, {}};
+        const float left = number<float>(leaves);
+        const float right = number<float>(leaves);
         if (haar) {
-            if (left_child != 0 || right_child != -1) {
-                throw std::invalid_argument("Haar cascades require decision stumps");
+            const float thresh = number<float>(input);
+            const auto rb = haar_feature_offsets[feature];
+            const auto re = haar_feature_offsets[feature + 1];
+            if (re - rb > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
+                throw std::invalid_argument("Too many Haar feature rectangles");
             }
-            result.threshold = number<float>(input);
+            for (auto k = rb; k < re; ++k) haar_stump_rects.push_back(haar_rectangles[k]);
+            haar_stumps.push_back({static_cast<std::uint32_t>(re - rb), thresh, left, right});
         } else {
-            for (auto& bits : result.lut) bits = static_cast<std::uint32_t>(number<std::int64_t>(input));
+            LbpStump stump{static_cast<std::uint32_t>(feature), left, right, {}};
+            for (auto& bits : stump.lut) bits = static_cast<std::uint32_t>(number<std::int64_t>(input));
+            lbp_stumps.push_back(stump);
         }
         end_of_numbers(input);
         end_of_numbers(leaves);
-        return result;
     }
 };
 
@@ -377,15 +440,35 @@ Cascade::Cascade(std::string_view xml, float tolerance)
     window_height = model_->height;
     window_width = model_->width;
     stages_number = static_cast<std::ptrdiff_t>(model_->stages.size());
-    stumps_number = static_cast<std::ptrdiff_t>(model_->stumps.size());
+    stumps_number = static_cast<std::ptrdiff_t>(model_->haar ? model_->haar_stumps.size() : model_->lbp_stumps.size());
     features_number = static_cast<std::ptrdiff_t>(model_->total_features);
 }
 
 Cascade Cascade::from_file(const std::filesystem::path& path, float eps) {
+#if defined(__EMSCRIPTEN__)
+    std::FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) throw std::runtime_error("Cannot open cascade XML");
+    std::string contents;
+    char buf[4096];
+    while (true) {
+        const std::size_t n = std::fread(buf, 1, sizeof(buf), fp);
+        if (n > 0) contents.append(buf, n);
+        if (n < sizeof(buf)) {
+            if (std::ferror(fp)) {
+                std::fclose(fp);
+                throw std::runtime_error("Cannot open cascade XML");
+            }
+            break;
+        }
+    }
+    std::fclose(fp);
+    return Cascade(contents, eps);
+#else
     std::ifstream input(path, std::ios::binary);
     if (!input) throw std::ios_base::failure("Cannot open cascade XML");
     const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     return Cascade(contents, eps);
+#endif
 }
 
 std::vector<CascadeDetection> Cascade::detect(const float* integral, int rows, int columns,
@@ -396,7 +479,7 @@ std::vector<CascadeDetection> Cascade::detect(const float* integral, int rows, i
     }
     if (!model_ || window_height < model_->height || window_width < model_->width ||
         window_height > std::numeric_limits<int>::max() || window_width > std::numeric_limits<int>::max() ||
-        stages_number > static_cast<std::ptrdiff_t>(model_->stages.size())) {
+        stages_number < 0 || stages_number > static_cast<std::ptrdiff_t>(model_->stages.size())) {
         throw std::invalid_argument("Invalid cascade detection configuration");
     }
     if (scales.empty() || !rows || !columns) return {};
@@ -407,85 +490,125 @@ std::vector<CascadeDetection> Cascade::detect(const float* integral, int rows, i
         throw std::length_error("Cascade integral image exceeds addressable storage");
     }
     const auto pixel_count = padded_rows * static_cast<std::size_t>(stride);
-    std::vector<float> padded(pixel_count);
-    for (int r = 0; r < rows; ++r) {
-        std::copy_n(integral + static_cast<Offset>(r) * columns, columns,
-                    padded.data() + (static_cast<Offset>(r) + 1) * stride + 1);
-    }
+    std::unique_ptr<float[]> padded(new float[pixel_count]);
+    std::fill_n(padded.get(), static_cast<std::size_t>(stride), 0.f);
 
-    std::vector<double> squared;
+    std::unique_ptr<double[]> squared;
     if (model_->haar) {
         // Recover source pixels from the supplied integral image to construct
         // the squared integral required for Haar variance normalization.
-        squared.resize(pixel_count);
+        squared.reset(new double[pixel_count]);
+        std::fill_n(squared.get(), static_cast<std::size_t>(stride), 0.0);
         for (int r = 0; r < rows; ++r) {
             const auto row_offset = static_cast<Offset>(r) * stride;
-            const auto* top = padded.data() + row_offset;
-            const auto* bottom = top + stride;
-            const auto* squared_top = squared.data() + row_offset + 1;
-            auto* squared_bottom = squared.data() + row_offset + stride + 1;
-            double accumulated = 0;
+            const auto* src = integral + static_cast<Offset>(r) * columns;
+            const auto* top = padded.get() + row_offset;
+            auto* bottom = padded.get() + row_offset + stride;
+            const auto* squared_top = squared.get() + row_offset;
+            auto* squared_bottom = squared.get() + row_offset + stride;
+            bottom[0] = 0.f;
+            squared_bottom[0] = 0.0;
+            double accumulated = 0.0;
+            float prev_b = 0.f;
             for (int c = 0; c < columns; ++c) {
-                const float pixel = ((bottom[c + 1] + top[c]) - top[c + 1]) - bottom[c];
+                const float cur_b = src[c];
+                bottom[c + 1] = cur_b;
+                const float pixel = ((cur_b + top[c]) - top[c + 1]) - prev_b;
+                prev_b = cur_b;
                 accumulated += static_cast<double>(pixel) * pixel;
-                squared_bottom[c] = accumulated + squared_top[c];
+                squared_bottom[c + 1] = accumulated + squared_top[c + 1];
             }
+        }
+    } else {
+        for (int r = 0; r < rows; ++r) {
+            auto* dst = padded.get() + (static_cast<Offset>(r) + 1) * stride;
+            dst[0] = 0.f;
+            std::copy_n(integral + static_cast<Offset>(r) * columns, columns, dst + 1);
         }
     }
 
+    std::vector<float> stage_cutoffs(static_cast<std::size_t>(stages_number));
+    for (std::ptrdiff_t i = 0; i < stages_number; ++i) {
+        stage_cutoffs[static_cast<std::size_t>(i)] =
+            model_->stages[static_cast<std::size_t>(i)].threshold - eps;
+    }
+
     std::vector<Cluster> clusters;
-    std::vector<LbpGrid> grids(model_->lbp_rectangles.size());
-    std::vector<HaarRectangle> haar_rectangles(model_->haar_rectangles.size());
-    for (const float scale : scales) {
-        if (!std::isfinite(scale) || scale < 1) throw std::invalid_argument("Invalid cascade scale");
-        const auto height = static_cast<float>(window_height) * scale;
-        const auto width = static_cast<float>(window_width) * scale;
-        if (static_cast<double>(height) >= rows || static_cast<double>(width) >= columns) continue;
-        const int current_height = static_cast<int>(height);
-        const int current_width = static_cast<int>(width);
-        const int max_r = rows - current_height;
-        const int max_c = columns - current_width;
-        const float requested_step = std::round(scale * step_ratio);
-        if (!std::isfinite(requested_step) || requested_step < 1) {
-            throw std::invalid_argument("Cascade search step must be positive");
+    const auto run_scales = [&](auto off_tag, auto is_haar) {
+        using Off = decltype(off_tag);
+        constexpr bool haar = decltype(is_haar)::value;
+        const auto stride_off = static_cast<Off>(stride);
+        std::vector<LbpGrid<Off>> lbp_grids;
+        std::vector<HaarRectangle<Off>> haar_rects;
+        if constexpr (haar) {
+            haar_rects.resize(model_->haar_stump_rects.size());
+        } else {
+            lbp_grids.resize(model_->lbp_stumps.size());
         }
-        const int step = static_cast<double>(requested_step) >= std::max(max_r, max_c)
-            ? std::max(max_r, max_c) : static_cast<int>(requested_step);
-        for (std::size_t i = 0; i < grids.size(); ++i) {
-            const auto& rect = model_->lbp_rectangles[i];
-            const int x = scaled(rect.x, scale), y = scaled(rect.y, scale);
-            const int w = scaled(rect.width, scale), h = scaled(rect.height, scale);
-            for (int j = 0; j != 4; ++j) {
-                grids[i].x[static_cast<std::size_t>(j)] = x + static_cast<Offset>(j) * w;
-                grids[i].y[static_cast<std::size_t>(j)] = (y + static_cast<Offset>(j) * h) * stride;
+
+        for (const float scale : scales) {
+            if (!std::isfinite(scale) || scale < 1) throw std::invalid_argument("Invalid cascade scale");
+            const auto height = static_cast<float>(window_height) * scale;
+            const auto width = static_cast<float>(window_width) * scale;
+            if (static_cast<double>(height) >= rows || static_cast<double>(width) >= columns) continue;
+            const int current_height = static_cast<int>(height);
+            const int current_width = static_cast<int>(width);
+            const int max_r = rows - current_height;
+            const int max_c = columns - current_width;
+            const float requested_step = std::round(scale * step_ratio);
+            if (!std::isfinite(requested_step) || requested_step < 1) {
+                throw std::invalid_argument("Cascade search step must be positive");
             }
-        }
-        Corners norm_area{};
-        double norm_pixels = 0;
-        if (model_->haar) {
-            const int border = scaled(1, scale);
-            const int norm_width = scaled(model_->width - 2, scale);
-            const int norm_height = scaled(model_->height - 2, scale);
-            norm_area = corners(border, border, norm_width, norm_height, stride);
-            norm_pixels = static_cast<double>(norm_width) * norm_height;
-            for (std::size_t i = 0; i < haar_rectangles.size(); ++i) {
-                const auto& rect = model_->haar_rectangles[i];
-                haar_rectangles[i] = {corners(scaled(rect.x, scale), scaled(rect.y, scale),
-                                              scaled(rect.width, scale), scaled(rect.height, scale), stride),
-                                      rect.weight};
+            const int step = static_cast<double>(requested_step) >= std::max(max_r, max_c)
+                ? std::max(max_r, max_c) : static_cast<int>(requested_step);
+
+            [[maybe_unused]] Corners<Off> norm_area{};
+            [[maybe_unused]] double norm_pixels = 0;
+            if constexpr (haar) {
+                const int border = scaled(1, scale);
+                const int norm_width = scaled(model_->width - 2, scale);
+                const int norm_height = scaled(model_->height - 2, scale);
+                norm_area = corners<Off>(border, border, norm_width, norm_height, stride_off);
+                norm_pixels = static_cast<double>(norm_width) * norm_height;
             }
-        }
-        // Select the feature evaluator once per scale, outside the stump loop.
-        const auto scan = [&](auto is_haar) {
-            constexpr bool haar = decltype(is_haar)::value;
+
+            std::ptrdiff_t prepared_stages = 0;
+            const auto prepare_stage = [&](const Stage& stage) {
+                if constexpr (haar) {
+                    for (auto k = stage.rect_begin; k < stage.rect_end; ++k) {
+                        const auto& rect = model_->haar_stump_rects[k];
+                        haar_rects[k] = {
+                            corners<Off>(scaled(rect.x, scale), scaled(rect.y, scale),
+                                         scaled(rect.width, scale), scaled(rect.height, scale), stride_off),
+                            rect.weight};
+                    }
+                } else {
+                    for (auto j = stage.begin; j < stage.end; ++j) {
+                        const auto& rect = model_->lbp_rectangles[model_->lbp_stumps[j].feature];
+                        const Off x = static_cast<Off>(scaled(rect.x, scale));
+                        const Off y = static_cast<Off>(scaled(rect.y, scale));
+                        const Off w = static_cast<Off>(scaled(rect.width, scale));
+                        const Off h = static_cast<Off>(scaled(rect.height, scale));
+                        auto& grid = lbp_grids[j];
+                        for (int k = 0; k != 4; ++k) {
+                            grid.x[static_cast<std::size_t>(k)] = x + static_cast<Off>(k) * w;
+                            grid.y[static_cast<std::size_t>(k)] = (y + static_cast<Off>(k) * h) * stride_off;
+                        }
+                    }
+                }
+            };
+
+            const auto* const padded_ptr = padded.get();
+            [[maybe_unused]] const double* const squared_ptr = squared.get();
+            const auto* const cutoffs = stage_cutoffs.data();
             for (Offset r = 0; r < max_r; r += step) {
                 const auto row_offset = r * stride;
-                const auto* image_row = padded.data() + row_offset;
-                const double* squared_row = nullptr;
-                if constexpr (haar) squared_row = squared.data() + row_offset;
+                const auto* image_row = padded_ptr + row_offset;
+                [[maybe_unused]] const double* squared_row = nullptr;
+                if constexpr (haar) squared_row = squared_ptr + row_offset;
                 for (Offset c = 0; c < max_c; c += step) {
                     const auto* origin = image_row + c;
-                    float variance_norm = 1.f;
+                    [[maybe_unused]] float variance_norm = 1.f;
                     if constexpr (haar) {
                         const double sum = area_sum(origin, norm_area);
                         const double sum_squares = area_sum(squared_row + c, norm_area);
@@ -495,26 +618,34 @@ std::vector<CascadeDetection> Cascade::detect(const float* integral, int rows, i
                     bool passed = true;
                     for (std::ptrdiff_t i = 0; i < stages_number; ++i) {
                         const auto& stage = model_->stages[static_cast<std::size_t>(i)];
+                        if (i == prepared_stages) [[unlikely]] {
+                            prepare_stage(stage);
+                            ++prepared_stages;
+                        }
                         float score = 0;
-                        for (auto j = stage.begin; j < stage.end; ++j) {
-                            const auto& stump = model_->stumps[j];
-                            bool left;
-                            if constexpr (haar) {
+                        if constexpr (haar) {
+                            const auto* rect = haar_rects.data() + stage.rect_begin;
+                            const auto* const stumps = model_->haar_stumps.data();
+                            for (auto j = stage.begin; j < stage.end; ++j) {
+                                const auto& stump = stumps[j];
                                 float value = 0;
-                                const auto* offsets = model_->haar_feature_offsets.data() + stump.feature;
-                                const auto* rect = haar_rectangles.data() + offsets[0];
-                                const auto* end = haar_rectangles.data() + offsets[1];
+                                const auto* const end = rect + stump.rect_count;
                                 for (; rect != end; ++rect) {
                                     value += area_sum(origin, rect->area) * rect->weight;
                                 }
-                                left = value < stump.threshold * variance_norm;
-                            } else {
-                                const unsigned code = lbp_code(origin, grids[stump.feature]);
-                                left = ((stump.lut[code >> 5] >> (code & 31)) & 1U) != 0;
+                                score += (value < stump.threshold * variance_norm) ? stump.left : stump.right;
                             }
-                            score += left ? stump.left : stump.right;
+                        } else {
+                            const auto* const stumps = model_->lbp_stumps.data();
+                            const auto* const grids = lbp_grids.data();
+                            for (auto j = stage.begin; j < stage.end; ++j) {
+                                const auto& stump = stumps[j];
+                                const unsigned code = lbp_code(origin, grids[j]);
+                                const bool left = ((stump.lut[code >> 5] >> (code & 31)) & 1U) != 0;
+                                score += left ? stump.left : stump.right;
+                            }
                         }
-                        if (score < stage.threshold - eps) {
+                        if (score < cutoffs[static_cast<std::size_t>(i)]) {
                             passed = false;
                             break;
                         }
@@ -523,10 +654,20 @@ std::vector<CascadeDetection> Cascade::detect(const float* integral, int rows, i
                                                          current_width, current_height}, threshold);
                 }
             }
-        };
-        if (model_->haar) scan(std::true_type{});
-        else scan(std::false_type{});
+        }
+    };
+
+    if constexpr (sizeof(Offset) <= sizeof(std::int32_t)) {
+        if (model_->haar) run_scales(std::int32_t{}, std::true_type{});
+        else run_scales(std::int32_t{}, std::false_type{});
+    } else if (pixel_count <= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+        if (model_->haar) run_scales(std::int32_t{}, std::true_type{});
+        else run_scales(std::int32_t{}, std::false_type{});
+    } else {
+        if (model_->haar) run_scales(Offset{}, std::true_type{});
+        else run_scales(Offset{}, std::false_type{});
     }
+
     std::vector<CascadeDetection> result;
     for (const auto& cluster : clusters) {
         if (cluster.count >= min_neighbor_number) result.push_back(cluster.mean);

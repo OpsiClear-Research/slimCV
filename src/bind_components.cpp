@@ -16,11 +16,6 @@
 #include <unordered_map>
 namespace nb = nanobind;
 namespace slimcv {
-std::size_t components_label_dense_integer_into(const void*,std::intptr_t*,
-    const std::vector<std::size_t>&,std::intptr_t,int,PixelType);
-bool components_canonical_bool(const std::uint8_t*,std::size_t);
-std::size_t components_label_dense_bool(const std::uint8_t*,void*,bool,
-    const std::vector<std::size_t>&,std::uint8_t,int);
 bool components_label_dense_float(const void*,std::intptr_t*,const std::vector<std::size_t>&,
     PixelType,std::size_t&);
 std::vector<std::uint64_t> components_relabel_sequential_fast(const void*,std::size_t,
@@ -29,7 +24,6 @@ void components_relabel_write_fast(const void*,std::size_t,std::size_t,
     const std::vector<std::uint64_t>&,std::uint64_t,std::unordered_map<std::uint64_t,std::uint64_t>&,
     void*,void*,void*,std::size_t);
 bool components_clear_border_fast(const ComponentsView&,void*,std::size_t,std::size_t);
-bool components_remove_small_objects_fast(const ComponentsView&,void*,std::size_t,double,int);
 }
 namespace {
 bool aligned_c(const slimcv::bindings::array& image) {
@@ -155,7 +149,7 @@ void bind_components(nb::module_& module) {
         const auto kind=descriptor.kind();
         const bool boolean=kind=='b' && descriptor.itemsize()==1;
         const bool floating=fast_float(descriptor);
-        if(!plain_c(image) || image.ndim()<1 || image.ndim()>3 ||
+        if(!plain_c(image) || image.ndim()<1 || image.ndim()>4 ||
             (floating && (image.ndim()!=2 || bg!=0 || connectivity!=2 || !native(descriptor))) ||
             (!boolean && !floating && (descriptor.itemsize()>Py_ssize_t(sizeof(std::intptr_t)) ||
                           (kind!='i' && kind!='u') || !native(descriptor))))
@@ -166,7 +160,6 @@ void bind_components(nb::module_& module) {
         const auto type=slimcv::bindings::real_pixel_type(descriptor);
         slimcv::bindings::check_array_storage_with_buffers(image);
         const auto dims=dimensions(image);
-        const auto length=std::size_t(image.size());
         const std::vector<std::size_t> shape(dims.begin(),dims.end());
         const slimcv::bindings::ValidatedView in_view(image,descriptor,"components input changed during allocation");
         slimcv::bindings::array output(dtype,dims);
@@ -176,9 +169,6 @@ void bind_components(nb::module_& module) {
             [&](auto in,auto out){
                 if(boolean) {
                     const auto* keys=reinterpret_cast<const std::uint8_t*>(in.data());
-                    // NumPy also permits arbitrary nonzero bytes for true. Keep
-                    // the original normalization route for such storage.
-                    if(!slimcv::components_canonical_bool(keys,length))return false;
                     count=slimcv::components_label_dense_bool(keys,out.data(),wide,shape,std::uint8_t(bg),connectivity);
                     return true;
                 }
@@ -248,7 +238,7 @@ void bind_components(nb::module_& module) {
         const auto dtype=image.dtype();
         const bool boolean=dtype.kind()=='b';
         if(!image.size() || !plain_c(image) || !fast_consumer_input(dtype,true) || threshold<0 ||
-           (boolean && (image.ndim()<1 || image.ndim()>3)) ||
+           (boolean && (image.ndim()<1 || image.ndim()>4)) ||
            (threshold && dtype.kind()=='u' && dtype.itemsize()>=Py_ssize_t(sizeof(std::intptr_t))) ||
            dtype.itemsize()>Py_ssize_t(sizeof(std::intptr_t)))return nb::none();
         auto plan=view(image,boolean,true);

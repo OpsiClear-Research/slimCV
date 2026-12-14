@@ -30,7 +30,7 @@ template<class T>
 slimcv::bindings::array expand(const slimcv::bindings::array& labels, std::size_t rank, const std::size_t* shape,
                  const std::vector<double>& sampling, double distance) {
     const auto dtype = labels.dtype();
-    Py_ssize_t dims[3]{};
+    Py_ssize_t dims[4]{};
     for (std::size_t i = 0; i < rank; ++i) dims[i] = Py_ssize_t(shape[i]);
     auto result = slimcv::bindings::empty_c_array(dtype, dims, int(rank));
     slimcv::bindings::revalidate_array(labels, dtype, dims, Py_ssize_t(rank), true, true, false, false,
@@ -51,7 +51,7 @@ slimcv::bindings::array expand(const slimcv::bindings::array& labels, std::size_
 void bind_expand_labels(nb::module_& module) {
     module.def("expand_labels_integer", [](const slimcv::bindings::array& image, double distance,
                const std::vector<double>& sampling) -> nb::object {
-        if (image.ndim() < 1 || image.ndim() > 3 ||
+        if (image.ndim() < 1 || image.ndim() > 4 ||
             sampling.size() != static_cast<std::size_t>(image.ndim()) ||
             !slimcv::bindings::is_aligned_c(image) ||
             !slimcv::bindings::is_native_byteorder(image))
@@ -61,7 +61,7 @@ void bind_expand_labels(nb::module_& module) {
 
         slimcv::bindings::check_array_storage(image);
         const auto rank = static_cast<std::size_t>(image.ndim());
-        std::array<std::size_t, 3> shape{};
+        std::array<std::size_t, 4> shape{};
         for (std::size_t axis = 0; axis < rank; ++axis)
             shape[axis] = static_cast<std::size_t>(image.shape(axis));
         const auto dtype = image.dtype();

@@ -72,8 +72,21 @@ def test_threshold_mean_values_and_warnings(reference, image):
     assert actual_warnings == expected_warnings
 
 
-def test_threshold_mean_respects_numpy_overflow_policy():
-    image = np.full((1, 2), FLOAT32_MAX, dtype=np.float32)
+def test_threshold_mean_float64_pairwise_cancellation(reference):
+    # Offset the data by one double. The first two leaves start at 0 and 120;
+    # their cancellation orders differ, and the final leaf has a scalar tail.
+    image = np.zeros(256, dtype=np.float64)[1:].reshape(15, 17)
+    image.flat[[0, 1, 8, 120, 121, 124, -1]] = [2**53, 1, -(2**53), 2**53, 1, -(2**53), 3]
+    image.flags.writeable = False
+    expected = reference(image)
+    actual = threshold_mean(image)
+    assert type(actual) is type(expected)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("dtype, shape", [(np.float32, (1, 2)), (np.float64, (15, 17))])
+def test_threshold_mean_respects_numpy_overflow_policy(dtype, shape):
+    image = np.full(shape, np.finfo(dtype).max, dtype=dtype)
     with np.errstate(over="raise"), pytest.raises(FloatingPointError, match="overflow encountered"):
         threshold_mean(image)
 

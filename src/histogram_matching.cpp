@@ -566,7 +566,7 @@ Distribution distribution(const void* input,std::size_t count,std::ptrdiff_t pix
             radix_sort(packed,workers,[](auto value){return value>>32;},32);
             result.order.resize(count);
             for(std::size_t i=0;i<count;) {
-                const auto start=i,key=packed[i]>>32;
+                const auto start=i; const auto key=packed[i]>>32;
                 while(i<count && (packed[i]>>32)==key){result.order[i]=std::size_t(packed[i]&UINT32_MAX);++i;}
                 result.counts.push_back(i-start);result.ends.push_back(i);
             }
@@ -578,7 +578,7 @@ Distribution distribution(const void* input,std::size_t count,std::ptrdiff_t pix
             radix_sort(entries,workers,[](const auto& value){return value.key;});
             result.order.resize(count);
             for(std::size_t i=0;i<count;) {
-                const auto start=i,key=entries[i].key;
+                const auto start=i; const auto key=entries[i].key;
                 while(i<count && entries[i].key==key){result.order[i]=entries[i].index;++i;}
                 result.counts.push_back(i-start);result.ends.push_back(i);
             }
@@ -587,7 +587,7 @@ Distribution distribution(const void* input,std::size_t count,std::ptrdiff_t pix
         result.counts.reserve(count);if(values)result.values.reserve(count);
         radix_sort(result.keys,workers,[](auto key){return key;},result.high<=UINT32_MAX ? 32 : 64);
         for(std::size_t i=0;i<count;) {
-            const auto start=i,key=result.keys[i];
+            const auto start=i; const auto key=result.keys[i];
             while(i<count && result.keys[i]==key)++i;
             result.counts.push_back(i-start);if(values)result.values.push_back(value_from_key(key,type));
         }

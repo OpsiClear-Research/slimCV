@@ -1,17 +1,12 @@
 #pragma once
 
 #include "slimcv/image.hpp"
+#include "slimcv/worker_scope.hpp"
 #include <cstddef>
 
 #define SLIMCV_WASM_PTHREAD_EXECUTION 1
 
 namespace slimcv::detail {
-
-constexpr std::size_t parallel_min = 256 * 1024;
-
-inline int active_workers(std::size_t count) {
-    return count >= parallel_min ? get_num_threads() : 1;
-}
 
 using PartitionThunk = void (*)(void* ctx, std::size_t begin, std::size_t end, std::size_t worker_id);
 

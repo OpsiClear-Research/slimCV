@@ -9,6 +9,7 @@ namespace slimcv { struct GaborParameters; }
 namespace slimcv::detail { struct PerceptualSpec; }
 namespace slimcv::detail { struct StainSpec; }
 namespace slimcv {
+enum class Border;
 enum class DistanceMetric;
 struct DistanceParameters;
 enum class LocalThreshold;
@@ -91,14 +92,35 @@ std::size_t perceptual_transform(const void*, void*, std::size_t, PixelType, con
 std::size_t color_transform(const void*, void*, std::size_t, PixelType, const detail::ColorSpec&,
                            std::ptrdiff_t pixel_stride, std::ptrdiff_t channel_stride);
 void gray(const float*, float*, std::size_t);
+// At least eight RGB pixels; input and output must be disjoint.
+void dense_gray(const float*, float*, std::size_t);
 void gray(const double*, double*, std::size_t);
 void gray(const std::uint8_t*, double*, std::size_t);
 void convolve(const float* const*, float*, std::size_t, const double*, std::size_t, double);
 void convolve(const double* const*, double*, std::size_t, const double*, std::size_t, double);
 void convolve(const std::uint8_t* const*, double*, std::size_t, const double*, std::size_t, double);
+void convolve_known(const float* const*, float*, std::size_t, const double*, std::size_t, bool);
+void convolve_padded(const float*, float*, std::size_t, const double*, std::size_t);
+// Disjoint output starts at row first. Replay the band on false (nonfinite input).
+bool gaussian_band(const float*, float*, std::size_t h, std::size_t w, std::size_t first,
+                   std::size_t rows, const double* kernel, std::size_t radius, Border);
+// Magnitudes for width > 8; returns the number of complete rows before the SDK fallback.
+std::size_t gradient_pairs(const float*, float*, std::size_t h, std::size_t w, std::size_t first,
+                           std::size_t rows, double outer, double center);
 std::size_t gradient(const float*, const float*, const float*, float*, std::size_t, double, double, int);
 std::size_t gradient(const double*, const double*, const double*, double*, std::size_t, double, double, int);
 std::size_t gradient(const std::uint8_t*, const std::uint8_t*, const std::uint8_t*, double*, std::size_t, double, double, int);
+struct EdgeMask {
+    std::uint8_t* dst;
+    double outer, center, threshold;
+};
+// Full-width float masks, width > 8, standard FP with inexact already set.
+std::size_t gradient_mask_pairs(const float*, std::size_t h, std::size_t w,
+                                std::size_t first, std::size_t rows, EdgeMask);
+std::size_t gradient_mask_pairs(const float*, std::size_t h, std::size_t w,
+                                std::size_t first, std::size_t rows, EdgeMask, EdgeMask);
+std::size_t gradient_greater(const float*, const float*, const float*, std::size_t, std::size_t, EdgeMask, EdgeMask);
+std::size_t gradient_greater(const double*, const double*, const double*, std::size_t, std::size_t, EdgeMask, EdgeMask);
 void gray2rgb(const float*, float*, std::size_t);
 void gray2rgb(const double*, double*, std::size_t);
 void gray2rgb(const std::uint8_t*, std::uint8_t*, std::size_t);

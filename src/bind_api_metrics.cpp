@@ -678,11 +678,18 @@ SsimResult ssim_channel(const array& a, const array& b, const SsimOptions& o) {
     if (shape.empty() || std::any_of(shape.begin(), shape.end(), [&](size_t s){return s < size_t(o.window);}))
         throw nb::value_error("win_size exceeds image extent.");
     const auto type = std::is_same_v<T, float> ? PixelType::float32 : PixelType::float64;
-    double score;
-    if (shape.size() == 2 && o.window >= 3 && o.window <= 255 && !o.gaussian && !o.gradient && !o.full &&
-        o.k1 == .01 && o.k2 == .03 &&
-        structural_similarity_score(x.data(), y.data(), type, shape[0], shape[1], o.window, o.range, o.sample, score))
-        return {f64(score), nb::none(), nb::none()};
+    if (shape.size() <= 4 && o.window >= 3 && o.window <= 255 && !o.gaussian && !o.gradient && !o.full &&
+        o.k1 == .01 && o.k2 == .03) {
+        const auto* left = x.data();
+        const auto* right = y.data();
+        double score;
+        bool accepted;
+        {
+            nb::gil_scoped_release release;
+            accepted = structural_similarity_score(left, right, type, shape, o.window, o.range, o.sample, score);
+        }
+        if (accepted) return {f64(score), nb::none(), nb::none()};
+    }
 
     std::vector<double> weights;
     if (o.gaussian) {

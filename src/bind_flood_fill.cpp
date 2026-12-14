@@ -7,21 +7,31 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+namespace slimcv::detail {
+using FloodIndex = std::ptrdiff_t;
+FloodIndex flood_mask_layout(const FloodGeometry&, FloodMask&, std::vector<std::vector<FloodIndex>>&, int&);
+template<class T>
+void flood_mask_into(const T*, const FloodGeometry&, bool, T, T, const FloodMask&,
+                     const std::vector<std::vector<FloodIndex>>&, int, std::uint8_t*, FloodIndex);
+}
 namespace nb = nanobind;
 namespace {
-template<class T>slimcv::FloodMask run(const slimcv::bindings::array& a,const slimcv::FloodGeometry& g,bool tol,const nb::object& low,const nb::object& high){
-    const auto dtype=a.dtype();
+template<class T>
+void run(const slimcv::bindings::array& a, const slimcv::bindings::dtype& dtype, const slimcv::FloodGeometry& g,
+         bool tol, const nb::object& low, const nb::object& high, const slimcv::FloodMask& layout,
+         const std::vector<std::vector<std::ptrdiff_t>>& neighbors, int conn,
+         const slimcv::bindings::ValidatedView& output, std::ptrdiff_t count) {
     const auto minimum=tol?nb::cast<T>(low):T{},maximum=tol?nb::cast<T>(high):T{};
-    if(tol){
-        slimcv::bindings::check_array_storage(a);
-        if(!a.dtype().is(dtype)||a.ndim()!=Py_ssize_t(g.shape.size())||
-           !std::equal(g.shape.begin(),g.shape.end(),a.shape())||
-           !std::equal(g.strides.begin(),g.strides.end(),a.strides()))
-            throw nb::value_error("flood image layout changed during tolerance conversion");
-    }
+    slimcv::bindings::check_array_storage_with_buffers(a);
+    if(!a.dtype().is(dtype)||a.ndim()!=Py_ssize_t(g.shape.size())||
+       !std::equal(g.shape.begin(),g.shape.end(),a.shape())||
+       !std::equal(g.strides.begin(),g.strides.end(),a.strides()))
+        throw nb::value_error("flood image layout changed during allocation or tolerance conversion");
+    output.validate();
+    auto* destination = static_cast<std::uint8_t*>(output.mutable_data());
     const auto* data=static_cast<const T*>(a.data());
     nb::gil_scoped_release release;
-    return slimcv::flood(data,g,tol,minimum,maximum);
+    slimcv::detail::flood_mask_into(data,g,tol,minimum,maximum,layout,neighbors,conn,destination,count);
 }
 struct AssignmentView {
     const char* pointer;
@@ -159,25 +169,26 @@ template<int Bytes>void assign_values(const AssignmentView& output,const Assignm
 }
 void bind_flood_fill(nb::module_& m){
  m.def("flood_mask",[](slimcv::bindings::array a,std::vector<std::ptrdiff_t> seed,slimcv::bindings::array_t<std::uint8_t,slimcv::bindings::array::c_style> footprint,bool fortran,bool tol,nb::object low,nb::object high){
-    slimcv::bindings::check_array_storage(a);
-    slimcv::bindings::check_array_storage(footprint);
+    slimcv::bindings::check_array_storage_with_buffers(a);
+    slimcv::bindings::check_array_storage_with_buffers(footprint);
     slimcv::FloodGeometry g{{a.shape(),a.shape()+a.ndim()},{a.strides(),a.strides()+a.ndim()},std::move(seed),{footprint.shape(),footprint.shape()+footprint.ndim()},{footprint.data(),footprint.data()+footprint.size()},fortran};
-    slimcv::FloodMask result;const char kind=a.dtype().kind();const auto bytes=a.itemsize();
-    if(!slimcv::bindings::is_native_byteorder(a.dtype()))throw nb::value_error("Big-endian buffer not supported on little-endian compiler");
-#define CASE(K,N,T) if(kind==K&&bytes==N)result=run<T>(a,g,tol,low,high);else
+    slimcv::FloodMask layout;
+    std::vector<std::vector<std::ptrdiff_t>> neighbors;
+    int conn = 0;
+    const auto dtype=a.dtype();const char kind=dtype.kind();const auto bytes=a.itemsize();
+    if(!slimcv::bindings::is_native_byteorder(dtype))throw nb::value_error("Big-endian buffer not supported on little-endian compiler");
+    const auto count=slimcv::detail::flood_mask_layout(g,layout,neighbors,conn);
+    auto shape=layout.shape;
+    for(std::size_t i=0;i<shape.size();++i)shape[i]+=2*layout.padding[i];
+    slimcv::bindings::array output(slimcv::bindings::dtype::of<std::uint8_t>(),shape,layout.strides);
+    const slimcv::bindings::ValidatedView destination(output, output.dtype(), "flood mask changed during conversion",
+                                                      {.writeable=true, .match_strides=true, .require_c_style=false});
+#define CASE(K,N,T) if(kind==K&&bytes==N)run<T>(a,dtype,g,tol,low,high,layout,neighbors,conn,destination,count);else
     CASE('b',1,std::uint8_t) CASE('u',1,std::uint8_t) CASE('u',2,std::uint16_t) CASE('u',4,std::uint32_t)
     CASE('u',8,std::uint64_t) CASE('i',1,std::int8_t) CASE('i',2,std::int16_t)
     CASE('i',4,std::int32_t) CASE('i',8,std::int64_t) CASE('f',4,float) CASE('f',8,double)
     {if(kind=='f'&&bytes==2)throw nb::type_error("dtype of `image` is float16 which is not supported, try upcasting to float32");throw nb::type_error("No matching signature found");}
 #undef CASE
-    auto shape=result.shape;for(std::size_t i=0;i<shape.size();++i)shape[i]+=2*result.padding[i];
-    slimcv::bindings::array output(slimcv::bindings::dtype::of<std::uint8_t>(),shape,result.strides);
-    slimcv::bindings::check_array_storage(output);
-    auto* data=output.mutable_data();
-    if(!result.storage.empty()){
-        nb::gil_scoped_release release;
-        std::memcpy(data,result.storage.data(),result.storage.size());
-    }
     return output;
  },nb::arg("image").noconvert(),nb::arg("seed"),nb::arg("footprint").noconvert(),nb::arg("fortran"),nb::arg("tolerance"),nb::arg("low").none(),nb::arg("high").none());
  m.def("flood_assign",[](slimcv::bindings::array output,slimcv::bindings::array mask,slimcv::bindings::array values){

@@ -20,7 +20,7 @@ void lab_scalar_negative_z_into(const float* input, double* output, PerceptualTr
     if (!(y-input[2*channels]/200.0f < 0)) throw std::invalid_argument("expected negative Z");
     double values[] = {double(x),double(y),0};
     for (int j = 0; j < 3; ++j)
-        values[j] = (values[j] > 0.2068966 ? std::pow(values[j],3.0) : (values[j]-16.0/116.0)/7.787)*white[j];
+        values[j] = (values[j] > 0.2068966 ? values[j]*values[j]*values[j] : (values[j]-16.0/116.0)/7.787)*white[j];
     if (transform == PerceptualTransform::lab2rgb) detail::color_pixel(values,output,detail::color_spec(ColorTransform::xyz2rgb));
     else std::copy(values,values+3,output);
 }

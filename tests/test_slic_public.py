@@ -107,6 +107,9 @@ def test_slic_boundary_uses_public_policy(kind):
     else:
         image = frame((3, 10, 12), np.uint8)
         options['channel_axis'] = 0
+        expected = slic(np.ascontiguousarray(np.moveaxis(image, 0, -1)), n_segments=6)
+        np.testing.assert_array_equal(slic(image, **options), expected)
+        return
     with pytest.raises(NotImplementedError, match='slic'):
         slic(image, **options)
 

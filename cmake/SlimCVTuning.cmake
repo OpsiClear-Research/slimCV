@@ -1,0 +1,53 @@
+# Invalidate saved choices when the compiled implementation or its build changes.
+function(slimcv_set_tuning_version target)
+    get_filename_component(_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+    get_target_property(_inputs ${target} SOURCES)
+    file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
+        "${_root}/include/*.hpp" "${_root}/src/*.hpp" "${_root}/third_party/pocketfft/*.h")
+    list(APPEND _inputs ${_headers} "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+    if(EMSCRIPTEN)
+        file(GLOB_RECURSE _wasm_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*")
+        list(APPEND _inputs ${_wasm_headers} ${WASM_BIND_SOURCES})
+    else()
+        list(APPEND _inputs "${_root}/cmake/SlimCVCompilerFlags.cmake")
+        if(SLIMCV_BUILD_PYTHON)
+            list(APPEND _inputs ${SLIMCV_PYTHON_SOURCES})
+        endif()
+        if(SLIMCV_CUDA)
+            list(APPEND _inputs "${_root}/gpu/pipeline_cuda.hpp")
+        endif()
+    endif()
+    # CONFIGURE_DEPENDS on a glob tracks membership, not file contents.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_inputs})
+
+    get_property(_definitions TARGET ${target} PROPERTY COMPILE_DEFINITIONS)
+    set(_signature "${PROJECT_VERSION}" "${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
+        "${CMAKE_OSX_ARCHITECTURES}" "${CMAKE_SIZEOF_VOID_P}" "${CMAKE_CXX_COMPILER_ID}"
+        "${CMAKE_CXX_COMPILER_VERSION}" "${CMAKE_CXX_COMPILER_TARGET}" "${CMAKE_CXX_STANDARD}"
+        "${CMAKE_CXX_FLAGS}" "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}" "${_definitions}"
+        "${SLIMCV_OPENMP}" "${OpenMP_CXX_FLAGS}" "${CUDAToolkit_VERSION}" "${EMSCRIPTEN_VERSION}")
+    if(SLIMCV_BUILD_PYTHON AND NOT EMSCRIPTEN)
+        list(APPEND _signature "${Python_SOABI}" "${Python_VERSION}" "${Python_NumPy_VERSION}" "${nanobind_VERSION}")
+    endif()
+    foreach(_config IN ITEMS "${CMAKE_BUILD_TYPE}" ${CMAKE_CONFIGURATION_TYPES})
+        string(TOUPPER "${_config}" _suffix)
+        list(APPEND _signature "${_config}" "${CMAKE_CXX_FLAGS_${_suffix}}" "${CMAKE_INTERPROCEDURAL_OPTIMIZATION_${_suffix}}")
+    endforeach()
+    foreach(_input IN LISTS _inputs)
+        get_filename_component(_path "${_input}" ABSOLUTE)
+        file(RELATIVE_PATH _name "${_root}" "${_path}")
+        file(SHA256 "${_path}" _hash)
+        string(APPEND _signature "\n${_name}:${_hash}")
+    endforeach()
+    string(SHA256 _version "${_signature}")
+    if(CMAKE_CONFIGURATION_TYPES)
+        string(APPEND _version "-$<CONFIG>")
+    endif()
+    set(_definition "SLIMCV_TUNING_VERSION=\"${_version}\"")
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+        # Xcode cannot vary per-source definitions by configuration.
+        target_compile_definitions(${target} PRIVATE "${_definition}")
+    else()
+        set_property(SOURCE "${_root}/src/pipeline_tuning.cpp" APPEND PROPERTY COMPILE_DEFINITIONS "${_definition}")
+    endif()
+endfunction()

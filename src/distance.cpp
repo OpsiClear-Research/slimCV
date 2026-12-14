@@ -67,7 +67,7 @@ double delta_e76_scalar32(const float* a,const float* b,std::ptrdiff_t ac,std::p
     validate_distance(1,PixelType::float32,0,ac);validate_distance(1,PixelType::float32,0,bc);
     if(!a || !b) throw std::invalid_argument("distance buffers must be nonnull");
     const double x=float(b[0]-a[0]),y=float(b[bc]-a[ac]),z=float(b[2*bc]-a[2*ac]);
-    return std::sqrt(std::pow(x,2)+std::pow(y,2)+std::pow(z,2));
+    return std::sqrt(x*x+y*y+z*z);
 }
 double delta_e94_scalar32(const float* a,const float* b,DistanceParameters p,bool k1_float32,bool k2_float32,
     std::ptrdiff_t ac,std::ptrdiff_t bc) {
@@ -80,9 +80,10 @@ double delta_e94_scalar32(const float* a,const float* b,DistanceParameters p,boo
     const double dh2=detail::ScalarDistanceMath<float>::hue_squared(a[ac],a[2*ac],b[bc],b[2*bc]);
     const double sc=1+(k1_float32 ? double(float(float(p.k1)*c1)) : p.k1*double(c1));
     const double sh=1+(k2_float32 ? double(float(float(p.k2)*c1)) : p.k2*double(c1));
-    double squared=std::pow(dl/p.kL,2);
-    squared+=std::pow(dc/(p.kC*sc),2);
-    squared+=dh2/std::pow(p.kH*sh,2);
+    const double t1=dl/p.kL,t2=dc/(p.kC*sc),t3=p.kH*sh;
+    double squared=t1*t1;
+    squared+=t2*t2;
+    squared+=dh2/(t3*t3);
     return std::sqrt(squared<=0 ? 0 : squared);
 }
 void delta_e_compatible_into(const void* a,const void* b,void* out,std::size_t n,PixelType at,PixelType bt,DistanceMetric metric,

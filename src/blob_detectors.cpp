@@ -46,29 +46,39 @@ bool valid_image(const T* data, std::size_t count) {
 }
 
 template<class T>
-void horizontal(const T* input, T* output, std::size_t height, std::size_t width, const GaussianPass& pass) {
-    const auto radius = pass.weights.size() / 2;
-    // The reflected edges have the same coordinate maps on every row. Padding
-    // gives both scalar and SIMD kernels the same symmetric contiguous taps.
-    std::vector<std::size_t> left_edge(radius), right_edge(radius);
-    for (std::size_t j = 0; j < radius; ++j) {
-        left_edge[j] = detail::map_border_index(std::ptrdiff_t(j) - std::ptrdiff_t(radius), width, pass.border);
-        right_edge[j] = detail::map_border_index(std::ptrdiff_t(width + j), width, pass.border);
-    }
-    const auto center_weight = pass.weights[radius];
-    const int workers = detail::active_workers(height * width);
+struct HorizontalScratch {
     struct RowScratch {
         std::vector<T> padded;
 #ifdef SLIMCV_AVX2
         std::vector<const void*> left, right;
 #endif
     };
-    std::vector<RowScratch> scratch(std::min(height,static_cast<std::size_t>(workers)));
+    std::vector<std::size_t> left_edge, right_edge;
+    std::vector<RowScratch> rows;
+};
+
+template<class T>
+void horizontal(const T* input, T* output, std::size_t height, std::size_t width,
+                const GaussianPass& pass, HorizontalScratch<T>& scratch) {
+    const auto radius = pass.weights.size() / 2;
+    // The reflected edges have the same coordinate maps on every row. Padding
+    // gives both scalar and SIMD kernels the same symmetric contiguous taps.
+    scratch.left_edge.resize(radius);
+    scratch.right_edge.resize(radius);
+    for (std::size_t j = 0; j < radius; ++j) {
+        scratch.left_edge[j] = detail::map_border_index(std::ptrdiff_t(j) - std::ptrdiff_t(radius), width, pass.border);
+        scratch.right_edge[j] = detail::map_border_index(std::ptrdiff_t(width + j), width, pass.border);
+    }
+    const auto center_weight = pass.weights[radius];
+    const int workers = detail::active_workers(height * width);
+    const std::size_t needed_rows = std::min(height, static_cast<std::size_t>(workers));
+    if (scratch.rows.size() < needed_rows) scratch.rows.resize(needed_rows);
 #ifdef SLIMCV_AVX2
     const bool vectorized = has_avx2();
     constexpr bool single = std::is_same_v<T, float>;
 #endif
-    for (auto& row : scratch) {
+    for (std::size_t w = 0; w < needed_rows; ++w) {
+        auto& row = scratch.rows[w];
         row.padded.resize(width + 2 * radius);
 #ifdef SLIMCV_AVX2
         if (vectorized) {
@@ -83,7 +93,7 @@ void horizontal(const T* input, T* output, std::size_t height, std::size_t width
     }
     detail::partition(height, workers, [&](auto begin, auto end, auto id) {
         if (begin == end) return;
-        auto& row_scratch = scratch[id];
+        auto& row_scratch = scratch.rows[id];
         auto& padded = row_scratch.padded;
         auto* center = padded.data() + radius;
         for (auto y = begin; y < end; ++y) {
@@ -91,8 +101,8 @@ void horizontal(const T* input, T* output, std::size_t height, std::size_t width
             auto* result = output + y * width;
             std::copy_n(row, width, center);
             for (std::size_t j = 0; j < radius; ++j) {
-                padded[j] = row[left_edge[j]];
-                center[width + j] = row[right_edge[j]];
+                padded[j] = row[scratch.left_edge[j]];
+                center[width + j] = row[scratch.right_edge[j]];
             }
             std::size_t x = 0;
 #ifdef SLIMCV_AVX2
@@ -163,9 +173,10 @@ bool make_responses(const void* image, PixelType source, const std::vector<std::
     }
     std::unique_ptr<T[]> temporary(new T[count]);
     std::unique_ptr<T[]> vertical(new T[count]);
+    HorizontalScratch<T> h_scratch;
     const auto smooth = [&](const auto& scale, bool dy, bool dx, T* result) {
         gaussian_nd_into(image, vertical.get(), source, precision, shape, {make_pass(0, scale[0], dy)});
-        horizontal(vertical.get(), result, shape[0], shape[1], make_pass(1, scale[1], dx));
+        horizontal(vertical.get(), result, shape[0], shape[1], make_pass(1, scale[1], dx), h_scratch);
     };
     if (options.method == BlobMethod::dog) {
         std::unique_ptr<T[]> previous(new T[count]);
@@ -237,32 +248,100 @@ bool prune(std::vector<BlobDetection>& detections, double overlap) {
         return x == y ? a > b : x > y;
     });
     std::vector<bool> removed(detections.size());
-    for (std::size_t rank = 1; rank < priority.size(); ++rank) {
-        const auto current = priority[rank];
-        bool suppressed_by_removed = false;
-        for (std::size_t higher = 0; higher < rank; ++higher) {
-            const auto competitor = priority[higher];
-            const auto& first = detections[std::min(current, competitor)];
-            const auto& second = detections[std::max(current, competitor)];
-            const double dy = double(first.row) - double(second.row);
-            const double dx = double(first.column) - double(second.column);
-            if (dy * dy + dx * dx > distance_squared)
-                continue;
-            const double fraction = disk_overlap<T>(first, second);
-            if (fraction > 0 && fraction < 1 && std::abs(fraction - overlap) < 16 * std::numeric_limits<T>::epsilon())
-                return false;
-            if (fraction <= overlap)
-                continue;
-            if (!removed[competitor]) {
-                removed[current] = true;
-                break;
-            }
-            suppressed_by_removed = true;
+    const bool use_grid = detections.size() >= 32 && distance > 0 && std::isfinite(distance);
+    if (use_grid) {
+        std::size_t max_row = 0, max_col = 0;
+        for (const auto& blob : detections) {
+            max_row = std::max(max_row, blob.row);
+            max_col = std::max(max_col, blob.column);
         }
-        // A survivor always eliminates the current blob. An already defeated
-        // blob can eliminate it only if its upstream pair is visited first.
-        if (!removed[current] && suppressed_by_removed)
-            return false;
+        std::size_t cell = std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(distance)));
+        const std::size_t max_dim = std::max(max_row, max_col);
+        if (max_dim / cell >= 64) cell = max_dim / 64 + 1;
+        const std::size_t grid_h = max_row / cell + 1;
+        const std::size_t grid_w = max_col / cell + 1;
+        constexpr std::size_t none = ~std::size_t{0};
+        std::vector<std::size_t> head(grid_h * grid_w, none);
+        std::vector<std::size_t> next_node(detections.size(), none);
+        std::vector<std::size_t> candidates;
+        auto insert_rank = [&](std::size_t r) {
+            const auto& blob = detections[priority[r]];
+            const std::size_t bucket = (blob.row / cell) * grid_w + (blob.column / cell);
+            next_node[r] = head[bucket];
+            head[bucket] = r;
+        };
+        insert_rank(0);
+        for (std::size_t rank = 1; rank < priority.size(); ++rank) {
+            const auto current = priority[rank];
+            const auto& cur_blob = detections[current];
+            const std::size_t gr = cur_blob.row / cell;
+            const std::size_t gc = cur_blob.column / cell;
+            const std::size_t r0 = gr > 0 ? gr - 1 : 0;
+            const std::size_t r1 = std::min(gr + 1, grid_h - 1);
+            const std::size_t c0 = gc > 0 ? gc - 1 : 0;
+            const std::size_t c1 = std::min(gc + 1, grid_w - 1);
+            candidates.clear();
+            for (std::size_t nr = r0; nr <= r1; ++nr) {
+                const std::size_t row_off = nr * grid_w;
+                for (std::size_t nc = c0; nc <= c1; ++nc) {
+                    for (auto higher = head[row_off + nc]; higher != none; higher = next_node[higher]) {
+                        const auto competitor = priority[higher];
+                        const double dy = double(cur_blob.row) - double(detections[competitor].row);
+                        const double dx = double(cur_blob.column) - double(detections[competitor].column);
+                        if (dy * dy + dx * dx <= distance_squared)
+                            candidates.push_back(higher);
+                    }
+                }
+            }
+            std::sort(candidates.begin(), candidates.end());
+            bool suppressed_by_removed = false;
+            for (const std::size_t higher : candidates) {
+                const auto competitor = priority[higher];
+                const auto& first = detections[std::min(current, competitor)];
+                const auto& second = detections[std::max(current, competitor)];
+                const double fraction = disk_overlap<T>(first, second);
+                if (fraction > 0 && fraction < 1 && std::abs(fraction - overlap) < 16 * std::numeric_limits<T>::epsilon())
+                    return false;
+                if (fraction <= overlap)
+                    continue;
+                if (!removed[competitor]) {
+                    removed[current] = true;
+                    break;
+                }
+                suppressed_by_removed = true;
+            }
+            if (!removed[current] && suppressed_by_removed)
+                return false;
+            insert_rank(rank);
+        }
+    } else {
+        for (std::size_t rank = 1; rank < priority.size(); ++rank) {
+            const auto current = priority[rank];
+            bool suppressed_by_removed = false;
+            for (std::size_t higher = 0; higher < rank; ++higher) {
+                const auto competitor = priority[higher];
+                const auto& first = detections[std::min(current, competitor)];
+                const auto& second = detections[std::max(current, competitor)];
+                const double dy = double(first.row) - double(second.row);
+                const double dx = double(first.column) - double(second.column);
+                if (dy * dy + dx * dx > distance_squared)
+                    continue;
+                const double fraction = disk_overlap<T>(first, second);
+                if (fraction > 0 && fraction < 1 && std::abs(fraction - overlap) < 16 * std::numeric_limits<T>::epsilon())
+                    return false;
+                if (fraction <= overlap)
+                    continue;
+                if (!removed[competitor]) {
+                    removed[current] = true;
+                    break;
+                }
+                suppressed_by_removed = true;
+            }
+            // A survivor always eliminates the current blob. An already defeated
+            // blob can eliminate it only if its upstream pair is visited first.
+            if (!removed[current] && suppressed_by_removed)
+                return false;
+        }
     }
     std::size_t next = 0;
     for (std::size_t i = 0; i < detections.size(); ++i) {

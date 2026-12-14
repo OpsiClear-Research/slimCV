@@ -15,51 +15,79 @@ namespace {
 // Invert one rounded addition over nonnegative binary32 values. The bit
 // patterns are ordered as unsigned integers, including the upper bound.
 float required_prefix(float term,float target) {
-    std::uint32_t lo=0,hi;
-    std::memcpy(&hi,&target,sizeof(hi));
-    while(lo<hi) {
-        const auto mid=lo+(hi-lo)/2;
-        float value;
-        std::memcpy(&value,&mid,sizeof(value));
-        if(value+term>=target)hi=mid;
-        else lo=mid+1;
+    if(term>=target)return 0.f;
+    std::uint32_t target_bits;
+    std::memcpy(&target_bits,&target,sizeof(target_bits));
+    const std::uint32_t prev_bits=target_bits-1;
+    float prev;
+    std::memcpy(&prev,&prev_bits,sizeof(prev));
+    const double raw=0.5*(double(prev)+double(target))-double(term);
+    float x=raw<=0.0 ? 0.f : static_cast<float>(raw);
+    std::uint32_t bits;
+    std::memcpy(&bits,&x,sizeof(bits));
+    if(x+term>=target) {
+        while(bits>0) {
+            const std::uint32_t below_bits=bits-1;
+            float below;
+            std::memcpy(&below,&below_bits,sizeof(below));
+            if(below+term>=target){bits=below_bits;x=below;}
+            else break;
+        }
+    } else {
+        while(bits<target_bits) {
+            ++bits;
+            std::memcpy(&x,&bits,sizeof(x));
+            if(x+term>=target)break;
+        }
     }
-    float result;
-    std::memcpy(&result,&lo,sizeof(result));
-    return result;
+    return x;
 }
 
 template<class Row,class Index>
 std::vector<std::size_t> interval_multiotsu(const std::vector<float>& lut,
-    const std::vector<float>& tail,std::size_t classes,std::size_t n,Row row,Index index) {
+    const std::vector<float>& tail,std::size_t classes,std::size_t n,Row row,Index index,int workers) {
     const auto steps=classes-2;
     const auto segment=[&](std::size_t left,std::size_t right) {
         const auto start=index(left)+1;
         return lut[row(start)+index(right)-start];
     };
-    std::vector<float> previous(n),next(n),final(n);
-    float best=0;
+    std::vector<float> final(n,0.f);
     // The scorer adds the tail immediately after the first interval. Fix
     // the last threshold so every state starts with that same tail score.
-    for(auto last=steps;last+1<n;++last) {
-        const auto suffix=tail[index(last)+1];
-        for(std::size_t i=0;i<=last-steps;++i)previous[i]=lut[index(i)]+suffix;
-        for(std::size_t step=1;step<steps;++step) {
-            const auto stop=last-(steps-step)+1;
-            std::fill(next.begin()+step,next.begin()+stop,0.f);
-            for(auto left=step-1;left+1<stop;++left) {
-                const auto start=index(left)+1;
-                const auto* intervals=lut.data()+row(start);
-                const auto prefix=previous[left];
-                for(auto end=left+1;end<stop;++end)
-                    next[end]=std::max(next[end],prefix+intervals[index(end)-start]);
+    const auto span=n>steps+1 ? n-1-steps : std::size_t(0);
+    const auto pairs=(span+1)/2;
+    const int dp_workers=(workers>1 && span>=16 && steps>=2) ? int(std::min(std::size_t(workers),pairs)) : 1;
+    detail::partition(pairs,dp_workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+        std::vector<float> previous(n),next(n);
+        const auto eval_last=[&](std::size_t last) {
+            const auto suffix=tail[index(last)+1];
+            for(std::size_t i=0;i<=last-steps;++i)previous[i]=lut[index(i)]+suffix;
+            for(std::size_t step=1;step<steps;++step) {
+                const auto stop=last-(steps-step)+1;
+                std::fill(next.begin()+step,next.begin()+stop,0.f);
+                for(auto left=step-1;left+1<stop;++left) {
+                    const auto start=index(left)+1;
+                    const auto* intervals=lut.data()+row(start);
+                    const auto prefix=previous[left];
+                    for(auto end_i=left+1;end_i<stop;++end_i)
+                        next[end_i]=std::max(next[end_i],prefix+intervals[index(end_i)-start]);
+                }
+                previous.swap(next);
             }
-            previous.swap(next);
+            float best_last=0.f;
+            for(auto left=steps-1;left<last;++left)
+                best_last=std::max(best_last,previous[left]+segment(left,last));
+            final[last]=best_last;
+        };
+        for(auto p=begin;p<end;++p) {
+            const auto lo=steps+p;
+            const auto hi=n-2-p;
+            eval_last(lo);
+            if(hi>lo)eval_last(hi);
         }
-        for(auto left=steps-1;left<last;++left)
-            final[last]=std::max(final[last],previous[left]+segment(left,last));
-        best=std::max(best,final[last]);
-    }
+    });
+    float best=0;
+    for(auto last=steps;last+1<n;++last)best=std::max(best,final[last]);
     if(!(best>0))return {};
 
     // Rounded addition is monotone, but a smaller prefix can tie after a
@@ -177,9 +205,9 @@ std::vector<std::size_t> threshold_multiotsu(const float* prob,std::size_t n,std
                     }
                 }
                 auto indices=cutoffs.empty()?
-                    interval_multiotsu(lut,tail,classes,n,row,[](std::size_t i){return i;}):
+                    interval_multiotsu(lut,tail,classes,n,row,[](std::size_t i){return i;},workers):
                     interval_multiotsu(lut,tail,classes,cutoffs.size()+1,row,
-                        [&](std::size_t i){return cutoffs[i];});
+                        [&](std::size_t i){return cutoffs[i];},workers);
                 std::fesetenv(&environment);
                 return indices;
             } catch(...) {

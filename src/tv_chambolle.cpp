@@ -1,5 +1,5 @@
 #include "slimcv/tv_chambolle.hpp"
-#include "slimcv/tv_denoise.hpp"
+#include "tv_denoise_internal.hpp"
 #include "slimcv/runtime.hpp"
 #include "execution.hpp"
 #include <algorithm>
@@ -252,9 +252,11 @@ template<> struct RowVector<float> {
     static TV_ROW_INLINE auto load(const void* p) {return _mm256_loadu_ps(static_cast<const float*>(p));}
     static TV_ROW_INLINE void store(float* p,__m256 v) {_mm256_storeu_ps(p,v);}
     static TV_ROW_INLINE auto zero() {return _mm256_setzero_ps();}
+    static TV_ROW_INLINE auto set(float x) {return _mm256_set1_ps(x);}
     static TV_ROW_INLINE auto add(__m256 a,__m256 b) {return _mm256_add_ps(a,b);}
     static TV_ROW_INLINE auto sub(__m256 a,__m256 b) {return _mm256_sub_ps(a,b);}
     static TV_ROW_INLINE auto mul(__m256 a,__m256 b) {return _mm256_mul_ps(a,b);}
+    static TV_ROW_INLINE auto div(__m256 a,__m256 b) {return _mm256_div_ps(a,b);}
     static TV_ROW_INLINE auto neg(__m256 a) {return _mm256_xor_ps(a,_mm256_set1_ps(-0.0f));}
     static TV_ROW_INLINE auto root(__m256 a) {return _mm256_sqrt_ps(a);}
 };
@@ -263,9 +265,11 @@ template<> struct RowVector<double> {
     static TV_ROW_INLINE auto load(const void* p) {return _mm256_loadu_pd(static_cast<const double*>(p));}
     static TV_ROW_INLINE void store(double* p,__m256d v) {_mm256_storeu_pd(p,v);}
     static TV_ROW_INLINE auto zero() {return _mm256_setzero_pd();}
+    static TV_ROW_INLINE auto set(double x) {return _mm256_set1_pd(x);}
     static TV_ROW_INLINE auto add(__m256d a,__m256d b) {return _mm256_add_pd(a,b);}
     static TV_ROW_INLINE auto sub(__m256d a,__m256d b) {return _mm256_sub_pd(a,b);}
     static TV_ROW_INLINE auto mul(__m256d a,__m256d b) {return _mm256_mul_pd(a,b);}
+    static TV_ROW_INLINE auto div(__m256d a,__m256d b) {return _mm256_div_pd(a,b);}
     static TV_ROW_INLINE auto neg(__m256d a) {return _mm256_xor_pd(a,_mm256_set1_pd(-0.0));}
     static TV_ROW_INLINE auto root(__m256d a) {return _mm256_sqrt_pd(a);}
 };
@@ -285,9 +289,9 @@ TV_ROW_ENTRY std::size_t primal_row_avx2(const unsigned char* source,const T* py
     return x;
 }
 
-template<class T>
+template<bool UpdateDual,class T>
 TV_ROW_ENTRY std::size_t gradient_norm_row_avx2(const unsigned char* row,const unsigned char* below,
-    T* gy,T* gx,T* norm,std::size_t cols) {
+    T* gy,T* gx,T* norm,std::size_t cols,T coefficient,bool first) {
     using V=RowVector<T>;
     std::size_t x=0;
     for(;x+V::lanes<cols;x+=V::lanes) {
@@ -295,11 +299,41 @@ TV_ROW_ENTRY std::size_t gradient_norm_row_avx2(const unsigned char* row,const u
         const auto center=V::load(row+byte);
         const auto dy=below?V::sub(V::load(below+byte),center):V::zero();
         const auto dx=V::sub(V::load(row+byte+sizeof(T)),center);
-        V::store(gy+x,dy);
-        V::store(gx+x,dx);
-        V::store(norm+x,V::root(V::add(V::add(V::zero(),V::mul(dy,dy)),V::mul(dx,dx))));
+        const auto length=V::root(V::add(V::add(V::zero(),V::mul(dy,dy)),V::mul(dx,dx)));
+        V::store(norm+x,length);
+        if constexpr(UpdateDual) {
+            const auto divisor=V::add(V::mul(length,V::set(coefficient)),V::set(T(1)));
+            const auto tau=V::set(T(0.25));
+            const auto py=first?V::zero():V::load(gy+x);
+            const auto px=first?V::zero():V::load(gx+x);
+            V::store(gy+x,V::div(V::sub(py,V::mul(tau,dy)),divisor));
+            V::store(gx+x,V::div(V::sub(px,V::mul(tau,dx)),divisor));
+        } else {
+            V::store(gy+x,dy);
+            V::store(gx+x,dx);
+        }
     }
     return x;
+}
+template<class T>
+TV_ROW_ENTRY std::size_t scale_norm_dual_avx2(T* p,const T* g,T* norm,
+    std::size_t n,std::size_t rank,std::size_t begin,std::size_t end,T coeff,T tau) {
+    using V=RowVector<T>;
+    const auto vcoeff=V::set(coeff);
+    const auto vone=V::set(T(1));
+    const auto vtau=V::set(tau);
+    std::size_t i=begin;
+    for(;i+V::lanes<=end;i+=V::lanes) {
+        const auto divisor=V::add(V::mul(V::load(norm+i),vcoeff),vone);
+        V::store(norm+i,divisor);
+        for(std::size_t a=0;a<rank;++a) {
+            const auto idx=a*n+i;
+            const auto prod=V::mul(vtau,V::load(g+idx));
+            const auto diff=V::sub(V::load(p+idx),prod);
+            V::store(p+idx,V::div(diff,divisor));
+        }
+    }
+    return i;
 }
 
 #undef TV_ROW_INLINE
@@ -327,21 +361,29 @@ void primal_row(const unsigned char* source,const T* py,const T* px,const T* abo
     for(;x<cols;++x)update(x,true);
 }
 
-template<class T>
+template<bool UpdateDual=false,class T>
 void gradient_norm_row(const unsigned char* row,const unsigned char* below,
-    T* gy,T* gx,T* norm,std::size_t cols,[[maybe_unused]] bool vectorized) {
+    T* gy,T* gx,T* norm,std::size_t cols,[[maybe_unused]] bool vectorized,
+    T coefficient=T(0),bool first=false) {
     std::size_t x=0;
 #ifdef SLIMCV_TV_ROW_AVX2
-    if(vectorized)x=gradient_norm_row_avx2(row,below,gy,gx,norm,cols);
+    if(vectorized)x=gradient_norm_row_avx2<UpdateDual>(row,below,gy,gx,norm,cols,coefficient,first);
 #endif
     for(;x<cols;++x) {
         const auto byte=x*sizeof(T);
         const T center=read<T>(row,byte);
         const T dy=below?T(read<T>(below,byte)-center):T(0);
         const T dx=x+1<cols?T(read<T>(row,byte+sizeof(T))-center):T(0);
-        gy[x]=dy;
-        gx[x]=dx;
-        norm[x]=T(std::sqrt(T(T(T(0)+T(dy*dy))+T(dx*dx))));
+        const T length=T(std::sqrt(T(T(T(0)+T(dy*dy))+T(dx*dx))));
+        norm[x]=length;
+        if constexpr(UpdateDual) {
+            const T divisor=T(T(length*coefficient)+T(1));
+            gy[x]=T(T((first?T(0):gy[x])-T(T(0.25)*dy))/divisor);
+            gx[x]=T(T((first?T(0):gx[x])-T(T(0.25)*dx))/divisor);
+        } else {
+            gy[x]=dy;
+            gx[x]=dx;
+        }
     }
 }
 
@@ -403,6 +445,101 @@ void finite_stencil(const TvConstView& input,const TvDenoiseWorkspace& w,
         begin=end;
     }
 }
+template<class T>
+void scale_norm_dual(T* p,const T* g,T* norm_data,T coeff,T tau,std::size_t n,std::size_t rank) {
+    [[maybe_unused]] const bool vectorized=has_avx2();
+    detail::partition(n,detail::active_workers(n),[&](std::size_t begin,std::size_t end,std::size_t){
+        std::size_t i=begin;
+#ifdef SLIMCV_TV_ROW_AVX2
+        if(vectorized)i=scale_norm_dual_avx2(p,g,norm_data,n,rank,begin,end,coeff,tau);
+#endif
+        for(;i<end;++i) {
+            const T divisor=T(T(norm_data[i]*coeff)+T(1));
+            norm_data[i]=divisor;
+            for(std::size_t a=0;a<rank;++a) {
+                const auto idx=a*n+i;
+                const T product=T(tau*g[idx]);
+                const T difference=T(p[idx]-product);
+                p[idx]=T(difference/divisor);
+            }
+        }
+    });
+}
+
+template<class T,class Energy>
+struct Convergence {
+    Energy weight,eps,size,initial=0,previous=0;
+
+    Energy total(std::uint64_t squared_sum,std::uint64_t norm_sum) const {
+        const Energy weighted=Energy(weight*Energy(scalar<T>(norm_sum)));
+        return Energy(Energy(scalar<T>(squared_sum))+weighted);
+    }
+    bool stop(std::size_t iteration,Energy energy,std::uint64_t squared_sum,
+              std::uint64_t norm_sum,TvDenoiseTrace* trace) {
+        energy=Energy(energy/size);
+        Energy difference=0,threshold=0;bool stopped=false;
+        if(!iteration)initial=previous=energy;
+        else {
+            difference=std::abs(Energy(previous-energy));
+            threshold=Energy(eps*initial);
+            stopped=difference<threshold;
+            if(!stopped)previous=energy;
+        }
+        if(trace)trace[iteration]={squared_sum,norm_sum,bits(energy),bits(difference),bits(threshold),sizeof(Energy)==4,stopped};
+        return stopped;
+    }
+};
+
+// Batch callers only consume the final primal. Once row y+1 is available,
+// no later divergence reads the old dual at y: update it directly from the
+// gradient, retaining only the unscaled norm for the ordered energy reduction.
+template<class T,class Energy>
+const T* batch_rows(const T* input,std::size_t rows,std::size_t cols,T* work,T* output,
+                    const TvDenoiseParameters& parameters,int workers) {
+    const auto n=rows*cols;
+    auto* py=work;
+    auto* px=py+n;
+    auto* d=px+n;
+    auto* norm=d+n;
+    const auto type=sizeof(T)==4?TvReductionType::float32:TvReductionType::float64;
+    const T coefficient=T(0.25/parameters.weight);
+    Convergence<T,Energy> energy{Energy(parameters.weight),Energy(parameters.eps),Energy(double(n))};
+    const bool vectorized=has_avx2();
+    const auto primal=[&](std::size_t y) {
+        const auto i=y*cols;
+        primal_row(reinterpret_cast<const unsigned char*>(input+i),py+i,px+i,y?py+i-cols:nullptr,
+                   d+i,output+i,cols,vectorized);
+    };
+    for(std::size_t iteration=0;iteration<parameters.max_iterations;++iteration) {
+        const auto* values=iteration?output:input;
+        const auto dual_row=[&](std::size_t y) {
+            const auto i=y*cols;
+            const auto* row=reinterpret_cast<const unsigned char*>(values+i);
+            gradient_norm_row<true>(row,y+1<rows?row+cols*sizeof(T):nullptr,
+                                    py+i,px+i,norm+i,cols,vectorized,coefficient,!iteration);
+        };
+        if(workers==1) {
+            if(iteration)primal(0);
+            for(std::size_t y=0;y<rows;++y) {
+                if(iteration && y+1<rows)primal(y+1);
+                dual_row(y);
+            }
+        } else {
+            // A single large job can use the team. The barrier between passes
+            // keeps every row's halo valid even at a partition boundary.
+            if(iteration)detail::partition(rows,workers,[&](auto begin,auto end,auto) {
+                for(auto y=begin;y<end;++y)primal(y);
+            });
+            detail::partition(rows,workers,[&](auto begin,auto end,auto) {
+                for(auto y=begin;y<end;++y)dual_row(y);
+            });
+        }
+        const auto squared_sum=iteration?detail::tv_finite_square_sum({d,n,type},nullptr,parameters.reduction):0;
+        const auto norm_sum=detail::tv_finite_sum({norm,n,type},parameters.reduction);
+        if(energy.stop(iteration,energy.total(squared_sum,norm_sum),squared_sum,norm_sum,nullptr))break;
+    }
+    return parameters.max_iterations==1?input:output;
+}
 
 template<class T,class Energy>
 TvDenoiseResult run_finite(const TvConstView& input,const TvDenoiseWorkspace& w,
@@ -415,8 +552,7 @@ TvDenoiseResult run_finite(const TvConstView& input,const TvDenoiseWorkspace& w,
     auto* norm_data=static_cast<T*>(w.norm.data);
     const double tau=1.0/(2.0*double(source.rank));
     const T norm_coefficient=T(tau/parameters.weight);
-    const Energy weight=Energy(parameters.weight),eps=Energy(parameters.eps),size=Energy(double(n));
-    Energy initial=0,previous=0;
+    Convergence<T,Energy> convergence{Energy(parameters.weight),Energy(parameters.eps),Energy(double(n))};
     constexpr std::size_t block=2048;
     const bool blocked=source.contiguous && n>block && contiguous.steps[0]<=block &&
         detail::active_workers(n)==1;
@@ -441,47 +577,46 @@ TvDenoiseResult run_finite(const TvConstView& input,const TvDenoiseWorkspace& w,
         }
         // The direct binding releases its guard-only squared extent before
         // running. SDK callers still receive their materialized workspace.
-        const auto squared_sum=detail::tv_finite_square_sum(
-            {d,n,type},w.squared.data,parameters.reduction);
+        // On iteration 0, d is certified all +0.0, so its square sum is +0.0.
+        const auto squared_sum=(!iteration && !w.squared.data)
+            ? std::uint64_t{0}
+            : detail::tv_finite_square_sum({d,n,type},w.squared.data,parameters.reduction);
         if(!blocked) {
             gradient<T>(iteration?w.out_read:input,w.g,contiguous,iteration?contiguous:source);
             norm<T>(w.g_read,w.norm,contiguous,contiguous);
         }
         const auto norm_sum=detail::tv_finite_sum({norm_data,n,type},parameters.reduction);
-        const Energy weighted=Energy(weight*Energy(scalar<T>(norm_sum)));
-        Energy energy=Energy(Energy(scalar<T>(squared_sum))+weighted);
-        detail::tv_finite_scale_norm(norm_data,norm_coefficient,n);
-        dual<T>(w.p,w.g_read,w.norm_read,tau,contiguous,contiguous);
-        energy=Energy(energy/size);
-        Energy difference=0,threshold=0;bool stopped=false;
-        if(!iteration)initial=previous=energy;
-        else {
-            difference=std::abs(Energy(previous-energy));
-            threshold=Energy(eps*initial);
-            stopped=difference<threshold;
-            if(!stopped)previous=energy;
-        }
-        if(trace)trace[iteration]={squared_sum,norm_sum,bits(energy),bits(difference),bits(threshold),sizeof(Energy)==4,stopped};
-        if(stopped)return {iteration+1,false};
+        const Energy energy=convergence.total(squared_sum,norm_sum);
+        scale_norm_dual<T>(static_cast<T*>(w.p.data),static_cast<const T*>(w.g.data),
+            norm_data,norm_coefficient,T(tau),n,source.rank);
+        if(convergence.stop(iteration,energy,squared_sum,norm_sum,trace))return {iteration+1,false};
     }
     return {parameters.max_iterations,parameters.max_iterations==1};
 }
 }
 
 namespace detail {
+template<class T>
+const T* tv_chambolle_batch_2d(const T* input,std::size_t rows,std::size_t cols,T* work,T* output,
+                              const TvDenoiseParameters& parameters,int workers) {
+    if constexpr(std::is_same_v<T,float>) {
+        if(parameters.reduction.profile!=TvReductionProfile::numpy_1244_buffered)
+            return batch_rows<T,float>(input,rows,cols,work,output,parameters,workers);
+    }
+    return batch_rows<T,double>(input,rows,cols,work,output,parameters,workers);
+}
+template const float* tv_chambolle_batch_2d(const float*,std::size_t,std::size_t,float*,float*,
+                                            const TvDenoiseParameters&,int);
+template const double* tv_chambolle_batch_2d(const double*,std::size_t,std::size_t,double*,double*,
+                                             const TvDenoiseParameters&,int);
+
 TvDenoiseResult tv_chambolle_run_validated(const TvConstView& input,
     const TvDenoiseWorkspace& workspace,const TvDenoiseParameters& parameters,
-    TvDenoiseTrace* trace,bool reset) {
+    TvDenoiseTrace* trace) {
     // The finite guard already certified the shared shape, dtype, C layout,
     // aliases and disjointness. Derive the two traversal layouts once.
     const auto source=layout(input.data,input.type,input.shape,&input.strides,false,false);
     const auto contiguous=layout(workspace.p.data,input.type,input.shape,nullptr,true,true);
-    if(reset) {
-        const auto spatial=source.n*source.bytes;
-        std::memset(workspace.p.data,0,spatial*source.rank);
-        std::memset(workspace.g.data,0,spatial*source.rank);
-        std::memset(workspace.d.data,0,spatial);
-    }
     if(input.type==TvScalarType::float64)
         return run_finite<double,double>(input,workspace,parameters,trace,source,contiguous);
     if(parameters.reduction.profile==TvReductionProfile::numpy_1244_buffered)

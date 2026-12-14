@@ -235,7 +235,7 @@ void sobel_2d_impl(const Input* image, Output* output, std::size_t h, std::size_
         if (workers == 1) {
             simd::sobel_2d_avx2(image, output, h, w, 0, h);
         } else {
-            detail::partition(h, workers, [&](std::size_t b, std::size_t e, int) {
+            detail::partition(h, workers, [&](std::size_t b, std::size_t e, std::size_t) {
                 simd::sobel_2d_avx2(image, output, h, w, b, e);
             });
         }

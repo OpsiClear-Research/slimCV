@@ -8,6 +8,12 @@
 
 #include <algorithm>
 
+namespace slimcv {
+void watershed_u16_into(const std::uint16_t*, const void*, const std::uint8_t*,
+                        std::size_t, const std::size_t*, std::size_t, double, bool, void*,
+                        const WatershedNeighborhood*, bool, std::size_t);
+}
+
 namespace nb = nanobind;
 namespace bindings = slimcv::bindings;
 namespace {
@@ -95,7 +101,8 @@ void bind_watershed(nb::module_& module) {
                 mask_array = cast_array(mask_array, NPY_BOOL);
         }
 
-        const bool cast_image = input.dtype().num() != NPY_DOUBLE;
+        const bool uint16_image = input.dtype().num() == NPY_UINT16;
+        const bool cast_image = !uint16_image && input.dtype().num() != NPY_DOUBLE;
         if (cast_image && mask_array) input.validate();
         const auto values = cast_image ? cast_array(image, NPY_DOUBLE) : image;
 
@@ -114,15 +121,24 @@ void bind_watershed(nb::module_& module) {
         }
         bindings::revalidate_array(output, dtype, dimensions, ndim, true, true, true, false,
             "watershed output changed during allocation");
-        const auto* pixels = static_cast<const double*>(values.data());
+        const auto* pixels = values.data();
         const auto* labels = seeds.data();
         const auto* active = mask_array ? static_cast<const std::uint8_t*>(mask_array.data()) : nullptr;
         auto* result = output.mutable_data();
         const auto count = static_cast<std::size_t>(values.size());
         const auto* custom = padding.is_none() ? nullptr : &neighborhood;
+        if (uint16_image) {
+            {
+                nb::gil_scoped_release release;
+                slimcv::watershed_u16_into(static_cast<const std::uint16_t*>(pixels), labels, active,
+                    count, shape.data(), shape.size(), compactness, line, result, custom, kind == 'b',
+                    static_cast<std::size_t>(dtype.itemsize()));
+            }
+            return output;
+        }
         const auto run = [&](auto label) {
             nb::gil_scoped_release release;
-            apply<decltype(label)>(pixels, labels, active, count, shape, compactness,
+            apply<decltype(label)>(static_cast<const double*>(pixels), labels, active, count, shape, compactness,
                                    line, custom, result, kind == 'b');
         };
         switch (dtype.itemsize()) {

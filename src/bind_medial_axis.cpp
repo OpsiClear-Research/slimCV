@@ -2,23 +2,23 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 #include "slimcv/medial_axis.hpp"
+#include "skeletonize_internal.hpp"
 
 #include "bind_array_storage.hpp"
 #include "bind_helpers.hpp"
 
-#include <cstring>
 
 namespace nb = nanobind;
 
 namespace {
 
 bool plain_array(const nb::handle& input) {
-    return slimcv::bindings::is_exact_ndarray(input);
+    return PyArray_Check(input.ptr());
 }
 
 bool bounded(const slimcv::bindings::array& array) {
     try {
-        slimcv::bindings::check_array_storage(array);
+        slimcv::bindings::check_array_storage_with_buffers(array);
     } catch (const nanobind::builtin_exception& ) {
         return false;
     }
@@ -27,11 +27,8 @@ bool bounded(const slimcv::bindings::array& array) {
 
 bool boolean_image(const slimcv::bindings::array& array) {
     return array.ndim() == 2 && array.dtype().equal(slimcv::bindings::dtype::of<bool>())
-        && !slimcv::bindings::has_metadata(array.dtype())
         && (array.flags() & slimcv::bindings::array::c_style)
-        && array.shape(0) > 0 && array.shape(1) > 0
-        && std::size_t(array.shape(0)) <= slimcv::medial_axis_max_extent
-        && std::size_t(array.shape(1)) <= slimcv::medial_axis_max_extent && bounded(array);
+        && array.shape(0) > 0 && array.shape(1) > 0 && bounded(array);
 }
 
 bool same_shape(const slimcv::bindings::array& a, const slimcv::bindings::array& b) {
@@ -88,24 +85,23 @@ slimcv::bindings::array_t<bool> ordered(const nb::handle& input, const nb::handl
         || !valid_provider_buffer<double>(distance) || !valid_provider_buffer<std::int64_t>(priority)) {
         throw nb::value_error("medial_axis requires bounded matching EDT and permutation buffers");
     }
-    const auto* image_data = static_cast<const std::uint8_t*>(image.data());
-    const auto* distance_data = static_cast<const double*>(distance.data());
-    const auto* priority_data = static_cast<const std::int64_t*>(priority.data());
-    const auto distance_count = std::size_t(distance.size()), priority_count = std::size_t(priority.size());
+    namespace b = slimcv::bindings;
     const auto rows = image.shape(0), columns = image.shape(1);
-    std::vector<std::uint8_t> result;
-    bool supported;
-    {
-        nb::gil_scoped_release release;
-        supported = slimcv::medial_axis_ordered(
-            image_data, distance_data, distance_count, priority_data, priority_count,
-            std::size_t(rows), std::size_t(columns), result);
-    }
+    const b::ValidatedView fg(image, b::dtype::of<bool>(), "medial_axis foreground changed during allocation");
+    const b::ValidatedView edt(distance, b::dtype::of<double>(), "medial_axis distance changed during allocation");
+    const b::ValidatedView ties_view(priority, b::dtype::of<std::int64_t>(), "medial_axis priorities changed during allocation");
+    auto output = b::empty_c_array<bool>({rows, columns});
+    const b::ValidatedView result(output, b::dtype::of<bool>(), "medial_axis output changed during allocation",
+                                  {.writeable = true});
+    const bool supported = b::ValidatedView::with_gil_released<const std::uint8_t, const double,
+        const std::int64_t, std::uint8_t>([&](auto mask, auto field_values, auto ranks, auto out) {
+        return slimcv::detail::medial_axis_ordered_into(mask.data(), field_values.data(), field_values.size(),
+            ranks.data(), ranks.size(), static_cast<std::size_t>(rows), static_cast<std::size_t>(columns),
+            out.data(), false);
+    }, fg, edt, ties_view, result);
     if (!supported) {
         throw nb::value_error("medial_axis requires finite distances and unique foreground priorities");
     }
-    auto output = slimcv::bindings::empty_c_array<bool>({rows, columns});
-    std::memcpy(output.mutable_data(), result.data(), result.size());
     return output;
 }
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <type_traits>
 #include <cfenv>
 #if defined(__GNUC__) && defined(__x86_64__)
@@ -386,6 +387,64 @@ void strided_regular(const ComponentsView& view,const FindBoundaryParameters& pa
         }
     });
 }
+// A full integer footprint is a box: filter each axis in place. Keeping the
+// previous and current unfiltered pair in registers makes the lines disjoint
+// both as inputs and outputs, with just one (min,max) pair per label.
+template<class T,bool Boolean>
+void full_box_boundaries(const ComponentsView& view,const FindBoundaryParameters& parameters,
+    std::uint8_t* output,const std::vector<std::ptrdiff_t>& strides,std::size_t count,int workers) {
+    struct Range {T low,high;};
+    auto ranges=std::make_unique_for_overwrite<Range[]>(count);
+    const auto width=view.shape.back();
+    auto rows=[&](auto visit) {
+        partition(count/width,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+            Position point{};
+            for(auto row=begin;row<end;++row) {
+                position_of(row*width,view.shape,point);
+                const auto* src=static_cast<const char*>(view.data)+offset_of(point,view.strides);
+                auto* dst=output+offset_of(point,strides);
+                visit(row*width,src,dst);
+            }
+        });
+    };
+    auto label=[&](const char* row,std::size_t x) {
+        T value;std::memcpy(&value,row+std::ptrdiff_t(x)*view.strides.back(),sizeof(T));
+        if constexpr(Boolean)value=value!=0;
+        return value;
+    };
+    rows([&](std::size_t start,const char* src,std::uint8_t*) {
+        for(std::size_t x=0;x<width;++x) {
+            const T value=label(src,x);ranges[start+x]={value,value};
+        }
+    });
+    std::size_t step=1;
+    for(auto axis=view.shape.size();axis-->0;) {
+        const auto length=view.shape[axis];
+        if(length==1)continue;
+        const auto span=step*length;
+        partition(count/length,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+            for(auto line=begin;line<end;++line) {
+                auto index=(line/step)*span+line%step;
+                auto current=ranges[index],previous=current;
+                for(std::size_t pos=0;pos<length;++pos,index+=step) {
+                    const auto next=pos+1==length?current:ranges[index+step];
+                    ranges[index]={std::min({previous.low,current.low,next.low}),
+                                   std::max({previous.high,current.high,next.high})};
+                    previous=current;current=next;
+                }
+            }
+        });
+        step=span;
+    }
+    const bool mask=parameters.mode==FindBoundaryMode::inner && parameters.background_representable;
+    rows([&](std::size_t start,const char* src,std::uint8_t* dst) {
+        for(std::size_t x=0;x<width;++x) {
+            const auto bounds=ranges[start+x];
+            dst[std::ptrdiff_t(x)*strides.back()]=std::uint8_t(bounds.low!=bounds.high &&
+                (!mask || static_cast<std::uint64_t>(label(src,x))!=parameters.background_bits));
+        }
+    });
+}
 template<class T,bool Boolean=false>bool run(const ComponentsView& view,
     const FindBoundaryParameters& parameters,std::uint8_t* output,
     const Shape& shape,const std::vector<std::ptrdiff_t>& strides,
@@ -422,6 +481,16 @@ template<class T,bool Boolean=false>bool run(const ComponentsView& view,
                 } else if(value>(std::uint64_t{1}<<53))return false;
             }
         }
+    }
+    if(rank>=3 && parameters.connectivity==rank &&
+       (parameters.mode==FindBoundaryMode::thick || parameters.mode==FindBoundaryMode::inner)) {
+        // Preserve the SDK's logical-neighborhood admission limit even though
+        // the separable computation no longer visits that many neighbors.
+        std::size_t footprint=1;for(std::size_t axis=0;axis<rank;++axis)footprint*=3;
+        if(output_count>find_boundaries_max_neighbor_visits/footprint)return false;
+        full_box_boundaries<T,Boolean>(view,parameters,output,strides,output_count,
+            output_count>=parallel_min?workers:1);
+        return true;
     }
     const bool subpixel=parameters.mode==FindBoundaryMode::subpixel;
     const auto near=subpixel?std::vector<Delta>{}:neighbors(rank,parameters.connectivity);

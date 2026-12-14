@@ -40,6 +40,36 @@ std::ptrdiff_t rounded(double x){if(!std::isfinite(x)||x<=double(std::numeric_li
 void source_clear();
 int budget(int workers){if(workers<0)throw std::invalid_argument("workers must be nonnegative");return workers?workers:get_num_threads();}
 
+template<bool fixed_256>
+void count_plane_u8(const std::uint8_t* base, std::ptrdiff_t row_stride, [[maybe_unused]] std::size_t levels,
+                    std::ptrdiff_t dr, std::ptrdiff_t dc, std::ptrdiff_t r0, std::ptrdiff_t r1,
+                    std::ptrdiff_t c0, std::ptrdiff_t c1, std::uint32_t* local) {
+    for (auto r = r0; r < r1; ++r) {
+        const auto* first = base + r * row_stride;
+        const auto* second = base + (r + dr) * row_stride + dc;
+        for (auto c = c0; c < c1; ++c) {
+            std::size_t idx;
+            if constexpr (fixed_256)
+                idx = (std::size_t(first[c]) << 8) | std::size_t(second[c]);
+            else
+                idx = std::size_t(first[c]) * levels + std::size_t(second[c]);
+            ++local[idx];
+        }
+    }
+}
+
+void symmetrize_plane(std::uint32_t* local, std::size_t levels) {
+    for (std::size_t i = 0; i < levels; ++i) {
+        auto* row = local + i * levels;
+        row[i] = row[i] + row[i];
+        for (std::size_t j = i + 1; j < levels; ++j) {
+            const auto sum = row[j] + local[j * levels + i];
+            row[j] = sum;
+            local[j * levels + i] = sum;
+        }
+    }
+}
+
 template<std::size_t fixed_planes>
 void count_u8(GrayImageView image, std::size_t levels, std::size_t planes, std::size_t plane,
               std::ptrdiff_t dr, std::ptrdiff_t dc, std::ptrdiff_t r0, std::ptrdiff_t r1,
@@ -62,22 +92,136 @@ MatrixLayout matrix_layout(GrayImageView image,const std::vector<double>& distan
  const auto planes=product(distances.size(),angles.size()),cells=product(levels,levels);
  return {planes,cells,product(cells,planes),captured};
 }
+
+void validate_labels(GrayImageView image, std::size_t levels, bool dense_u8) {
+    auto invalid_label = []() {
+        throw std::invalid_argument("The maximum grayscale value in the image should be smaller than the number of levels.");
+    };
+    if (dense_u8) {
+        const auto* base = static_cast<const std::uint8_t*>(image.data);
+        if (levels < 256) {
+            for (std::size_t r = 0; r < image.rows; ++r) {
+                const auto* row = base + std::ptrdiff_t(r) * image.row_stride;
+                if (std::any_of(row, row + image.columns, [levels](auto value) { return value >= levels; }))
+                    invalid_label();
+            }
+        }
+    } else {
+        for (std::size_t r = 0; r < image.rows; ++r)
+            for (std::size_t c = 0; c < image.columns; ++c)
+                if (integer(image, r, c) >= levels) invalid_label();
+    }
+}
+
+struct PlaneOffset {
+    std::ptrdiff_t dr, dc;
+};
+
+std::vector<PlaneOffset> compute_offsets(const std::vector<double>& distances,
+                                         const std::vector<double>& angles) {
+    std::vector<PlaneOffset> offsets(distances.size() * angles.size());
+    for (std::size_t a = 0; a < angles.size(); ++a) {
+        const double angle = angles[a];
+        const double sa = std::sin(angle), ca = std::cos(angle);
+        for (std::size_t d = 0; d < distances.size(); ++d) {
+            const double distance = distances[d];
+            offsets[d * angles.size() + a] = {rounded(sa * distance), rounded(ca * distance)};
+        }
+    }
+    return offsets;
+}
+
+void count_single_plane(GrayImageView image, std::size_t levels, bool dense_u8,
+                        PlaneOffset off, std::uint32_t* local) {
+    const auto rows = std::ptrdiff_t(image.rows), cols = std::ptrdiff_t(image.columns);
+    if (off.dr >= rows || off.dr <= -rows || off.dc >= cols || off.dc <= -cols) return;
+    const auto r0 = std::max(std::ptrdiff_t(0), -off.dr);
+    const auto r1 = off.dr > 0 ? rows - off.dr : rows;
+    const auto c0 = std::max(std::ptrdiff_t(0), -off.dc);
+    const auto c1 = off.dc > 0 ? cols - off.dc : cols;
+    if (dense_u8) {
+        const auto* base = static_cast<const std::uint8_t*>(image.data);
+        if (levels == 256)
+            count_plane_u8<true>(base, image.row_stride, 256, off.dr, off.dc, r0, r1, c0, c1, local);
+        else
+            count_plane_u8<false>(base, image.row_stride, levels, off.dr, off.dc, r0, r1, c0, c1, local);
+    } else {
+        for (auto r = r0; r < r1; ++r)
+            for (auto c = c0; c < c1; ++c) {
+                const auto i = integer(image, std::size_t(r), std::size_t(c));
+                const auto j = integer(image, std::size_t(r + off.dr), std::size_t(c + off.dc));
+                ++local[i * levels + j];
+            }
+    }
+}
+
+void count_single_plane_parallel(GrayImageView image, std::size_t levels, bool dense_u8,
+                                 PlaneOffset off, int workers, std::uint32_t* local) {
+    const auto rows = std::ptrdiff_t(image.rows), cols = std::ptrdiff_t(image.columns);
+    if (off.dr >= rows || off.dr <= -rows || off.dc >= cols || off.dc <= -cols) return;
+    const auto r0 = std::max(std::ptrdiff_t(0), -off.dr);
+    const auto r1 = off.dr > 0 ? rows - off.dr : rows;
+    const auto c0 = std::max(std::ptrdiff_t(0), -off.dc);
+    const auto c1 = off.dc > 0 ? cols - off.dc : cols;
+    const std::size_t span = std::size_t(r1 - r0);
+    const std::size_t cells = levels * levels;
+    const int team = (dense_u8 && workers > 1 && span >= 32 && span * std::size_t(c1 - c0) >= detail::parallel_min)
+        ? std::min(workers, int(span)) : 1;
+    if (team <= 1) {
+        count_single_plane(image, levels, dense_u8, off, local);
+        return;
+    }
+    std::vector<std::uint32_t> partials(std::size_t(team) * cells, 0);
+    const auto* base = static_cast<const std::uint8_t*>(image.data);
+    detail::partition(span, team, [&](std::size_t b, std::size_t e, std::size_t id) {
+        auto* dst = partials.data() + id * cells;
+        const auto rb = r0 + std::ptrdiff_t(b), re = r0 + std::ptrdiff_t(e);
+        if (levels == 256)
+            count_plane_u8<true>(base, image.row_stride, 256, off.dr, off.dc, rb, re, c0, c1, dst);
+        else
+            count_plane_u8<false>(base, image.row_stride, levels, off.dr, off.dc, rb, re, c0, c1, dst);
+    });
+    for (int t = 0; t < team; ++t) {
+        const auto* src = partials.data() + std::size_t(t) * cells;
+        for (std::size_t k = 0; k < cells; ++k) local[k] += src[k];
+    }
+}
+
 void count_matrix(GrayImageView image,const std::vector<double>& distances,const std::vector<double>& angles,
                   std::size_t levels,bool symmetric,MatrixLayout layout,std::uint32_t* counts){
- const auto planes=layout.planes;
+ const auto planes=layout.planes, cells=layout.cells;
  // Validate once before independent plane processing; uint64 labels never cast
  // through signed storage. No source-image bound fixed to retained tiny cases.
  const bool dense_u8=image.type==GrayIntegerType::u8&&image.column_stride==1;
- auto invalid_label=[](){throw std::invalid_argument("The maximum grayscale value in the image should be smaller than the number of levels.");};
- if(dense_u8){
-  const auto* base=static_cast<const std::uint8_t*>(image.data);
-  if(levels<256)for(std::size_t r=0;r<image.rows;++r){
-   const auto* row=base+std::ptrdiff_t(r)*image.row_stride;
-   if(std::any_of(row,row+image.columns,[levels](auto value){return value>=levels;}))invalid_label();
+ validate_labels(image, levels, dense_u8);
+ const auto offsets = compute_offsets(distances, angles);
+ constexpr std::size_t compact_cell_limit = 262144;
+ if (cells <= compact_cell_limit) {
+  if (planes == 1) {
+   count_single_plane_parallel(image, levels, dense_u8, offsets[0], layout.workers, counts);
+   if (symmetric) symmetrize_plane(counts, levels);
+   return;
   }
- }else for(std::size_t r=0;r<image.rows;++r)for(std::size_t c=0;c<image.columns;++c)if(integer(image,r,c)>=levels)invalid_label();
- for(std::size_t a=0;a<angles.size();++a)for(std::size_t d=0;d<distances.size();++d){
-  const double angle=angles[a],distance=distances[d];const auto dr=rounded(std::sin(angle)*distance),dc=rounded(std::cos(angle)*distance);const auto p=d*angles.size()+a;const auto rows=std::ptrdiff_t(image.rows),cols=std::ptrdiff_t(image.columns);
+  const bool large_work = image.rows >= 32768 || image.columns >= 32768 ||
+      image.rows * image.columns >= 32768 / planes;
+  const int team = (layout.workers > 1 && large_work)
+      ? std::min(layout.workers, int(planes)) : 1;
+  std::vector<std::uint32_t> locals(std::size_t(team) * cells);
+  detail::partition(planes, team, [&](std::size_t begin, std::size_t end, std::size_t id) {
+   auto* local = locals.data() + id * cells;
+   for (std::size_t p = begin; p < end; ++p) {
+    std::fill_n(local, cells, std::uint32_t{0});
+    count_single_plane(image, levels, dense_u8, offsets[p], local);
+    if (symmetric) symmetrize_plane(local, levels);
+    for (std::size_t k = 0; k < cells; ++k)
+     counts[k * planes + p] = local[k];
+   }
+  });
+  return;
+ }
+ for(std::size_t p=0;p<planes;++p){
+  const auto dr=offsets[p].dr, dc=offsets[p].dc;
+  const auto rows=std::ptrdiff_t(image.rows),cols=std::ptrdiff_t(image.columns);
   if(dr>=rows||dr<=-rows||dc>=cols||dc<=-cols)continue;
   const auto r0 = std::max(std::ptrdiff_t(0), -dr);
   const auto r1 = dr > 0 ? rows - dr : rows;
@@ -130,6 +274,42 @@ void count_matrix(GrayImageView image,const std::vector<double>& distances,const
 }
 void normalize_matrix(GrayImageView image,const std::vector<double>& distances,const std::vector<double>& angles,
                       std::size_t levels,bool symmetric,MatrixLayout layout,double* probabilities){
+ const auto planes=layout.planes,cells=layout.cells;
+ constexpr std::size_t compact_cell_limit = 262144;
+ if (cells <= compact_cell_limit) {
+  const bool dense_u8 = image.type == GrayIntegerType::u8 && image.column_stride == 1;
+  validate_labels(image, levels, dense_u8);
+  const auto offsets = compute_offsets(distances, angles);
+  source_clear();
+  if (planes == 1) {
+   std::vector<std::uint32_t> local(cells, 0);
+   count_single_plane_parallel(image, levels, dense_u8, offsets[0], layout.workers, local.data());
+   if (symmetric) symmetrize_plane(local.data(), levels);
+   double sum = detail::pairwise_sum<double>(cells, [&](auto i) { return double(local[i]); });
+   if (sum == 0.) sum = 1.;
+   for (std::size_t i = 0; i < cells; ++i) probabilities[i] = double(local[i]) / sum;
+   return;
+  }
+  const bool large_work = image.rows >= 32768 || image.columns >= 32768 ||
+      image.rows * image.columns >= 32768 / planes;
+  const int team = (layout.workers > 1 && large_work)
+      ? std::min(layout.workers, int(planes)) : 1;
+  std::vector<std::uint32_t> locals(std::size_t(team) * cells);
+  detail::partition(planes, team, [&](std::size_t begin, std::size_t end, std::size_t id) {
+   auto* local = locals.data() + id * cells;
+   for (std::size_t p = begin; p < end; ++p) {
+    std::fill_n(local, cells, std::uint32_t{0});
+    count_single_plane(image, levels, dense_u8, offsets[p], local);
+    if (symmetric) symmetrize_plane(local, levels);
+    double sum = 0.;
+    for (std::size_t i = 0; i < cells; ++i) sum += double(local[i]);
+    if (sum == 0.) sum = 1.;
+    for (std::size_t i = 0; i < cells; ++i)
+     probabilities[i * planes + p] = double(local[i]) / sum;
+   }
+  });
+  return;
+ }
  {
   // Retain uint32 wraparound in counting and symmetry before float conversion.
   std::vector<std::uint32_t> counts(layout.size);
@@ -137,7 +317,6 @@ void normalize_matrix(GrayImageView image,const std::vector<double>& distances,c
   source_clear();
   for(std::size_t k=0;k<layout.size;++k)probabilities[k]=double(counts[k]);
  }
- const auto planes=layout.planes,cells=layout.cells;
  for(std::size_t p=0;p<planes;++p){
   double sum=0.;
   if(planes==1)sum=detail::pairwise_sum<double>(cells,[&](auto i){return probabilities[i];});
@@ -348,33 +527,169 @@ GrayProperties graycoprops_impl(GrayProbabilityView source,GrayProperty property
  if(power_of_two)for(auto n=L;n>1;n>>=1)++level_shift;
  auto row_index=[&](std::size_t cell){return power_of_two?cell>>level_shift:cell/L;};
  auto col_index=[&](std::size_t cell){return power_of_two?cell&(L-1):cell%L;};
- auto reduction=[&](const GrayData& x){source_clear();GrayData out{std::vector<double>(planes),reduced_layout(x.layout)};auto order=axis_order(x.layout);int fast_reduction=-1;std::size_t chunk=1;for(int axis:order)if(x.layout.shape[axis]>1){if(axis<2){if(fast_reduction<0)fast_reduction=axis;chunk*=L;}else break;}if(fast_reduction<0){for(int axis:order)if(axis<2){fast_reduction=axis;break;}}
+ auto reduce_expr=[&](GrayLayout layout,auto&& get_elem,bool& flagged){
+  source_clear();
+  GrayData out{std::vector<double>(planes),reduced_layout(layout)};
+  auto order=axis_order(layout);
+  int fast_reduction=-1;
+  std::size_t chunk=1;
+  for(int axis:order)if(layout.shape[axis]>1){if(axis<2){if(fast_reduction<0)fast_reduction=axis;chunk*=L;}else break;}
+  if(fast_reduction<0){for(int axis:order)if(axis<2){fast_reduction=axis;break;}}
   if(chunk==1&&fast_reduction!=0){
-   for(std::size_t begin=0;begin<length;begin+=planes)
-    for(std::size_t p=0;p<planes;++p)out.v[p]+=-0.+x.v[begin+p];
-  }else for(std::size_t p=0;p<planes;++p){auto get=[&](std::size_t k){if(fast_reduction==0)k=col_index(k)*L+row_index(k);return x.v[k*planes+p];};double sum=0.;for(std::size_t begin=0;begin<cells;begin+=chunk)sum+=detail::pairwise_sum<double>(chunk,[&](auto i){return get(begin+i);});out.v[p]=sum;}notify("reduce");return out;};
+   std::size_t base=0;
+   for(std::size_t i=0;i<L;++i)
+    for(std::size_t j=0;j<L;++j,base+=planes)
+     for(std::size_t p=0;p<planes;++p)
+      out.v[p]+=-0.+get_elem(i,j,base+p,p);
+  }else{
+   for(std::size_t p=0;p<planes;++p){
+    auto get=[&](std::size_t k){
+     const std::size_t cell=fast_reduction==0?col_index(k)*L+row_index(k):k;
+     return get_elem(row_index(cell),col_index(cell),cell*planes+p,p);
+    };
+    double sum=0.;
+    for(std::size_t begin=0;begin<cells;begin+=chunk)
+     sum+=detail::pairwise_sum<double>(chunk,[&](auto idx){return get(begin+idx);});
+    out.v[p]=sum;
+   }
+  }
+  flagged=source_flags()!=0;
+  return out;
+ };
+ auto reduction=[&](const GrayData& x){
+  bool flagged=false;
+  auto out=reduce_expr(x.layout,[&](std::size_t,std::size_t,std::size_t k,std::size_t){return x.v[k];},flagged);
+  (void)flagged;
+  notify("reduce");
+  return out;
+ };
  auto transform=[&](const char* op,std::size_t n,GrayLayout layout,auto get){source_clear();GrayData out{std::vector<double>(n),layout};for(std::size_t k=0;k<n;++k)out.v[k]=get(k);notify(op);return out;};
  auto totals=reduction(P);for(auto& t:totals.v)if(t==0.)t=1.;
  source_clear();
- for(std::size_t k=0;k<length;++k)P.v[k]/=totals.v[k%planes];
+ for(std::size_t base=0;base<length;base+=planes)
+  for(std::size_t p=0;p<planes;++p)P.v[base+p]/=totals.v[p];
  notify("divide");
  if(property==GrayProperty::invalid)throw std::domain_error("graycoprops invalid property");
  const GrayLayout I{{L,1,1,1},{8,8,8,8}},J{{1,L,1,1},{std::ptrdiff_t(L*8),8,8,8}};
  auto coordinate=[&](bool second){return transform("multiply",length,binary_layout(second?J:I,P.layout),[&](auto k){return ordered_multiply(double(second?col_index(k/planes):row_index(k/planes)),P.v[k]);});};
- auto mean=[&](bool second){return reduction(coordinate(second));};
- auto differences=[&](const GrayData& means,bool second){return transform("subtract",length,binary_layout(second?J:I,means.layout),[&](auto k){return double(second?col_index(k/planes):row_index(k/planes))-means.v[k%planes];});};
- auto variance=[&](const GrayData& delta){auto square=transform("square",length,delta.layout,[&](auto k){return delta.v[k]*delta.v[k];});auto weighted=transform("multiply",length,binary_layout(P.layout,square.layout),[&](auto k){return ordered_multiply(P.v[k],square.v[k]);});return reduction(weighted);};
+ auto mean_exact=[&](bool second){return reduction(coordinate(second));};
+ auto mean_fused=[&](bool second){
+  bool flagged=false;
+  auto out=reduce_expr(binary_layout(second?J:I,P.layout),[&](std::size_t i,std::size_t j,std::size_t k,std::size_t){
+   return ordered_multiply(double(second?j:i),P.v[k]);
+  },flagged);
+  if(flagged&&policy)return mean_exact(second);
+  return out;
+ };
+ auto diff_1d=[&](const GrayData& means,bool second,GrayLayout& out_layout){
+  out_layout=binary_layout(second?J:I,means.layout);
+  source_clear();
+  std::vector<double> d(L*planes);
+  for(std::size_t idx=0;idx<L;++idx)
+   for(std::size_t p=0;p<planes;++p)
+    d[idx*planes+p]=double(idx)-means.v[p];
+  notify("subtract");
+  return d;
+ };
+ auto variance_fused=[&](const std::vector<double>& delta,GrayLayout delta_layout,bool second){
+  source_clear();
+  std::vector<double> sq(L*planes);
+  for(std::size_t k=0;k<L*planes;++k)sq[k]=delta[k]*delta[k];
+  notify("square");
+  bool flagged=false;
+  const auto weighted_layout=binary_layout(P.layout,delta_layout);
+  auto out=reduce_expr(weighted_layout,[&](std::size_t i,std::size_t j,std::size_t k,std::size_t p){
+   return ordered_multiply(P.v[k],sq[(second?j:i)*planes+p]);
+  },flagged);
+  if(flagged&&policy){
+   auto weighted=transform("multiply",length,weighted_layout,[&](auto k){
+    const std::size_t cell=k/planes,p=k%planes;
+    return ordered_multiply(P.v[k],sq[(second?col_index(cell):row_index(cell))*planes+p]);
+   });
+   return reduction(weighted);
+  }
+  return out;
+ };
  auto root=[&](const GrayData& x){return transform("sqrt",planes,x.layout,[&](auto k){return std::sqrt(x.v[k]);});};
  GrayData answer;
- if(property==GrayProperty::mean)answer=mean(false);
- else if(property==GrayProperty::variance||property==GrayProperty::stddev){auto means=mean(false);auto delta=differences(means,false);answer=variance(delta);if(property==GrayProperty::stddev)answer=root(answer);}
- else if(property==GrayProperty::correlation){auto mi=mean(false),mj=mean(true);auto di=differences(mi,false),dj=differences(mj,true);auto si=root(variance(di)),sj=root(variance(dj));auto cross=transform("multiply",length,binary_layout(di.layout,dj.layout),[&](auto k){return ordered_multiply(di.v[k],dj.v[k]);});auto weighted=transform("multiply",length,binary_layout(P.layout,cross.layout),[&](auto k){return ordered_multiply(P.v[k],cross.v[k]);});auto cov=reduction(weighted);std::vector<unsigned char>regular(planes);source_clear();for(std::size_t k=0;k<planes;++k)regular[k]=!(si.v[k]<1e-15||sj.v[k]<1e-15);auto denominator=transform("multiply",planes,binary_layout(si.layout,sj.layout),[&](auto k){return regular[k]?ordered_multiply(si.v[k],sj.v[k]):1.;});answer=transform("divide",planes,GrayLayout{{1,1,source.distances,source.angles},{0,0,std::ptrdiff_t(source.angles*8),8}},[&](auto k){return regular[k]?cov.v[k]/denominator.v[k]:1.;});}
- else if(property==GrayProperty::entropy){auto logarithm=transform("log",length,P.layout,[&](auto k){return P.v[k]!=0.?source_log(P.v[k]):0.;});auto negative=transform("negative",length,logarithm.layout,[&](auto k){return -logarithm.v[k];});auto weighted=transform("multiply",length,binary_layout(P.layout,negative.layout),[&](auto k){return ordered_multiply(P.v[k],negative.v[k]);});answer=reduction(weighted);}
- else if(property==GrayProperty::ASM||property==GrayProperty::energy){
-  auto weighted=transform("multiply",length,P.layout,[&](auto k){return P.v[k]*P.v[k];});
-  answer=reduction(weighted);if(property==GrayProperty::energy)answer=root(answer);
+ if(property==GrayProperty::mean)answer=mean_fused(false);
+ else if(property==GrayProperty::variance||property==GrayProperty::stddev){
+  auto means=mean_fused(false);
+  GrayLayout d_layout{};
+  auto delta=diff_1d(means,false,d_layout);
+  answer=variance_fused(delta,d_layout,false);
+  if(property==GrayProperty::stddev)answer=root(answer);
  }
- else{GrayLayout weights{{L,L,1,1},{std::ptrdiff_t(L*8),8,0,0}};auto layout=binary_layout(P.layout,weights);auto weighted=transform("multiply",length,layout,[&](auto k){const double v=P.v[k],delta=double(row_index(k/planes))-double(col_index(k/planes));switch(property){case GrayProperty::contrast:return ordered_multiply(v,delta*delta);case GrayProperty::dissimilarity:return ordered_multiply(v,std::abs(delta));case GrayProperty::homogeneity:return ordered_multiply(v,1./(1.+delta*delta));default:throw std::invalid_argument("graycoprops property");}});answer=reduction(weighted);}
+ else if(property==GrayProperty::correlation){
+  auto mi=mean_fused(false),mj=mean_fused(true);
+  GrayLayout di_layout{},dj_layout{};
+  auto di=diff_1d(mi,false,di_layout),dj=diff_1d(mj,true,dj_layout);
+  auto si=root(variance_fused(di,di_layout,false)),sj=root(variance_fused(dj,dj_layout,true));
+  const auto cross_layout=binary_layout(di_layout,dj_layout);
+  const auto weighted_layout=binary_layout(P.layout,cross_layout);
+  bool flagged=false;
+  auto cov=reduce_expr(weighted_layout,[&](std::size_t i,std::size_t j,std::size_t k,std::size_t p){
+   return ordered_multiply(P.v[k],ordered_multiply(di[i*planes+p],dj[j*planes+p]));
+  },flagged);
+  if(flagged&&policy){
+   auto cross=transform("multiply",length,cross_layout,[&](auto k){
+    const std::size_t cell=k/planes,p=k%planes;
+    return ordered_multiply(di[row_index(cell)*planes+p],dj[col_index(cell)*planes+p]);
+   });
+   auto weighted=transform("multiply",length,weighted_layout,[&](auto k){return ordered_multiply(P.v[k],cross.v[k]);});
+   cov=reduction(weighted);
+  }
+  std::vector<unsigned char>regular(planes);
+  source_clear();
+  for(std::size_t k=0;k<planes;++k)regular[k]=!(si.v[k]<1e-15||sj.v[k]<1e-15);
+  auto denominator=transform("multiply",planes,binary_layout(si.layout,sj.layout),[&](auto k){return regular[k]?ordered_multiply(si.v[k],sj.v[k]):1.;});
+  answer=transform("divide",planes,GrayLayout{{1,1,source.distances,source.angles},{0,0,std::ptrdiff_t(source.angles*8),8}},[&](auto k){return regular[k]?cov.v[k]/denominator.v[k]:1.;});
+ }
+ else if(property==GrayProperty::entropy){
+  const auto w_layout=binary_layout(P.layout,P.layout);
+  bool flagged=false;
+  answer=reduce_expr(w_layout,[&](std::size_t,std::size_t,std::size_t k,std::size_t){
+   const double v=P.v[k];
+   return ordered_multiply(v,-(v!=0.?source_log(v):0.));
+  },flagged);
+  if(flagged&&policy){
+   auto logarithm=transform("log",length,P.layout,[&](auto k){return P.v[k]!=0.?source_log(P.v[k]):0.;});
+   auto negative=transform("negative",length,logarithm.layout,[&](auto k){return -logarithm.v[k];});
+   auto weighted=transform("multiply",length,binary_layout(P.layout,negative.layout),[&](auto k){return ordered_multiply(P.v[k],negative.v[k]);});
+   answer=reduction(weighted);
+  }
+ }
+ else if(property==GrayProperty::ASM||property==GrayProperty::energy){
+  bool flagged=false;
+  answer=reduce_expr(P.layout,[&](std::size_t,std::size_t,std::size_t k,std::size_t){return P.v[k]*P.v[k];},flagged);
+  if(flagged&&policy){
+   auto weighted=transform("multiply",length,P.layout,[&](auto k){return P.v[k]*P.v[k];});
+   answer=reduction(weighted);
+  }
+  if(property==GrayProperty::energy)answer=root(answer);
+ }
+ else{
+  GrayLayout weights{{L,L,1,1},{std::ptrdiff_t(L*8),8,0,0}};
+  auto layout=binary_layout(P.layout,weights);
+  std::vector<double> lut(L);
+  if(property==GrayProperty::contrast){for(std::size_t d=0;d<L;++d)lut[d]=double(d)*double(d);}
+  else if(property==GrayProperty::dissimilarity){for(std::size_t d=0;d<L;++d)lut[d]=double(d);}
+  else if(property==GrayProperty::homogeneity){for(std::size_t d=0;d<L;++d)lut[d]=1./(1.+double(d)*double(d));}
+  else throw std::invalid_argument("graycoprops property");
+  bool flagged=false;
+  answer=reduce_expr(layout,[&](std::size_t i,std::size_t j,std::size_t k,std::size_t){
+   const std::size_t dist=i>=j?i-j:j-i;
+   return ordered_multiply(P.v[k],lut[dist]);
+  },flagged);
+  if(flagged&&policy){
+   auto weighted=transform("multiply",length,layout,[&](auto k){
+    const std::size_t cell=k/planes,i=row_index(cell),j=col_index(cell);
+    const std::size_t dist=i>=j?i-j:j-i;
+    return ordered_multiply(P.v[k],lut[dist]);
+   });
+   answer=reduction(weighted);
+  }
+ }
  const bool fortran=answer.layout.strides[2]<answer.layout.strides[3];
  return GrayProperties{source.distances,source.angles,std::move(answer.v),fortran};
 }

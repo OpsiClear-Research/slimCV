@@ -1,12 +1,15 @@
 #include "../src/resample_detail.hpp"
 #include "slimcv/image.hpp"
+#include "slimcv/pipeline_resources.hpp"
 #include <algorithm>
+#include <cfenv>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 
 using namespace slimcv;
 namespace {
@@ -66,6 +69,34 @@ void guards() {
     detail::zoom_into(special.data(),copied.data(),{3},{3},options);
     require(std::memcmp(special.data(),copied.data(),3*sizeof(double))==0);
 }
+void cached_geometry_flags() {
+    // Only the geometry (2/3 scale), not nearest sampling of zeros, is inexact.
+    const std::vector<std::size_t> shape{2},target{3};
+    const double input[2]{};
+    double output[3];
+    detail::ZoomOptions options;options.order=0;options.allow_simd=false;
+    const auto flags=[&](int prior) {
+        require(std::feclearexcept(FE_ALL_EXCEPT)==0);
+        if(prior)require(std::feraiseexcept(prior)==0);
+        detail::zoom_into(input,output,shape,target,options);
+        return std::fetestexcept(FE_ALL_EXCEPT);
+    };
+    std::fenv_t saved;
+    require(std::feholdexcept(&saved)==0);
+    const auto eager=flags(0);
+    require((eager&FE_INEXACT)!=0);
+    pipeline::resource::Store store;
+    {
+        pipeline::resource::Scope scope(store);
+        // An already sticky inexact flag must not hide the build's exception,
+        // and unrelated incoming flags must survive but never be cached.
+        require(flags(FE_DIVBYZERO|FE_INEXACT)==(eager|FE_DIVBYZERO));
+        require(flags(0)==eager);
+        require(flags(FE_INVALID)==(eager|FE_INVALID));
+    }
+    require(std::fesetenv(&saved)==0);
+    require(store.report().find("hits=2 misses=1 ")!=std::string::npos);
+}
 void workers() {
     const std::vector<std::size_t> shape{257,1025},target{513,513};const auto input=pattern(count(shape));
     std::vector<double> one(count(target)),four(one.size()),scalar(one.size());
@@ -85,7 +116,7 @@ void workers() {
 }
 }
 int main() {
-    require(get_num_threads()==1);guards();
+    require(get_num_threads()==1);guards();cached_geometry_flags();
     #include "data/zoom_samples.inc"
     #include "data/zoom_samples_legacy.inc"
     workers();

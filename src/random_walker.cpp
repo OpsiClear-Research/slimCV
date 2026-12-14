@@ -1,5 +1,6 @@
 #include "slimcv/random_walker.hpp"
 #include "slimcv/runtime.hpp"
+#include "execution.hpp"
 
 #include <algorithm>
 #include <array>
@@ -32,7 +33,7 @@ namespace {
 constexpr std::size_t max_classes = 32;
 
 struct Markers {
-    // Positive entries are seed classes. Zeros are unknown pixels.
+    // Positive entries are seed classes; -k is the kth raster-ordered unknown (k >= 1).
     std::vector<int> nodes;
     std::vector<int> unknown;
     std::size_t count;
@@ -65,7 +66,7 @@ std::optional<Markers> prepare_markers(const void* input, std::size_t size) {
     for (std::size_t i = 0; i < size; ++i) {
         const T value = values[i];
         if (!value) {
-            result.nodes.push_back(0);
+            result.nodes.push_back(-static_cast<int>(result.unknown.size() + 1));
             result.unknown.push_back(static_cast<int>(i));
         } else {
             const auto seed = std::lower_bound(seeds.begin(), seed_end, value);
@@ -90,25 +91,39 @@ std::optional<Markers> prepare_markers(const void* data, PixelType type, std::si
 }
 
 struct Grid {
-    std::size_t depth, height, width, row, plane, storage, begin, end;
+    struct Axis {
+        std::size_t length, step, padded_step;
+        double spacing;
+    };
 
-    explicit Grid(const std::vector<std::size_t>& shape)
-        : depth(shape.size() == 3 ? shape[0] : 1),
-          height(shape[shape.size() - 2]), width(shape.back()),
-          row(width + 2), plane(row * (height + 2)),
-          storage(plane * (depth > 1 ? depth + 2 : 1)),
-          begin((depth > 1 ? plane : 0) + row + 1),
-          end(begin + (depth - 1) * plane + (height - 1) * row + width) {}
+    // Fastest axis first. Singleton axes have no edges or halo, but still
+    // consume their original spacing entry and remain in the output shape.
+    std::array<Axis, RandomWalkerOptions::max_rank> axes{};
+    std::size_t rank = 0, storage = 1, begin = 0, end;
+
+    Grid(const std::vector<std::size_t>& shape, const RandomWalkerOptions& options) {
+        std::size_t step = 1;
+        for (auto d = shape.size(); d-- > 0;) {
+            if (shape[d] == 1) continue;
+            axes[rank++] = {shape[d], step, storage, options.spacing[d]};
+            step *= shape[d];
+            begin += storage;
+            storage *= shape[d] + 2;
+        }
+        end = storage - begin;
+    }
 
     template<class Visit>
     bool visit_pixels(Visit visit) const {
+        std::array<std::size_t, RandomWalkerOptions::max_rank> pos{};
         std::size_t i = 0;
-        for (std::size_t z = 0; z < depth; ++z)
-            for (std::size_t y = 0; y < height; ++y) {
-                const auto start = begin + z * plane + y * row;
-                for (std::size_t x = 0; x < width; ++x, ++i)
-                    if (!visit(i, start + x, z, y, x)) return false;
+        for (auto padded = begin; padded < end; ++padded) {
+            if (!visit(i++, padded, pos)) return false;
+            for (std::size_t a = 0; a < rank && ++pos[a] == axes[a].length; ++a) {
+                pos[a] = 0;
+                padded += 2 * axes[a].padded_step;  // Skip both sides of the halo.
             }
+        }
         return true;
     }
 };
@@ -121,15 +136,39 @@ struct Laplacian {
 
     Grid grid;
     // Off-diagonal coefficients indexed by the earlier endpoint of each edge.
-    std::vector<double> w_x, w_y, w_z;
+    std::array<std::vector<double>, RandomWalkerOptions::max_rank> edges;
     std::vector<double> diag, inv_diag;
     std::vector<std::size_t> padded_unknown;
     std::vector<std::vector<SeedContribution>> rhs;
+    // In compact rows, slot 0 of each solver vector is a permanent zero halo.
+    std::vector<int> columns;
+    std::vector<double> weights;
 
-    Laplacian(Grid grid, std::size_t unknowns, std::size_t classes)
-        : grid(grid), w_x(grid.storage), w_y(grid.storage),
-          w_z(grid.depth > 1 ? grid.storage : 0), diag(grid.storage),
-          inv_diag(grid.storage), padded_unknown(unknowns), rhs(classes) {}
+    Laplacian(const std::vector<std::size_t>& shape, const RandomWalkerOptions& options,
+              std::size_t unknowns, std::size_t classes)
+        : grid(shape, options), rhs(classes) {
+        const bool sparse = unknowns <= (grid.end - grid.begin) / 2;
+        const auto size = sparse ? unknowns + 1 : grid.storage;
+        diag.resize(size);
+        inv_diag.resize(size);
+        if (sparse) {
+            const auto slots = unknowns * 2 * grid.rank;
+            columns.resize(slots);
+            weights.resize(slots);
+        } else {
+            for (std::size_t a = 0; a < grid.rank; ++a) edges[a].resize(size);
+            padded_unknown.resize(unknowns);
+        }
+    }
+
+    bool compact() const { return !columns.empty(); }
+    std::size_t unknown_index(std::size_t i) const { return compact() ? i + 1 : padded_unknown[i]; }
+
+    void add_seed(int label, std::size_t pixel, double coefficient) {
+        auto& entries = rhs[label - 1];
+        if (entries.empty() || entries.back().pixel != pixel) entries.push_back({pixel, 0.0});
+        entries.back().value -= coefficient;
+    }
 };
 
 struct StencilTerm {
@@ -137,25 +176,19 @@ struct StencilTerm {
     std::ptrdiff_t offset;
 };
 
-template<bool Volume>
+template<std::size_t Axes>
 auto stencil_terms(const Laplacian& laplacian) {
     const auto begin = laplacian.grid.begin;
-    const auto row = static_cast<std::ptrdiff_t>(laplacian.grid.row);
-    const StencilTerm up{laplacian.w_y.data() + (begin - row), -row};
-    const StencilTerm left{laplacian.w_x.data() + (begin - 1), -1};
-    const StencilTerm center{laplacian.diag.data() + begin, 0};
-    const StencilTerm right{laplacian.w_x.data() + begin, 1};
-    const StencilTerm down{laplacian.w_y.data() + begin, row};
-    // Match the original CSR column order, from the lowest to highest index.
-    if constexpr (Volume) {
-        const auto plane = static_cast<std::ptrdiff_t>(laplacian.grid.plane);
-        return std::array<StencilTerm, 7>{{
-            {laplacian.w_z.data() + (begin - plane), -plane},
-            up, left, center, right, down, {laplacian.w_z.data() + begin, plane}
-        }};
-    } else {
-        return std::array<StencilTerm, 5>{up, left, center, right, down};
+    std::array<StencilTerm, 2 * Axes + 1> terms;
+    terms[Axes] = {laplacian.diag.data() + begin, 0};
+    // Match CSR column order, from the lowest to highest index.
+    for (std::size_t a = 0; a < Axes; ++a) {
+        const auto step = static_cast<std::ptrdiff_t>(laplacian.grid.axes[a].padded_step);
+        const auto* edge = laplacian.edges[a].data() + begin;
+        terms[Axes - 1 - a] = {edge - step, -step};
+        terms[Axes + 1 + a] = {edge, step};
     }
+    return terms;
 }
 
 #if defined(SLIMCV_AVX2) && (defined(__SSE2__) || defined(_M_X64))
@@ -249,18 +282,66 @@ double apply_and_dot(
     return curvature;
 }
 
-template<class T>
-double weight_scale(const T* data, std::size_t size, double beta) {
-    using Float = std::conditional_t<std::is_same_v<T, float>, float, double>;
-    const double mean = std::accumulate(data, data + size, 0.0) / size;
-    const auto center = static_cast<Float>(mean);
+template<std::size_t Sides>
+double apply_compact_and_dot(const Laplacian& laplacian, double* x, double* p,
+                             double* ap, std::size_t size, double alpha, double beta,
+                             bool update_direction) {
+    if (update_direction) {
+        for (std::size_t i = 0; i < size; ++i) {
+            x[i] += alpha * p[i];
+            p[i] = ap[i] + beta * p[i];
+        }
+    }
+    const double* direction = p - 1; // columns are one-based; missing terms read zero
+    double curvature = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto* col = laplacian.columns.data() + i * Sides;
+        const auto* w = laplacian.weights.data() + i * Sides;
+        double sum = 0;
+        for (std::size_t j = 0; j < Sides / 2; ++j) sum += w[j] * direction[col[j]];
+        sum += laplacian.diag[i + 1] * p[i];
+        for (std::size_t j = Sides / 2; j < Sides; ++j) sum += w[j] * direction[col[j]];
+        ap[i] = sum;
+        curvature += p[i] * sum;
+    }
+    return curvature;
+}
+
+struct NormalizedBytes {
+    const std::uint8_t* bytes;
+    std::array<double, 256> values{};
+    double sum = 0;
+
+    NormalizedBytes(const std::uint8_t* data, std::size_t size) : bytes(data) {
+        // Fuse conversion with the ordered mean pass. Keep only the byte
+        // alphabet, not a double image, for variance and all edge endpoints.
+        for (std::size_t i = 0; i < size; ++i) {
+            const auto byte = bytes[i];
+            const double value = byte * (1.0 / 255.0);
+            values[byte] = value;
+            sum += value;
+        }
+    }
+
+    double operator[](std::size_t i) const { return values[bytes[i]]; }
+};
+
+template<class Samples>
+double weight_scale(const Samples& data, std::size_t size, double beta) {
+    using Float = std::remove_cvref_t<decltype(data[0])>;
+    double sum;
+    if constexpr (std::is_same_v<Samples, NormalizedBytes>) sum = data.sum;
+    else sum = std::accumulate(data, data + size, 0.0);
+    const auto center = static_cast<Float>(sum / size);
+    const Float first = data[0];
     double variance = 0;
     bool varied = false;
     for (std::size_t i = 0; i < size; ++i) {
-        const Float delta = data[i] - center;
+        const Float value = data[i];
+        const Float delta = value - center;
         const Float square = delta * delta;
         variance += square;
-        varied |= data[i] != data[0];
+        varied |= value != first;
     }
     const auto deviation = std::sqrt(static_cast<Float>(variance / size));
     if (!varied || !(deviation > 0) || !std::isfinite(deviation))
@@ -268,9 +349,9 @@ double weight_scale(const T* data, std::size_t size, double beta) {
     return -static_cast<Float>(beta) / (Float{10} * deviation);
 }
 
-template<class T>
+template<class Samples>
 std::optional<Laplacian> build_laplacian(
-    const T* data, const Markers& markers, const std::vector<std::size_t>& shape,
+    const Samples& data, const Markers& markers, const std::vector<std::size_t>& shape,
     const RandomWalkerOptions& options) {
     const auto pixels = markers.nodes.size();
     const auto unknowns = markers.unknown.size();
@@ -278,50 +359,87 @@ std::optional<Laplacian> build_laplacian(
     if (!std::isfinite(scale) || (scale == 0.0 && options.beta != 0.0))
         return std::nullopt;
 
-    const Grid grid(shape);
-    Laplacian laplacian(grid, unknowns, markers.count);
-    const auto y_step = grid.width;
-    const auto z_step = grid.width * grid.height;
-    const auto w_x = options.spacing[shape.size() - 1];
-    const auto w_y = options.spacing[shape.size() - 2];
-    const auto w_z = options.spacing[0];
+    Laplacian laplacian(shape, options, unknowns, markers.count);
+    const auto& grid = laplacian.grid;
+    const auto weight = [&](std::size_t i, const Grid::Axis& axis) {
+        const auto diff = data[i + axis.step] - data[i];
+        const double gradient = diff / axis.spacing;
+        return -(std::exp(scale * (gradient * gradient)) + 1e-10);
+    };
+    if (laplacian.compact()) {
+        const auto sides = 2 * grid.rank;
+        const auto slot = [sides](int unknown) { return (static_cast<std::size_t>(-unknown) - 1) * sides; };
+        if (!grid.visit_pixels([&](auto i, auto, const auto& pos) {
+            const int node = markers.nodes[i];
+            for (std::size_t a = 0; a < grid.rank; ++a) {
+                const auto& axis = grid.axes[a];
+                if (pos[a] + 1 == axis.length) continue;
+                const double w = weight(i, axis);
+                if (!std::isfinite(w)) return false;
+                const int next = markers.nodes[i + axis.step];
+                if (node < 0) {
+                    const auto j = slot(node) + grid.rank + a;
+                    laplacian.weights[j] = w;
+                    laplacian.columns[j] = next;
+                }
+                if (next < 0) {
+                    const auto j = slot(next) + grid.rank - 1 - a;
+                    laplacian.weights[j] = w;
+                    laplacian.columns[j] = node;
+                }
+            }
+            if (node < 0) {
+                const auto pixel = static_cast<std::size_t>(-node);
+                const auto start = slot(node);
+                double diagonal = 0;
+                // Earlier endpoints already deposited the negative-axis terms.
+                // Finalize only now, in the original diagonal and RHS order.
+                for (auto j = start; j < start + sides; ++j) {
+                    auto& col = laplacian.columns[j];
+                    auto& w = laplacian.weights[j];
+                    diagonal -= w;
+                    if (col > 0) {
+                        laplacian.add_seed(col, pixel, w);
+                        w = 0;
+                        col = 0;
+                    } else {
+                        col = -col;
+                    }
+                }
+                laplacian.diag[pixel] = diagonal;
+                laplacian.inv_diag[pixel] = 1.0 / diagonal;
+            }
+            return true;
+        })) return std::nullopt;
+        return laplacian;
+    }
     std::size_t unknown = 0;
-    if (!grid.visit_pixels([&](auto i, auto padded, auto z, auto y, auto x) {
-        const auto set_edge = [&](double& coefficient, std::size_t step, double spacing) {
-            const T diff = data[i + step] - data[i];
-            const double gradient = diff / spacing;
-            coefficient = -(std::exp(scale * (gradient * gradient)) + 1e-10);
-            return std::isfinite(coefficient);
-        };
-        if ((x + 1 != grid.width && !set_edge(laplacian.w_x[padded], 1, w_x)) ||
-            (y + 1 != grid.height && !set_edge(laplacian.w_y[padded], y_step, w_y)) ||
-            (z + 1 != grid.depth && !set_edge(laplacian.w_z[padded], z_step, w_z)))
-            return false;
+    if (!grid.visit_pixels([&](auto i, auto padded, const auto& pos) {
         const bool seeded = markers.nodes[i] > 0;
         double diagonal = 0;
         const auto add = [&](int node, double coefficient) {
             diagonal -= coefficient;
-            if (node > 0) {
-                auto& entries = laplacian.rhs[node - 1];
-                if (entries.empty() || entries.back().pixel != padded)
-                    entries.push_back({padded, 0.0});
-                entries.back().value -= coefficient;
-            }
+            if (node > 0) laplacian.add_seed(node, padded, coefficient);
         };
-        const auto add_back = [&](std::size_t step, double& coefficient) {
-            const int node = markers.nodes[i - step];
+        for (auto a = grid.rank; a-- > 0;) {
+            if (!pos[a]) continue;
+            const auto& axis = grid.axes[a];
+            auto& coefficient = laplacian.edges[a][padded - axis.padded_step];
+            const int node = markers.nodes[i - axis.step];
             if (!seeded) add(node, coefficient);
             // Both endpoints have now seen this edge. Remove seed edges from
             // the stencil, retaining their diagonal and right-hand-side terms.
             if (seeded || node > 0) coefficient = 0;
-        };
-        if (z != 0) add_back(z_step, laplacian.w_z[padded - grid.plane]);
-        if (y != 0) add_back(y_step, laplacian.w_y[padded - grid.row]);
-        if (x != 0) add_back(1, laplacian.w_x[padded - 1]);
+        }
+        for (std::size_t a = 0; a < grid.rank; ++a) {
+            const auto& axis = grid.axes[a];
+            if (pos[a] + 1 == axis.length) continue;
+            const double w = weight(i, axis);
+            if (!std::isfinite(w)) return false;
+            laplacian.edges[a][padded] = w;
+            if (!seeded) add(markers.nodes[i + axis.step], w);
+        }
         if (!seeded) {
-            if (x + 1 != grid.width) add(markers.nodes[i + 1], laplacian.w_x[padded]);
-            if (y + 1 != grid.height) add(markers.nodes[i + y_step], laplacian.w_y[padded]);
-            if (z + 1 != grid.depth) add(markers.nodes[i + z_step], laplacian.w_z[padded]);
             laplacian.diag[padded] = diagonal;
             laplacian.inv_diag[padded] = 1.0 / diagonal;
             laplacian.padded_unknown[unknown++] = padded;
@@ -395,17 +513,16 @@ Reductions update_residual(
     return sums;
 }
 
-template<bool Simd, std::size_t Terms>
-bool solve_cg(
-    const std::array<StencilTerm, Terms>& terms, const Laplacian& laplacian,
-    ConjugateGradient& cg, Reductions sums, double tolerance) {
-    const auto& grid = laplacian.grid;
-    auto* const x = cg.solution.data() + grid.begin;
-    auto* const r = cg.residual.data() + grid.begin;
-    auto* const p = cg.direction.data() + grid.begin;
-    auto* const ap = cg.product.data() + grid.begin;
-    const auto* const inverse = laplacian.inv_diag.data() + grid.begin;
-    const auto span = grid.end - grid.begin;
+template<bool Simd, class Apply>
+bool solve_cg(const Apply& apply, const Laplacian& laplacian, ConjugateGradient& cg,
+              std::size_t unknowns, Reductions sums, double tolerance) {
+    const auto begin = laplacian.compact() ? 1 : laplacian.grid.begin;
+    const auto span = laplacian.compact() ? unknowns : laplacian.grid.end - begin;
+    auto* const x = cg.solution.data() + begin;
+    auto* const r = cg.residual.data() + begin;
+    auto* const p = cg.direction.data() + begin;
+    auto* const ap = cg.product.data() + begin;
+    const auto* const inverse = laplacian.inv_diag.data() + begin;
     const auto threshold = tolerance * std::sqrt(sums.norm_squared);
     double previous = 0;
     double alpha = 0;
@@ -414,15 +531,14 @@ bool solve_cg(
     const auto finish_solution = [&] {
         for (std::size_t i = 0; i < span; ++i) x[i] += alpha * p[i];
     };
-    for (std::size_t iteration = 0; iteration < 10 * laplacian.padded_unknown.size(); ++iteration) {
+    for (std::size_t iteration = 0; iteration < 10 * unknowns; ++iteration) {
         const auto norm = std::sqrt(sums.norm_squared);
         if (norm < threshold || norm == 0) {
             if (iteration != 0) finish_solution();
             return true;
         }
         const auto beta = iteration == 0 ? 0.0 : sums.rho / previous;
-        const auto curvature = apply_and_dot<Simd>(
-            terms, x, p, ap, span, alpha, beta, iteration != 0, std::make_index_sequence<Terms>{});
+        const auto curvature = apply(x, p, ap, span, alpha, beta, iteration != 0);
         if (!(curvature > 0.0) || !std::isfinite(curvature)) return false;
         previous = sums.rho;
         alpha = previous / curvature;
@@ -432,30 +548,28 @@ bool solve_cg(
     return false;
 }
 
-template<bool Simd, bool Volume>
+template<bool Simd, std::size_t Axes>
 bool solve_classes(
     const Laplacian& laplacian, const Markers& markers, const RandomWalkerOptions& options,
     RandomWalkerResult& result, double* probabilities) {
     const auto size = markers.nodes.size();
     const auto unknowns = markers.unknown.size();
-    const auto terms = stencil_terms<Volume>(laplacian);
-    ConjugateGradient cg(laplacian.grid.storage);
-    std::vector<double> best(options.return_probabilities ? 0 : unknowns);
-    std::vector<int> seed_pixels;
-    if (probabilities) {
-        seed_pixels.reserve(size - unknowns);
-        for (std::size_t pixel = 0; pixel < size; ++pixel)
-            if (markers.nodes[pixel] > 0) seed_pixels.push_back(static_cast<int>(pixel));
-    }
-    for (std::size_t label = 0; label < markers.count; ++label) {
-        if (label != 0) {
+    constexpr std::size_t terms = 2 * Axes + 1;
+    const auto dense = laplacian.compact() ? std::array<StencilTerm, terms>{} : stencil_terms<Axes>(laplacian);
+    const auto apply = [&](double* x, double* p, double* ap, std::size_t span,
+                           double alpha, double beta, bool update) {
+        if (laplacian.compact())
+            return apply_compact_and_dot<terms - 1>(laplacian, x, p, ap, span, alpha, beta, update);
+        return apply_and_dot<Simd>(dense, x, p, ap, span, alpha, beta, update, std::make_index_sequence<terms>{});
+    };
+    const auto solve_label = [&](ConjugateGradient& cg, std::size_t label, bool reset) {
+        if (reset) {
             std::fill(cg.solution.begin(), cg.solution.end(), 0.0);
             std::fill(cg.residual.begin(), cg.residual.end(), 0.0);
             std::fill(cg.direction.begin(), cg.direction.end(), 0.0);
         }
         Reductions sums;
-        // Entries are in raster order. Omitted zero terms add +0 to both
-        // ordered sums and leave the zero-initialized solver state untouched.
+        // RHS entries and all following reductions are in original raster order.
         for (const auto& [pixel, r] : laplacian.rhs[label]) {
             const auto z = laplacian.inv_diag[pixel] * r;
             cg.residual[pixel] = r;
@@ -463,11 +577,97 @@ bool solve_classes(
             sums.norm_squared += r * r;
             sums.rho += r * z;
         }
-        if (!solve_cg<Simd>(terms, laplacian, cg, sums, options.tolerance))
+        return solve_cg<Simd>(apply, laplacian, cg, unknowns, sums, options.tolerance);
+    };
+    std::vector<int> seed_pixels;
+    if (probabilities) {
+        seed_pixels.reserve(size - unknowns);
+        for (std::size_t pixel = 0; pixel < size; ++pixel)
+            if (markers.nodes[pixel] > 0) seed_pixels.push_back(static_cast<int>(pixel));
+    }
+
+    const int workers = (markers.count > 1 && unknowns >= 1024)
+        ? std::min<int>(get_num_threads(), static_cast<int>(markers.count)) : 1;
+    if (workers > 1) {
+        struct alignas(64) WorkerState {
+            bool used = false;
+            bool ok = true;
+            bool convergence_warning = false;
+            bool probability_warning = false;
+            std::vector<double> best;
+            std::vector<int> best_label;
+        };
+        std::vector<WorkerState> states(static_cast<std::size_t>(workers));
+        detail::partition(markers.count, workers, [&](std::size_t begin, std::size_t end, std::size_t id) {
+            if (begin >= end) return;
+            auto& st = states[id];
+            st.used = true;
+            ConjugateGradient cg(laplacian.inv_diag.size());
+            if (!probabilities) {
+                st.best.resize(unknowns);
+                st.best_label.resize(unknowns);
+            }
+            for (std::size_t label = begin; label < end; ++label) {
+                if (!solve_label(cg, label, label != begin))
+                    st.convergence_warning = true;
+                auto* plane = probabilities ? probabilities + label * size : nullptr;
+                const bool first_in_worker = (label == begin);
+                for (std::size_t i = 0; i < unknowns; ++i) {
+                    const double probability = cg.solution[laplacian.unknown_index(i)];
+                    if (!std::isfinite(probability)) {
+                        st.ok = false;
+                        return;
+                    }
+                    if (probability < -options.probability_tolerance ||
+                        probability > 1.0 + options.probability_tolerance)
+                        st.probability_warning = true;
+                    if (plane) {
+                        plane[markers.unknown[i]] = probability;
+                    } else if (first_in_worker || probability > st.best[i]) {
+                        st.best[i] = probability;
+                        st.best_label[i] = static_cast<int>(label + 1);
+                    }
+                }
+                if (plane)
+                    for (const auto pixel : seed_pixels)
+                        plane[pixel] = static_cast<double>(markers.nodes[pixel] == static_cast<int>(label + 1));
+            }
+        });
+        std::vector<std::size_t> active;
+        active.reserve(static_cast<std::size_t>(workers));
+        for (std::size_t w = 0; w < states.size(); ++w) {
+            if (!states[w].used) continue;
+            if (!states[w].ok) return false;
+            result.convergence_warning |= states[w].convergence_warning;
+            result.probability_warning |= states[w].probability_warning;
+            active.push_back(w);
+        }
+        if (!probabilities && !active.empty()) {
+            const auto first_w = active[0];
+            for (std::size_t i = 0; i < unknowns; ++i) {
+                double best_val = states[first_w].best[i];
+                int best_lbl = states[first_w].best_label[i];
+                for (std::size_t k = 1; k < active.size(); ++k) {
+                    const auto w = active[k];
+                    if (states[w].best[i] > best_val) {
+                        best_val = states[w].best[i];
+                        best_lbl = states[w].best_label[i];
+                    }
+                }
+                result.labels[markers.unknown[i]] = static_cast<std::int64_t>(best_lbl);
+            }
+        }
+        return true;
+    }
+
+    ConjugateGradient cg(laplacian.inv_diag.size());
+    std::vector<double> best(options.return_probabilities ? 0 : unknowns);
+    for (std::size_t label = 0; label < markers.count; ++label) {
+        if (!solve_label(cg, label, label != 0))
             result.convergence_warning = true;
         auto* plane = probabilities ? probabilities + label * size : nullptr;
         for (std::size_t i = 0; i < unknowns; ++i) {
-            const double probability = cg.solution[laplacian.padded_unknown[i]];
+            const double probability = cg.solution[laplacian.unknown_index(i)];
             if (!std::isfinite(probability)) return false;
             if (probability < -options.probability_tolerance ||
                 probability > 1.0 + options.probability_tolerance)
@@ -491,15 +691,19 @@ template<bool Simd>
 bool solve_grid(
     const Laplacian& laplacian, const Markers& markers, const RandomWalkerOptions& options,
     RandomWalkerResult& result, double* probabilities) {
-    if (laplacian.grid.depth > 1)
-        return solve_classes<Simd, true>(laplacian, markers, options, result, probabilities);
-    return solve_classes<Simd, false>(laplacian, markers, options, result, probabilities);
+    switch (laplacian.grid.rank) {
+        case 1: return solve_classes<Simd, 1>(laplacian, markers, options, result, probabilities);
+        case 2: return solve_classes<Simd, 2>(laplacian, markers, options, result, probabilities);
+        case 3: return solve_classes<Simd, 3>(laplacian, markers, options, result, probabilities);
+        case 4: return solve_classes<Simd, 4>(laplacian, markers, options, result, probabilities);
+        default: return false;
+    }
 }
 
 using AllocateProbabilities = double* (*)(void*, std::size_t);
 
 std::optional<RandomWalkerResult> solve(
-    const Laplacian& laplacian, const Markers& markers, const RandomWalkerOptions& options,
+    const Laplacian& laplacian, Markers& markers, const RandomWalkerOptions& options,
     AllocateProbabilities allocate, void* context) {
     const auto size = markers.nodes.size();
     RandomWalkerResult result;
@@ -514,6 +718,9 @@ std::optional<RandomWalkerResult> solve(
         }
     } else {
         result.labels.assign(markers.nodes.begin(), markers.nodes.end());
+        // Only probability planes need the seed map during the class solves.
+        // Release it before allocating the per-worker CG vectors.
+        std::vector<int>().swap(markers.nodes);
     }
 
     bool solved;
@@ -532,13 +739,13 @@ std::optional<RandomWalkerResult> random_walker_impl(
     const void* data, PixelType data_type, const void* markers, PixelType marker_type,
     const std::vector<std::size_t>& shape, const RandomWalkerOptions& options,
     AllocateProbabilities allocate, void* context) {
-    if (!data || !markers || (shape.size() != 2 && shape.size() != 3) ||
+    if (!data || !markers || shape.empty() || shape.size() > options.spacing.size() ||
         !std::isfinite(options.beta) || options.beta < 0 ||
         !std::isfinite(options.tolerance) || options.tolerance <= 0 ||
         !std::isfinite(options.probability_tolerance) || options.probability_tolerance < 0)
         return std::nullopt;
     // Pixel indices are int. This also bounds byte counts for the class-major
-    // output and each padded plane, which has at most 27 entries per pixel.
+    // output and each padded plane (at most 2^4 entries per pixel).
     constexpr auto max_pixels = std::min(
         std::size_t(std::numeric_limits<int>::max()) / 10,
         std::numeric_limits<std::size_t>::max() / (max_classes * sizeof(double)));
@@ -561,10 +768,7 @@ std::optional<RandomWalkerResult> random_walker_impl(
             break;
         case PixelType::uint8: {
             const auto* bytes = static_cast<const std::uint8_t*>(data);
-            std::vector<double> normalized(pixels);
-            std::transform(bytes, bytes + pixels, normalized.begin(),
-                           [](std::uint8_t value) { return value * (1.0 / 255.0); });
-            laplacian = build_laplacian(normalized.data(), *prepared, shape, options);
+            laplacian = build_laplacian(NormalizedBytes(bytes, pixels), *prepared, shape, options);
             break;
         }
         default:

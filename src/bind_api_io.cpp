@@ -1,7 +1,9 @@
 #include "bind_api_common.hpp"
+#include "bind_io_png.hpp"
 
 #include "slimcv/data_loaders_b.hpp"
 #include "slimcv/io_suite.hpp"
+#include "execution.hpp"
 
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -13,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -69,11 +72,15 @@ std::string fspath_str(nb::handle obj) {
     return nb::cast<std::string>(nb::module_::import_("os").attr("fspath")(obj));
 }
 
-std::string read_file_bytes(nb::handle fname) {
+nb::bytes read_binary_file(nb::handle fname) {
     auto file = nb::module_::import_("_io").attr("FileIO")(fname, "rb");
     nb::object data = file.attr("readall")();
     file.attr("close")();
-    auto raw = nb::cast<nb::bytes>(data);
+    return nb::cast<nb::bytes>(data);
+}
+
+std::string read_file_bytes(nb::handle fname) {
+    auto raw = read_binary_file(fname);
     return std::string(raw.c_str(), raw.size());
 }
 
@@ -286,12 +293,15 @@ std::vector<std::uint8_t> encode_bmp_bytes(const b::array_t<std::uint8_t, b::arr
 }
 
 nb::object imread_impl(nb::handle fname, bool as_gray, nb::handle /*plugin*/, const nb::kwargs& /*plugin_args*/) {
-    auto bytes = read_file_bytes(fname);
+    const auto file = read_binary_file(fname);
+    const std::string_view bytes(file.c_str(), file.size());
     if (bytes.empty()) throw nb::value_error("Cannot read empty image file");
 
     nb::object result;
     b::array decoded;
-    if (bytes.size() >= 6 && std::memcmp(bytes.data(), "\x93NUMPY", 6) == 0) {
+    if (bytes.starts_with(b::png::signature)) {
+        result = b::png::decode(file, as_gray);
+    } else if (bytes.size() >= 6 && std::memcmp(bytes.data(), "\x93NUMPY", 6) == 0) {
         result = nb::module_::import_("numpy").attr("load")(fname, "allow_pickle"_a = false);
     } else if (bytes.size() >= 2 && bytes[0] == 'B' && bytes[1] == 'M' && decode_bmp_bytes(bytes, decoded)) {
         result = std::move(decoded);
@@ -308,7 +318,7 @@ nb::object imread_impl(nb::handle fname, bool as_gray, nb::handle /*plugin*/, co
         result = std::move(decoded);
     } else {
         throw nb::value_error(
-            ("Unsupported image format in native slimcv.io.imread (supported: BMP, Netpbm P2/P3/P5/P6, NPY): "
+            ("Unsupported image format in native slimcv.io.imread (supported: PNG, BMP, Netpbm P2/P3/P5/P6, NPY): "
              + fspath_str(fname)).c_str());
     }
 
@@ -334,17 +344,6 @@ void imsave_impl(nb::handle fname, nb::handle arr_obj, nb::handle /*plugin*/, bo
     auto arr = b::as_array(arr_obj);
     b::check_array_storage_with_buffers(arr);
     const std::string path_str = fspath_str(fname);
-    if (check_contrast) {
-        auto core = nb::module_::import_("slimcv._core");
-        nb::object low_obj = core.attr("exposure").attr("is_low_contrast")(arr);
-        const int is_low = PyObject_IsTrue(low_obj.ptr());
-        if (is_low < 0) throw nb::python_error();
-        if (is_low > 0) {
-            std::string msg = path_str + " is a low contrast image";
-            if (PyErr_WarnEx(PyExc_UserWarning, msg.c_str(), 1) < 0) throw nb::python_error();
-        }
-    }
-
     std::string fmt;
     if (plugin_args.contains("format") && !plugin_args["format"].is_none()) {
         fmt = ascii_lower(nb::cast<std::string>(plugin_args["format"]));
@@ -356,8 +355,39 @@ void imsave_impl(nb::handle fname, nb::handle arr_obj, nb::handle /*plugin*/, bo
         }
     }
 
+    // Reject oversized broadcast views before contrast or conversion can
+    // materialize them. The encoder also checks any palette expansion.
+    if (fmt == "png" && (!arr.size() || std::size_t(arr.size()) >
+                        b::png::max_image_bytes / (arr.dtype().num() == NPY_UINT16 ? 2 : 1)))
+        throw nb::value_error("Invalid or oversized PNG dimensions");
+
+    if (check_contrast) {
+        auto core = nb::module_::import_("slimcv._core");
+        nb::object low_obj = core.attr("exposure").attr("is_low_contrast")(arr);
+        const int is_low = PyObject_IsTrue(low_obj.ptr());
+        if (is_low < 0) throw nb::python_error();
+        if (is_low > 0) {
+            std::string msg = path_str + " is a low contrast image";
+            if (PyErr_WarnEx(PyExc_UserWarning, msg.c_str(), 1) < 0) throw nb::python_error();
+        }
+    }
+
     if (fmt == "npy") {
         nb::module_::import_("numpy").attr("save")(fname, arr, "allow_pickle"_a = false);
+        return;
+    }
+
+    if (fmt == "png") {
+        if (arr.dtype().num() != NPY_UINT8 && arr.dtype().num() != NPY_UINT16) {
+            if (plugin_args.contains("palette") && !plugin_args["palette"].is_none())
+                throw nb::value_error("PNG palette indices must be uint8");
+            auto util = nb::module_::import_("slimcv._core").attr("util");
+            arr = b::as_array(util.attr("img_as_ubyte")(arr));
+        }
+        const auto chunks = b::png::encode(arr, plugin_args);
+        auto file = nb::module_::import_("_io").attr("open")(fname, "wb");
+        file.attr("writelines")(chunks);
+        file.attr("close")();
         return;
     }
 
@@ -402,75 +432,167 @@ void imsave_impl(nb::handle fname, nb::handle arr_obj, nb::handle /*plugin*/, bo
     }
 
     throw nb::value_error(
-        ("Unsupported image format '" + fmt + "' in native slimcv.io.imsave (supported: bmp, pgm, ppm, pnm, npy)").c_str());
+        ("Unsupported image format '" + fmt + "' in native slimcv.io.imsave (supported: png, bmp, pgm, ppm, pnm, npy)").c_str());
 }
 
 b::array concatenate_images_impl(nb::handle ic) {
-    std::vector<b::array> inputs;
-    PyObject* ic_ptr = ic.ptr();
-    if (PyList_CheckExact(ic_ptr)) {
-        const Py_ssize_t n = PyList_GET_SIZE(ic_ptr);
-        inputs.reserve(static_cast<std::size_t>(n));
-        for (Py_ssize_t i = 0; i < n; ++i)
-            inputs.push_back(b::as_array(nb::handle(PyList_GET_ITEM(ic_ptr, i))));
-    } else if (PyTuple_CheckExact(ic_ptr)) {
-        const Py_ssize_t n = PyTuple_GET_SIZE(ic_ptr);
-        inputs.reserve(static_cast<std::size_t>(n));
-        for (Py_ssize_t i = 0; i < n; ++i)
-            inputs.push_back(b::as_array(nb::handle(PyTuple_GET_ITEM(ic_ptr, i))));
-    } else {
-        for (auto item : ic)
-            inputs.push_back(b::as_array(item));
+    // A batch is already one ndarray. Iterating would construct and validate
+    // a view per image. Keep 1-D iteration (NumPy scalars) on the normal path.
+    if (b::is_exact_ndarray(ic)) {
+        auto batch = nb::borrow<b::array>(ic);
+        if (batch.ndim() >= 2 && batch.shape(0) != 0) {
+            b::check_array_storage_with_buffers(batch);
+            if (batch.size() == 0)
+                return b::empty_c_array(batch.dtype(), batch.shape(), static_cast<int>(batch.ndim()));
+            return b::copy_array(batch);
+        }
     }
-    const Py_ssize_t count = static_cast<Py_ssize_t>(inputs.size());
+
+    struct Frame {
+        b::array image;
+        const char* data;
+        Py_ssize_t row_stride;
+    };
+    constexpr std::size_t kInlineFrames = 8;
+    Frame local[kInlineFrames];
+    std::vector<Frame> heap;
+    Frame* frames = local;
+    std::size_t count = 0;
+    if (PyList_CheckExact(ic.ptr()) || PyTuple_CheckExact(ic.ptr())) {
+        count = static_cast<std::size_t>(PySequence_Fast_GET_SIZE(ic.ptr()));
+        if (count > kInlineFrames) {
+            heap.resize(count);
+            frames = heap.data();
+        }
+        auto** items = PySequence_Fast_ITEMS(ic.ptr());
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!PyArray_Check(items[i])) {
+                // __array__ may mutate the original list. Snapshot only when
+                // conversion can call Python, never for ordinary ndarray lists.
+                auto snapshot = b::snapshot_sequence_tuple(ic, "expected a sequence of images");
+                for (; i < count; ++i)
+                    frames[i].image = b::as_array(nb::handle(PyTuple_GET_ITEM(snapshot.ptr(), i)));
+                break;
+            }
+            frames[i].image = nb::borrow<b::array>(items[i]);
+        }
+    } else {
+        for (auto item : ic) {
+            auto arr = b::as_array(item);
+            if (count < kInlineFrames) {
+                local[count].image = std::move(arr);
+            } else {
+                if (count == kInlineFrames) {
+                    heap.reserve(2 * kInlineFrames);
+                    for (auto& frame : local) heap.push_back({std::move(frame.image), nullptr, 0});
+                }
+                heap.push_back({std::move(arr), nullptr, 0});
+            }
+            ++count;
+        }
+        if (!heap.empty()) frames = heap.data();
+    }
     if (count == 0) throw nb::value_error("concatenate_images requires at least one image");
 
-    auto first = inputs[0];
+    const auto& first = frames[0].image;
     b::check_array_storage_with_buffers(first);
-    auto dt = first.dtype();
+    const auto dt = first.dtype();
     const int ndim = static_cast<int>(first.ndim());
-    std::vector<Py_ssize_t> item_shape(static_cast<std::size_t>(ndim));
-    for (int d = 0; d < ndim; ++d) item_shape[static_cast<std::size_t>(d)] = first.shape(d);
+    if (ndim >= b::numpy_max_rank)
+        throw nb::value_error("output exceeds maximum NumPy dimensions");
+    Py_ssize_t shape[b::numpy_max_rank];
+    shape[0] = static_cast<Py_ssize_t>(count);
+    std::copy_n(first.shape(), ndim, shape + 1);
 
-    struct FrameSpec {
-        const void* ptr;
-        const Py_ssize_t* shape;
-        const Py_ssize_t* strides;
-        bool contiguous;
-    };
-    std::vector<FrameSpec> specs;
-    specs.reserve(static_cast<std::size_t>(count));
-
-    for (Py_ssize_t i = 0; i < count; ++i) {
-        auto& arr = inputs[static_cast<std::size_t>(i)];
-        if (i > 0) b::check_array_storage_with_buffers(arr);
-        if (static_cast<int>(arr.ndim()) != ndim)
-            throw nb::value_error("all input arrays must have the same number of dimensions");
-        for (int d = 0; d < ndim; ++d) {
-            if (arr.shape(d) != item_shape[static_cast<std::size_t>(d)])
+    auto numeric = [](int type) { return type == NPY_BOOL || PyTypeNum_ISNUMBER(type); };
+    // Never byte-copy references or non-legacy dtypes with managed storage.
+    bool numpy_copy = !numeric(dt.num());
+    bool row_copy = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& frame = frames[i];
+        auto& image = frame.image;
+        if (i) {
+            b::check_array_storage_with_buffers(image);
+            if (image.ndim() != ndim)
+                throw nb::value_error("all input arrays must have the same number of dimensions");
+            if (!b::shapes_equal(image, shape + 1, ndim))
                 throw nb::value_error("all input arrays must have the same shape");
+            if (PyArray_DESCR(image.array_ptr()) != dt.descr()) {
+                // Numeric ndarray casts go directly into the destination. Keep
+                // custom astype and nonnumeric conversion semantics otherwise.
+                if (!b::is_exact_ndarray(image) || !numeric(dt.num()) || !numeric(PyArray_TYPE(image.array_ptr())))
+                    image = b::as_array(image.attr("astype")(dt));
+                numpy_copy = true;
+            }
         }
-        if (!arr.dtype().is(dt)) {
-            arr = b::as_array(arr.attr("astype")(dt));
+        if (numpy_copy) continue;
+        frame.data = static_cast<const char*>(image.data());
+        frame.row_stride = ndim ? image.strides(0) : 0;
+        if (!b::is_c_contiguous(image)) {
+            if (ndim < 2) {
+                numpy_copy = true;
+                continue;
+            }
+            auto block = dt.itemsize();
+            for (int d = ndim - 1; d > 0; --d) {
+                if (shape[d + 1] > 1 && image.strides(d) != block) {
+                    numpy_copy = true;
+                    break;
+                }
+                block *= shape[d + 1];
+            }
+            row_copy = true;
         }
-        specs.push_back({arr.data(), arr.shape(), arr.strides(), (arr.flags() & b::array::c_style) != 0});
     }
 
-    std::vector<Py_ssize_t> out_shape{count};
-    out_shape.insert(out_shape.end(), item_shape.begin(), item_shape.end());
-    auto out = b::empty_c_array(dt, out_shape.data(), static_cast<int>(out_shape.size()));
-    const auto frame_bytes = static_cast<std::size_t>(first.nbytes());
-    const auto item_size = static_cast<std::size_t>(dt.itemsize());
-    if (frame_bytes > 0) {
-        auto* dst = static_cast<char*>(out.mutable_data());
-        b::optional_gil_release release(frame_bytes * static_cast<std::size_t>(count) >= 65536);
-        for (Py_ssize_t i = 0; i < count; ++i) {
-            const auto& sp = specs[static_cast<std::size_t>(i)];
-            if (sp.contiguous) std::memcpy(dst, sp.ptr, frame_bytes);
-            else slimcv::io::copy_image(sp.ptr, dst, sp.shape, sp.strides, static_cast<std::size_t>(ndim), item_size);
-            dst += frame_bytes;
+    auto out = b::empty_c_array(dt, shape, ndim + 1);
+    const auto total = static_cast<std::size_t>(out.nbytes());
+    if (!total) return out;
+    const auto frame_bytes = total / count;
+    auto* dst = static_cast<char*>(out.mutable_data());
+    if (numpy_copy) {
+        // NumPy's strided transfer loops also perform the first-frame dtype
+        // cast (unsafe, as for astype) and own the reference-count protocol.
+        for (std::size_t i = 0; i < count; ++i) {
+            auto view = b::numpy_detail::wrap_array_view(
+                out, shape + 1, out.strides() + 1, ndim, dst + i * frame_bytes);
+            const auto& image = frames[i].image;
+            if (!b::shapes_equal(image, shape + 1, ndim))
+                throw nb::value_error("all input arrays must have the same shape");
+            b::check_array_storage_with_buffers(image);
+            if (PyArray_CopyInto(view.array_ptr(), image.array_ptr()) < 0) throw nb::python_error();
         }
+        return out;
     }
+
+    b::optional_gil_release release(total >= 65536);
+    const int workers = slimcv::detail::active_workers(total);
+    if (!row_copy && workers == 1) {
+        for (std::size_t i = 0; i < count; ++i)
+            std::memcpy(dst + i * frame_bytes, frames[i].data, frame_bytes);
+        return out;
+    }
+
+    // Partition even a single large frame. Dense runs copy in one call;
+    // reversed, padded, and broadcast rows require only one copy per row.
+    const auto units = row_copy ? static_cast<std::size_t>(shape[1]) : frame_bytes;
+    const auto unit_bytes = row_copy ? frame_bytes / units : 1;
+    slimcv::detail::partition(count * units, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+        while (begin < end) {
+            const auto& frame = frames[begin / units];
+            const auto off = begin % units;
+            const auto length = std::min(end - begin, units - off);
+            auto* target = dst + begin * unit_bytes;
+            if (!row_copy || frame.row_stride == static_cast<Py_ssize_t>(unit_bytes)) {
+                std::memcpy(target, frame.data + off * unit_bytes, length * unit_bytes);
+            } else {
+                for (std::size_t r = 0; r < length; ++r)
+                    std::memcpy(target + r * unit_bytes,
+                                frame.data + static_cast<Py_ssize_t>(off + r) * frame.row_stride, unit_bytes);
+            }
+            begin += length;
+        }
+    });
     return out;
 }
 
@@ -620,6 +742,18 @@ private:
     nb::object dtype_;
 };
 
+class ImreadCollectionWrapper {
+public:
+    explicit ImreadCollectionWrapper(nb::object imread_fn) : imread_fn_(std::move(imread_fn)) {}
+
+    ImageCollection operator()(nb::object load_pattern, bool conserve_memory = true) const {
+        return ImageCollection(std::move(load_pattern), conserve_memory, imread_fn_);
+    }
+
+private:
+    nb::object imread_fn_;
+};
+
 std::string read_text_source(nb::handle f) {
     if (nb::isinstance<nb::bytes>(f)) {
         auto b_obj = nb::borrow<nb::bytes>(f);
@@ -700,6 +834,10 @@ void bind_api_io(nb::module_& m) {
              "filename"_a, "conserve_memory"_a = true, "dtype"_a = nb::none(), "imread_kwargs"_a)
         .def_prop_ro("filename", &MultiImage::filename);
 
+    nb::class_<ImreadCollectionWrapper> wrapper(sub, "_ImreadCollectionWrapper");
+    wrapper.def("__call__", &ImreadCollectionWrapper::operator(),
+                "load_pattern"_a, "conserve_memory"_a = true);
+
     sub.def("imread", &imread_impl,
             "fname"_a, "as_gray"_a = false, "plugin"_a = nb::none(), "plugin_args"_a);
     sub.def("imsave", &imsave_impl,
@@ -712,22 +850,25 @@ void bind_api_io(nb::module_& m) {
             },
             "load_pattern"_a, "conserve_memory"_a = true, "plugin"_a = nb::none(), "plugin_args"_a);
     sub.def("imread_collection_wrapper",
-            [](nb::object imread_fn) {
-                return nb::cpp_function(
-                    [fn = std::move(imread_fn)](nb::object load_pattern, bool conserve_memory) {
-                        return ImageCollection(std::move(load_pattern), conserve_memory, fn);
-                    },
-                    "load_pattern"_a, "conserve_memory"_a = true);
+            [wrapper](nb::object imread_fn) -> nb::typed<nb::object, ImreadCollectionWrapper> {
+                // Construct in the known Python type's storage, without a C++ return-value lookup and move.
+                auto result = nb::inst_alloc(wrapper);
+                std::construct_at(nb::inst_ptr<ImreadCollectionWrapper>(result), std::move(imread_fn));
+                nb::inst_mark_ready(result);
+                return result;
             },
             "imread"_a);
     sub.def("load_sift", [](nb::handle f) { return load_features_impl(f, false); }, "f"_a);
     sub.def("load_surf", [](nb::handle f) { return load_features_impl(f, true); }, "f"_a);
 
-    nb::list stack;
-    sub.def("push", [stack](nb::object img) { stack.attr("append")(std::move(img)); }, "img"_a);
-    sub.def("pop", [stack]() -> nb::object {
-        if (stack.size() == 0) throw nb::index_error("pop from empty list");
-        return stack.attr("pop")();
+    // Both functions own the module-local stack and access it only with the GIL held.
+    auto stack = std::make_shared<std::vector<nb::object>>();
+    sub.def("push", [stack](nb::object img) { stack->push_back(std::move(img)); }, "img"_a);
+    sub.def("pop", [stack]() {
+        if (stack->empty()) throw nb::index_error("pop from empty list");
+        auto img = std::move(stack->back());
+        stack->pop_back();
+        return img;
     });
 
     sub.attr("__all__") = nb::make_tuple(

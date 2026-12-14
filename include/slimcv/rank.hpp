@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 namespace slimcv {
 enum class RankOperation { minimum=0,maximum=1,mean=2,sum=3,pop=4,gradient=5,median=6,modal=7,entropy=8,autolevel=9,equalize=10,enhance_contrast=11,threshold=12,geometric_mean=13,noise_filter=14,subtract_mean=15,windowed_histogram=16,autolevel_percentile=17,enhance_contrast_percentile=18,gradient_percentile=19,mean_percentile=20,pop_percentile=21,subtract_mean_percentile=22,threshold_percentile=23,sum_percentile=24,percentile=25,mean_bilateral=26,pop_bilateral=27,sum_bilateral=28,otsu=29,majority=30 };
 // Capabilities come from the linked implementation, not just a header version.
@@ -22,6 +23,31 @@ struct RankView {
     bool uint16=false,serial_alias=false;
 };
 void rank_filter_into(const RankView&,RankOperation);
+
+// Prepared C-order inputs of spatial rank 1..4 and disjoint output. All
+// four spans have that rank. Strides are bytes; only windowed_histogram has a
+// contiguous trailing vector. noise_filter omits the center without writing
+// the footprint. The caller owns the spans and the addressed storage.
+struct RankNDView {
+    const void* image=nullptr;
+    const std::uint8_t* mask=nullptr;
+    const std::uint8_t* footprint=nullptr;
+    void* output=nullptr;
+    std::span<const std::size_t> shape,footprint_shape;
+    std::span<const std::ptrdiff_t> center,output_strides;
+    PixelType output_type=PixelType::uint8;
+    std::size_t bins=256;
+    bool uint16=false;
+    std::size_t output_depth=1;
+};
+// Use the first footprint_shape.size() entries. Shifts are x for a line,
+// y/x for a plane, x/y/z for a volume (0/y/x for the two-shift families),
+// and 0/x/y/z for rank four.
+std::array<std::ptrdiff_t,4> rank_nd_center(std::span<const std::size_t> footprint_shape,
+    RankOperation,std::ptrdiff_t shift_x,std::ptrdiff_t shift_y,std::ptrdiff_t shift_z);
+void rank_nd_into(const RankNDView&,RankOperation,double p0=0.,double p1=1.,
+                  std::ptrdiff_t s0=0,std::ptrdiff_t s1=0);
+
 // rank-statistics-v1: disjoint prepared buffers only. The caller performs the
 // noise footprint copy/center-clear stage before constructing this view.
 std::uint32_t rank_statistics_capabilities() noexcept;

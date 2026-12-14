@@ -29,7 +29,7 @@ bool check_fallback_boolean_raw(const std::uint8_t* data,
 }
 
 nb::object skeletonize(const nb::handle& input, const nb::handle& method) {
-    if (!bindings::is_exact_ndarray(input) || !(method.is_none() || (PyUnicode_CheckExact(method.ptr())
+    if (!PyArray_Check(input.ptr()) || !(method.is_none() || (PyUnicode_Check(method.ptr())
             && PyUnicode_CompareWithASCIIString(method.ptr(), "zhang") == 0))) {
         return nb::none();
     }
@@ -43,7 +43,7 @@ nb::object skeletonize(const nb::handle& input, const nb::handle& method) {
         return nb::none();
     }
     try {
-        bindings::check_array_storage(image);
+        bindings::check_array_storage_with_buffers(image);
     } catch (const nanobind::builtin_exception& ) {
         throw nb::value_error("skeletonize requires bounded input storage");
     }
@@ -56,7 +56,7 @@ nb::object skeletonize(const nb::handle& input, const nb::handle& method) {
     const auto col_stride = image.strides(1);
     const auto* data = static_cast<const std::uint8_t*>(image.data());
 
-    if (!(image.flags() & slimcv::bindings::array::c_style) || rows > 512 || cols > 512) {
+    if (!(image.flags() & slimcv::bindings::array::c_style)) {
         if (boolean) {
             bool valid;
             {
@@ -88,7 +88,7 @@ nb::object skeletonize(const nb::handle& input, const nb::handle& method) {
     auto* out_ptr = reinterpret_cast<std::uint8_t*>(output.mutable_data());
     {
         bindings::optional_gil_release release(rows * cols >= 4096);
-        slimcv::detail::copy_skeletonize_zhang_rows(padded, rows, cols, out_ptr);
+        slimcv::detail::copy_planar_interior(padded, rows, cols, out_ptr);
     }
     return output;
 }

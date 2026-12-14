@@ -1,6 +1,16 @@
 #include "slimcv/image.hpp"
+#include "image_fused.hpp"
+#include "image_gaussian.hpp"
+#include "pipeline_rgb_rows.hpp"
 #include "simd.hpp"
 #include "execution.hpp"
+#ifdef __wasm_simd128__
+#include "wasm_image_gaussian.hpp"
+#endif
+#ifdef SLIMCV_AVX2
+#include "slimcv/pipeline_resources.hpp"
+#include <cfenv>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,6 +29,14 @@
 #endif
 
 namespace slimcv {
+#ifdef SLIMCV_AVX2
+namespace simd {
+bool gaussian_fold_safe(const double*, std::size_t);
+void convolve_known(const float* const*, float*, std::size_t, const double*, std::size_t, bool);
+void convolve_known(const double* const*, double*, std::size_t, const double*, std::size_t, bool);
+void convolve_known(const std::uint8_t* const*, double*, std::size_t, const double*, std::size_t, bool);
+}
+#endif
 namespace {
 std::atomic<int> workers{1};
 using detail::active_workers;
@@ -31,14 +49,6 @@ std::size_t checked_size(const void* p, std::size_t h, std::size_t w, std::size_
 }
 void check_output(const void* output) {
     if (!output) throw std::invalid_argument("output must be nonnull");
-}
-std::size_t boundary(std::ptrdiff_t x, std::size_t n, Border border) {
-    const auto size = static_cast<std::ptrdiff_t>(n);
-    if (border == Border::nearest) return static_cast<std::size_t>(std::clamp(x,std::ptrdiff_t{0},size-1));
-    const auto period = 2*size;
-    x %= period;
-    if (x < 0) x += period;
-    return static_cast<std::size_t>(x < size ? x : period-1-x);
 }
 template<class T> double sample(T value) { return double(value); }
 double sample(std::uint8_t value) { return double(value)/255.0; }
@@ -64,11 +74,11 @@ void gray_impl(const Input* rgb, Output* result, std::size_t h, std::size_t w) {
 // Accumulators remain in registers across taps. uint8 conversion is fused.
 template<class Input, class Output>
 void convolve(const Input* const* sources, Output* output, std::size_t n,
-              const double* kernel, std::size_t taps, bool vectorized) {
+              const double* kernel, std::size_t taps, bool vectorized, bool symmetric_fold) {
 #ifdef SLIMCV_AVX2
-    if (vectorized) { simd::convolve(sources,output,n,kernel,taps,1.0); return; }
+    if (vectorized) { simd::convolve_known(sources,output,n,kernel,taps,symmetric_fold); return; }
 #else
-    (void)vectorized;
+    (void)vectorized; (void)symmetric_fold;
 #endif
     for (std::size_t x = 0; x < n; ++x) {
         double sum = 0;
@@ -76,139 +86,363 @@ void convolve(const Input* const* sources, Output* output, std::size_t n,
         output[x] = Output(sum);
     }
 }
+
+template<class Input>
+bool gaussian_fold(const Input* image, std::size_t count, std::size_t w, bool vectorized, bool proven) {
+#ifdef SLIMCV_AVX2
+    if constexpr (std::is_same_v<Input,double>) {
+        if (vectorized && !proven && w >= 8) return simd::gaussian_fold_safe(image,count);
+    }
+#else
+    (void)image; (void)count; (void)w; (void)vectorized; (void)proven;
+#endif
+    return true;
+}
+
+// The horizontal vector grid starts at the radius. Neither the borders nor
+// the final partial vector may fold, even with a padded intermediate row.
+template<class Output>
+struct GaussianHorizontal {
+    std::size_t w, r;
+    const double* kernel;
+    bool vectorized, fold_safe;
+
+    void shifts(const Output* row, const Output** sources) const {
+        if (w > 2*r)
+            for (std::size_t k = 0; k <= 2*r; ++k) sources[k] = row+k;
+    }
+    template<class Column>
+    void operator()(const Output* row, Output* output, const Output* const* sources, Column column) const {
+        const auto radius = static_cast<std::ptrdiff_t>(r);
+        const auto left = std::min(r,w), right = w > r ? w-r : 0;
+        if (left < right) convolve(sources,output+left,right-left,kernel,2*r+1,vectorized,fold_safe);
+        auto border_pixel = [&](std::size_t x) {
+            double value = 0;
+            for (std::ptrdiff_t k = -radius; k <= radius; ++k)
+                value += row[column(static_cast<std::ptrdiff_t>(x)+k)]*kernel[static_cast<std::size_t>(k+radius)];
+            output[x] = Output(value);
+        };
+        for (std::size_t x = 0; x < left; ++x) border_pixel(x);
+        for (auto x = std::max(left,right); x < w; ++x) border_pixel(x);
+    }
+};
+
 template<class Input, class Output>
 void gaussian_impl(const Input* image, Output* result, std::size_t h, std::size_t w,
-                   double sigma, Border border, double truncate, double scale) {
+                   std::size_t first, std::size_t last, double sigma, Border border, double truncate,
+                   double scale, bool fold_proven = false, const double* kernel = nullptr, int* team = nullptr) {
     const auto count = checked_size(image,h,w);
     check_output(result);
-    const int threads = active_workers(count);
-    if (border != Border::nearest && border != Border::reflect) throw std::invalid_argument("unsupported border mode");
-    if (!std::isfinite(sigma) || sigma < 0 || !std::isfinite(truncate) || truncate < 0)
-        throw std::invalid_argument("sigma and truncate must be finite and nonnegative");
-    const double radius_value = sigma <= 1e-15 ? 0 : std::floor(sigma*truncate+0.5);
-    if (!std::isfinite(radius_value) || radius_value > 100000)
-        throw std::invalid_argument("Gaussian radius exceeds the supported limit (100000)");
-    const auto radius = static_cast<std::ptrdiff_t>(radius_value);
+    const auto rows = last-first, pixels = rows*w;
+    const auto radius = static_cast<std::ptrdiff_t>(detail::image_gaussian_radius(sigma,border,truncate));
     if (radius == 0) {
-        partition(count,threads,[&](auto begin, auto end, auto) {
-            for (auto i = begin; i < end; ++i) result[i] = Output(double(image[i])*scale);
+        const auto* src = image+first*w;
+        partition(pixels,active_workers(pixels),[&](auto begin, auto end, auto) {
+            for (auto i = begin; i < end; ++i) result[i] = Output(double(src[i])*scale);
         });
         return;
     }
-    const auto taps = static_cast<std::size_t>(2*radius+1);
-    std::vector<double> kernel(taps);
-    double sum = 0;
-    for (std::ptrdiff_t k = -radius; k <= radius; ++k) {
-        const double v = std::exp(-0.5*(double(k)/sigma)*(double(k)/sigma));
-        kernel[static_cast<std::size_t>(k+radius)] = v;
-        sum += v;
+    // Match the whole-image planner's minimum work per owner. An explicit
+    // sub-cutoff team has already been sized by its two-pass tap count.
+    constexpr std::size_t worker_grain = 8192;
+    const int limit = team ? std::min(*team,detail::worker_limit()) : active_workers(pixels);
+    const auto jobs = !team && limit > 1 ? std::min(rows,pixels/worker_grain) : rows;
+    const auto threads = static_cast<int>(std::min(jobs,static_cast<std::size_t>(limit)));
+    const auto split_rows = [&](auto body) {
+        partition(rows,threads,[&](auto begin, auto end, auto id) {
+            // Only the last nonempty range writes, even if the runtime shrinks
+            // the team. On exceptional replay report the final row owners.
+            if (team && begin != end && end == rows) *team = static_cast<int>(id+1);
+            body(begin,end,id);
+        });
+    };
+    const auto r = static_cast<std::size_t>(radius);
+    const auto taps = 2*r+1;
+    constexpr std::size_t local_radius = detail::gaussian_local_radius, local_taps = 2*local_radius+1;
+    double local_kernel[local_taps], local_scaled[local_taps];
+    std::unique_ptr<double[]> generated, scaled;
+    auto coefficients = [&](double* local, std::unique_ptr<double[]>& heap) {
+        if (taps <= local_taps) return local;
+        heap = std::make_unique_for_overwrite<double[]>(taps);
+        return heap.get();
+    };
+    if (!kernel) {
+        auto* weights = coefficients(local_kernel,generated);
+        detail::gaussian_kernel(weights,r,sigma);
+        kernel = weights;
     }
-    for (auto& v : kernel) v /= sum;
-    std::vector<double> scaled_kernel;
+    const auto* vertical_kernel = kernel;
     if (scale != 1.0) {
-        scaled_kernel = kernel;
-        for (auto& weight : scaled_kernel) weight *= scale;
+        auto* weights = coefficients(local_scaled,scaled);
+        for (std::size_t k = 0; k < taps; ++k) weights[k] = kernel[k]*scale;
+        vertical_kernel = weights;
     }
-    const auto* vertical_kernel = scaled_kernel.empty() ? kernel.data() : scaled_kernel.data();
     const bool vectorized = has_avx2();
-    const auto left = std::min(static_cast<std::size_t>(radius),w);
-    const auto right = w > static_cast<std::size_t>(radius) ? w-static_cast<std::size_t>(radius) : 0;
+    const bool fold_safe = gaussian_fold(image,count,w,vectorized,fold_proven);
+    const GaussianHorizontal<Output> horizontal{w,r,kernel,vectorized,fold_safe};
     const auto input_address = reinterpret_cast<std::uintptr_t>(image);
     const auto output_address = reinterpret_cast<std::uintptr_t>(result);
     const bool overlaps = input_address <= output_address
         ? output_address-input_address < count*sizeof(Input)
-        : input_address-output_address < count*sizeof(Output);
+        : input_address-output_address < pixels*sizeof(Output);
+
+#ifdef SLIMCV_AVX2
+    if constexpr (std::is_same_v<Input,float>) {
+        // On wide, short images a worker can spend more rows filling the
+        // widened ring than filtering. Use the ordinary row kernel instead.
+        if (vectorized && !overlaps && detail::gaussian_band_shape(rows,w,r) &&
+            rows >= 2*r*static_cast<std::size_t>(threads)) {
+            std::atomic<bool> replay{false};
+#ifdef _OPENMP
+            std::atomic<std::size_t> next{0};
+#endif
+            split_rows([&](auto begin, auto end, [[maybe_unused]] auto id) {
+                if (!pipeline::resource::standard_fp()) {
+                    replay.store(true,std::memory_order_relaxed);
+                    return;
+                }
+                const auto run = [&](std::size_t from, std::size_t to) {
+                    // Keep the nine-tap vertical pairs intact at every cut.
+                    // Only the last owner can have a single row left over.
+                    if (r == 4) {
+                        from -= from%2;
+                        if (to != rows) to -= to%2;
+                    }
+                    if (!simd::gaussian_band(image,result+from*w,h,w,first+from,to-from,kernel,r,border))
+                        replay.store(true,std::memory_order_relaxed);
+                };
+#ifdef _OPENMP
+                // Wide strips already restart the SIMD ring every 64 rows.
+                // Distribute whole waves across the actual team, reserving
+                // one band per owner before sharing the rest. Narrow strips
+                // keep their ring for the entire contiguous worker range.
+                constexpr std::size_t band = 64;
+                if (threads > 1 && pixels >= detail::parallel_min && w >= 4*worker_grain/band) {
+                    const auto owners = static_cast<std::size_t>(omp_get_num_threads());
+                    if (owners > 1 && rows >= 2*band*owners) {
+                        const auto bands = owners*(1+(rows-1)/(owners*band));
+                        const auto length = rows/bands, extra = rows%bands;
+                        auto i = id;
+                        while (i < bands && !replay.load(std::memory_order_relaxed)) {
+                            const auto from = i*length+std::min(i,extra);
+                            run(from,from+length+(i < extra));
+                            i = owners+next.fetch_add(1,std::memory_order_relaxed);
+                        }
+                        return;
+                    }
+                }
+#endif
+                run(begin,end);
+            });
+            // The original scalar borders and vector loops determine which
+            // NaN payload wins. An exceptional input can occur in any strip.
+            if (!replay.load(std::memory_order_relaxed)) return;
+        }
+    }
+#endif
+#ifdef __wasm_simd128__
+    if constexpr (std::is_same_v<Input,float>) {
+        if (!overlaps && detail::wasm_gaussian::eligible(image,h,w,first,last,r)) {
+            split_rows([&](auto begin, auto end, auto) {
+                detail::wasm_gaussian::band(image,result+begin*w,h,w,first+begin,end-begin,kernel,r,border);
+            });
+            return;
+        }
+    }
+#endif
+    auto vertical = [&](std::size_t y, Output* row, const Input** sources) {
+        const auto center = static_cast<std::ptrdiff_t>(first+y);
+        for (std::ptrdiff_t k = -radius; k <= radius; ++k)
+            sources[static_cast<std::size_t>(k+radius)] = image+detail::gaussian_boundary(center+k,h,border)*w;
+        convolve(sources,row,w,vertical_kernel,taps,vectorized,fold_safe);
+    };
+    // One private padded row and its pointer tables in 4 KiB per worker.
+    // Adjacent vertical windows share all but one source in a strip.
+    constexpr std::size_t strip = 32, source_rows = strip+2*local_radius;
+    constexpr std::size_t storage = (4096-source_rows*sizeof(const Input*)-local_taps*sizeof(const Output*))/sizeof(Output);
+    if (!overlaps && taps <= local_taps && w+2*r <= storage) {
+        split_rows([&](auto begin, auto end, auto) {
+            std::array<const Input*, source_rows> vertical_sources;
+            std::array<const Output*, local_taps> horizontal_sources;
+            Output padded[storage];
+            auto* row = padded+r;
+            auto* tail = row+w;
+            horizontal.shifts(row,horizontal_sources.data());
+            while (begin < end) {
+                const auto length = std::min(strip,end-begin);
+                const auto top = static_cast<std::ptrdiff_t>(first+begin)-radius;
+                for (std::size_t k = 0; k < length+2*r; ++k)
+                    vertical_sources[k] = image+detail::gaussian_boundary(top+static_cast<std::ptrdiff_t>(k),h,border)*w;
+                for (std::size_t i = 0; i < length; ++i) {
+                    convolve(vertical_sources.data()+i,row,w,vertical_kernel,taps,vectorized,fold_safe);
+                    if (border == Border::nearest) {
+                        std::fill_n(padded,r,row[0]);
+                        std::fill_n(tail,r,tail[-1]);
+                    } else {
+                        // Expand outwards so repeated reflections can use the opposite halo.
+                        for (std::ptrdiff_t k = 0; k < radius; ++k) {
+                            row[-1-k] = row[k];
+                            tail[k] = tail[-1-k];
+                        }
+                    }
+                    horizontal(row,result+(begin+i)*w,horizontal_sources.data(),[](std::ptrdiff_t x) { return x; });
+                }
+                begin += length;
+            }
+        });
+        return;
+    }
 
     struct RowScratch {
         std::vector<const Input*> vertical;
         std::vector<const Output*> horizontal;
         std::unique_ptr<Output[]> row;
     };
-    std::vector<RowScratch> scratch(std::min(h,static_cast<std::size_t>(threads)));
+    std::vector<RowScratch> scratch(static_cast<std::size_t>(threads));
     for (auto& worker : scratch) {
         worker.vertical.resize(taps);
-        if (left < right) worker.horizontal.resize(taps);
+        if (w > 2*r) worker.horizontal.resize(taps);
         // Every pixel is assigned before use; no redundant zero initialization.
         if (!overlaps) worker.row.reset(new Output[w]);
     }
-    auto vertical = [&](std::size_t y, Output* row, const Input** sources) {
-        for (std::ptrdiff_t k = -radius; k <= radius; ++k)
-            sources[static_cast<std::size_t>(k+radius)] = image+boundary(static_cast<std::ptrdiff_t>(y)+k,h,border)*w;
-        convolve(sources,row,w,vertical_kernel,taps,vectorized);
-    };
-    auto horizontal = [&](const Output* row, Output* output, const Output** sources) {
-        if (left < right) {
-            for (std::ptrdiff_t k = -radius; k <= radius; ++k)
-                sources[static_cast<std::size_t>(k+radius)] = row+static_cast<std::ptrdiff_t>(left)+k;
-            convolve(sources,output+left,right-left,kernel.data(),taps,vectorized);
-        }
-        auto border_pixel = [&](std::size_t x) {
-            double value = 0;
-            for (std::ptrdiff_t k = -radius; k <= radius; ++k)
-                value += row[boundary(static_cast<std::ptrdiff_t>(x)+k,w,border)]*kernel[static_cast<std::size_t>(k+radius)];
-            output[x] = Output(value);
-        };
-        for (std::size_t x = 0; x < left; ++x) border_pixel(x);
-        for (auto x = std::max(left,right); x < w; ++x) border_pixel(x);
-    };
+    auto column = [&](std::ptrdiff_t x) { return detail::gaussian_boundary(x,w,border); };
     if (overlaps) {
         // Finish reading the input before any output writes can overwrite it.
-        std::unique_ptr<Output[]> temp(new Output[count]);
-        partition(h,threads,[&](auto begin, auto end, auto id) {
+        std::unique_ptr<Output[]> temp(new Output[pixels]);
+        split_rows([&](auto begin, auto end, auto id) {
             for (auto y = begin; y < end; ++y) vertical(y,temp.get()+y*w,scratch[id].vertical.data());
         });
-        partition(h,threads,[&](auto begin, auto end, auto id) {
-            for (auto y = begin; y < end; ++y) horizontal(temp.get()+y*w,result+y*w,scratch[id].horizontal.data());
+        split_rows([&](auto begin, auto end, auto id) {
+            for (auto y = begin; y < end; ++y) {
+                const auto* row = temp.get()+y*w;
+                horizontal.shifts(row,scratch[id].horizontal.data());
+                horizontal(row,result+y*w,scratch[id].horizontal.data(),column);
+            }
         });
     } else {
-        partition(h,threads,[&](auto begin, auto end, auto id) {
+        split_rows([&](auto begin, auto end, auto id) {
             if (begin == end) return;
             auto& worker = scratch[id];
+            horizontal.shifts(worker.row.get(),worker.horizontal.data());
             for (auto y = begin; y < end; ++y) {
                 vertical(y,worker.row.get(),worker.vertical.data());
-                horizontal(worker.row.get(),result+y*w,worker.horizontal.data());
+                horizontal(worker.row.get(),result+y*w,worker.horizontal.data(),column);
             }
         });
     }
 }
-template<class Input, class Output>
-void sobel_impl(const Input* image, Output* result, std::size_t h, std::size_t w,
-                EdgeFilter filter = EdgeFilter::sobel, int axis = -1) {
-    const auto count = checked_size(image,h,w);
+std::pair<double,double> gradient_weights(EdgeFilter f) {
+    switch (f) {
+    case EdgeFilter::sobel: return {0.25,0.5};
+    case EdgeFilter::prewitt: return {1.0/3.0,1.0/3.0};
+    case EdgeFilter::scharr: return {3.0/16.0,10.0/16.0};
+    default: throw std::invalid_argument("unsupported edge filter");
+    }
+}
+
+// The SDK and the rotating Gaussian window use the same scalar endpoints,
+// vector grid and rounded magnitude, including unordered comparisons.
+struct GradientRow {
+    std::size_t w, left, right;
+    int axis;
+    bool vectorized;
+    double outer, center, threshold, outer2, center2, threshold2;
+
+    template<bool paired, class Input, class Target>
+    void apply(const Input* top, const Input* mid, const Input* bot, Target* output, std::uint8_t* sibling) const {
+        using Output = std::conditional_t<std::is_same_v<Input,std::uint8_t>,double,Input>;
+        constexpr bool compare = std::is_same_v<Target,std::uint8_t>;
+        auto pixel = [&](std::size_t x) {
+            const auto l = x ? x-1 : 0, r = x+1 < w ? x+1 : x;
+            const auto tl = Output(sample(top[l])), tr = Output(sample(top[r]));
+            const auto bl = Output(sample(bot[l])), br = Output(sample(bot[r]));
+            const auto tx = tr-tl, mx = Output(sample(mid[r]))-Output(sample(mid[l])), bx = br-bl;
+            const auto ly = bl-tl, my = Output(sample(bot[x]))-Output(sample(top[x])), ry = br-tr;
+            const auto value = [&](Output q, Output k) {
+                const Output dx = tx*q + mx*k + bx*q, dy = ly*q + my*k + ry*q;
+                return axis == 0 ? dy : axis == 1 ? dx : std::sqrt(dx*dx+dy*dy)/Output(std::sqrt(2.0));
+            };
+            if constexpr (compare) {
+                const auto greater = [&](double v, double t) { return vectorized ? std::isgreater(v,t) : v > t; };
+                output[x] = greater(value(Output(outer),Output(center)),threshold);
+                if constexpr (paired)
+                    sibling[x] = greater(value(Output(outer2),Output(center2)),threshold2);
+            } else output[x] = value(Output(outer),Output(center));
+        };
+        auto tail = left;
+        if (!tail) pixel(tail++);
+#ifdef SLIMCV_AVX2
+        if (vectorized) {
+            if constexpr (compare)
+                tail = simd::gradient_greater(top,mid,bot,tail,std::min(right,w-1),
+                    {output,outer,center,threshold},{sibling,outer2,center2,threshold2});
+            else tail = simd::gradient(top,mid,bot,output,w,outer,center,axis);
+        }
+#endif
+        for (auto x = tail; x < right; ++x) pixel(x);
+    }
+};
+
+template<bool paired = false, class Input, class Target>
+void sobel_impl(const Input* image, Target* result, std::size_t h, std::size_t w,
+                std::size_t first, std::size_t last, EdgeFilter filter = EdgeFilter::sobel,
+                int axis = -1, double threshold = 0, std::size_t left = 0, std::size_t right = 0,
+                detail::GradientMask other = {}) {
+    [[maybe_unused]] constexpr bool compare = std::is_same_v<Target,std::uint8_t>;
+    checked_size(image,h,w);
     check_output(result);
     if (axis < -1 || axis > 1) throw std::invalid_argument("axis must be -1, 0, or 1");
-    double outer, center;
-    switch (filter) {
-        case EdgeFilter::sobel: outer = 0.25; center = 0.5; break;
-        case EdgeFilter::prewitt: outer = center = 1.0/3.0; break;
-        case EdgeFilter::scharr: outer = 3.0/16.0; center = 10.0/16.0; break;
-        default: throw std::invalid_argument("unsupported edge filter");
-    }
+    const auto [outer,center] = gradient_weights(filter);
+    const auto [outer2,center2] = paired ? gradient_weights(other.filter) : std::pair<double,double>{};
+    if constexpr (!paired) right = w;
     const bool vectorized = has_avx2();
-    partition(h,active_workers(count),[&](auto begin, auto end, auto) {
-        for (auto y = begin; y < end; ++y) {
+    const GradientRow render{w,left,right,axis,vectorized,outer,center,threshold,outer2,center2,other.threshold};
+    const auto rows = last-first;
+    const int threads = active_workers(rows*(right-left));
+    const auto row_kernel = [&](auto begin, auto end, auto) {
+        for (auto y = first+begin; y < first+end; ++y) {
             const auto* top = image+(y ? y-1 : 0)*w;
             const auto* mid = image+y*w;
             const auto* bot = image+(y+1 < h ? y+1 : y)*w;
-            auto* output = result+y*w;
-            auto pixel = [&](std::size_t x) {
-                const auto l = x ? x-1 : 0, r = x+1 < w ? x+1 : x;
-                const auto tl = Output(sample(top[l])), tr = Output(sample(top[r]));
-                const auto bl = Output(sample(bot[l])), br = Output(sample(bot[r]));
-                const Output dx = (tr-tl)*Output(outer)+(Output(sample(mid[r]))-Output(sample(mid[l])))*Output(center)+(br-bl)*Output(outer);
-                const Output dy = (bl-tl)*Output(outer)+(Output(sample(bot[x]))-Output(sample(top[x])))*Output(center)+(br-tr)*Output(outer);
-                output[x] = axis == 0 ? dy : axis == 1 ? dx : std::sqrt(dx*dx+dy*dy)/Output(std::sqrt(2.0));
-            };
-            pixel(0);
-            std::size_t tail = 1;
-#ifdef SLIMCV_AVX2
-            if (vectorized) tail = simd::gradient(top,mid,bot,output,w,outer,center,axis);
-#else
-            (void)vectorized;
-#endif
-            for (auto x = tail; x < w; ++x) pixel(x);
+            auto* output = result+(y-first)*w;
+            auto* sibling = paired ? other.dst+(y-first)*w : nullptr;
+            render.apply<paired>(top,mid,bot,output,sibling);
         }
-    });
+    };
+#ifdef SLIMCV_AVX2
+    if constexpr (std::is_same_v<Input,float>) {
+        // Dispatch the full-width magnitude once. A reused worker can have a
+        // different FP environment, so keep that check inside its partition.
+        if (vectorized && axis == -1 && !left && right == w && w > 8 && rows >= 2) {
+            partition(rows,threads,[&](auto begin, auto end, auto id) {
+                if (end-begin >= 2 && pipeline::resource::standard_fp()) {
+                    if constexpr (compare) {
+                        // A nonzero finite squared norm has a normal root and
+                        // quotient. Keep both operations until the only flag
+                        // they could raise is already sticky on this worker.
+                        while (end-begin >= 2 && !std::fetestexcept(FE_INEXACT)) {
+                            row_kernel(begin,begin+1,id);
+                            ++begin;
+                        }
+                        if (end-begin >= 2) {
+                            const simd::EdgeMask a{result+begin*w,outer,center,threshold};
+                            if constexpr (paired)
+                                begin += simd::gradient_mask_pairs(image,h,w,first+begin,end-begin,a,
+                                    {other.dst+begin*w,outer2,center2,other.threshold});
+                            else
+                                begin += simd::gradient_mask_pairs(image,h,w,first+begin,end-begin,a);
+                        }
+                    } else {
+                        begin += simd::gradient_pairs(image,result+begin*w,h,w,first+begin,end-begin,outer,center);
+                    }
+                }
+                if (begin != end) row_kernel(begin,end,id);
+            });
+            return;
+        }
+    }
+#endif
+    partition(rows,threads,row_kernel);
 }
 using Histogram = std::array<std::uint64_t,256>;
 void histogram(const std::uint8_t* data, std::size_t n, Histogram& output) {
@@ -271,15 +505,170 @@ bool has_avx2() {
 template<class T> void rgb2gray_into(const T* p, T* out, std::size_t h, std::size_t w) { gray_impl(p,out,h,w); }
 void rgb2gray_into(const std::uint8_t* p, double* out, std::size_t h, std::size_t w) { gray_impl(p,out,h,w); }
 template<class T> void gaussian_into(const T* p, T* out, std::size_t h, std::size_t w, double s, Border b, double t) {
-    gaussian_impl(p,out,h,w,s,b,t,1.0);
+    gaussian_impl(p,out,h,w,0,h,s,b,t,1.0);
 }
 void gaussian_into(const std::uint8_t* p, double* out, std::size_t h, std::size_t w, double s, Border b, double t, bool preserve) {
-    gaussian_impl(p,out,h,w,s,b,t,preserve ? 1.0 : 1.0/255.0);
+    gaussian_impl(p,out,h,w,0,h,s,b,t,preserve ? 1.0 : 1.0/255.0);
 }
-template<class T> void sobel_into(const T* p, T* out, std::size_t h, std::size_t w) { sobel_impl(p,out,h,w); }
-void sobel_into(const std::uint8_t* p, double* out, std::size_t h, std::size_t w) { sobel_impl(p,out,h,w); }
-template<class T> void gradient_into(const T* p, T* out, std::size_t h, std::size_t w, EdgeFilter f, int axis) { sobel_impl(p,out,h,w,f,axis); }
-void gradient_into(const std::uint8_t* p, double* out, std::size_t h, std::size_t w, EdgeFilter f, int axis) { sobel_impl(p,out,h,w,f,axis); }
+template<class T> void sobel_into(const T* p, T* out, std::size_t h, std::size_t w) { sobel_impl(p,out,h,w,0,h); }
+void sobel_into(const std::uint8_t* p, double* out, std::size_t h, std::size_t w) { sobel_impl(p,out,h,w,0,h); }
+template<class T> void gradient_into(const T* p, T* out, std::size_t h, std::size_t w, EdgeFilter f, int axis) { sobel_impl(p,out,h,w,0,h,f,axis); }
+void gradient_into(const std::uint8_t* p, double* out, std::size_t h, std::size_t w, EdgeFilter f, int axis) { sobel_impl(p,out,h,w,0,h,f,axis); }
+namespace detail {
+template<class Input>
+void GaussianMaskStrip::run(const Input* src, std::byte* scratch, std::size_t stride, int workers) const {
+    constexpr bool rgb = std::is_same_v<Input,std::uint8_t>;
+    using T = std::conditional_t<rgb,double,Input>;
+    constexpr std::size_t max_taps = 2*max_radius+1;
+    const auto taps = 2*radius+1;
+    const bool avx = has_avx2();
+    // A byte RGB dot product is always bounded. For double input a single
+    // exceptional value anywhere changes both passes of every band.
+    const bool fold = gaussian_fold(src,h*w,w,avx,rgb);
+    const GaussianHorizontal<T> horizontal{w,radius,kernel,avx,fold};
+    struct Group {
+        GradientMask a, b;
+        GradientRow render;
+    };
+    std::array<Group,3> groups;
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < filters.size();) {
+        const auto a = filters[i++];
+        const auto b = a.dst && i < filters.size() && filters[i].dst ? filters[i++] : GradientMask{};
+        const auto [outer,center] = gradient_weights(a.filter);
+        const auto [outer2,center2] = b.dst ? gradient_weights(b.filter) : std::pair<double,double>{};
+        groups[count++] = {a,b,{w,0,w,-1,avx,outer,center,a.threshold,outer2,center2,b.threshold}};
+    }
+    partition(h,workers,[&](std::size_t first, std::size_t last, std::size_t id) {
+        WorkerScope serial(1);
+        auto* gray = reinterpret_cast<T*>(scratch+id*stride);
+        auto* row = gray+(rgb ? taps*w : 0);
+        const auto emit = [&](const Group& g, const T* top, const T* mid, const T* bot, std::size_t y) {
+            if (g.b.dst) g.render.template apply<true>(top,mid,bot,g.a.dst+y*w,g.b.dst+y*w);
+            else if (g.a.dst) g.render.template apply<false>(top,mid,bot,g.a.dst+y*w,nullptr);
+            else {
+                g.render.template apply<false>(top,mid,bot,row,nullptr);
+                project(context,g.a.filter,y,row);
+            }
+        };
+#ifdef SLIMCV_AVX2
+        if constexpr (std::is_same_v<Input,float>) {
+            const auto capacity = stride/(w*sizeof(float));
+            if (avx && capacity >= min_band+2 && gaussian_band_shape(h,w,radius) && pipeline::resource::standard_fp()) {
+                // Preserve the last two rounded rows across bands. The first
+                // row of scratch is needed only for a shared magnitude.
+                const std::size_t shared = !filters.back().dst;
+                auto* blurred = row+shared*w;
+                const auto block = (capacity-2-shared)/4*4;
+                std::size_t kept = 0;
+                while (first < last) {
+                    const auto rows = std::min(block,last-first);
+                    const std::size_t above = first != 0;
+                    const auto length = above+rows+(first+rows < h);
+                    if (length > kept && !simd::gaussian_band(src,blurred+kept*w,h,w,first-above+kept,
+                                                             length-kept,kernel,radius,border))
+                        break; // No output from this band yet. Resume with SDK borders and tap order.
+                    for (std::size_t k = 0; k < count; ++k) {
+                        const auto& g = groups[k];
+                        std::size_t done = 0;
+                        if (g.a.dst && rows >= 2 && std::fetestexcept(FE_INEXACT)) {
+                            const auto& r = g.render;
+                            const simd::EdgeMask a{g.a.dst+first*w,r.outer,r.center,r.threshold};
+                            done = g.b.dst
+                                ? simd::gradient_mask_pairs(blurred,length,w,above,rows,a,
+                                    {g.b.dst+first*w,r.outer2,r.center2,r.threshold2})
+                                : simd::gradient_mask_pairs(blurred,length,w,above,rows,a);
+                        }
+                        for (auto i = done; i < rows; ++i) {
+                            const auto y = above+i;
+                            const auto* mid = blurred+y*w;
+                            emit(g,y ? mid-w : mid,mid,y+1 < length ? mid+w : mid,first+i);
+                        }
+                    }
+                    first += rows;
+                    if (first == last) return;
+                    std::copy_n(blurred+(above+rows-1)*w,2*w,blurred);
+                    kept = 2;
+                }
+            }
+        }
+#endif
+        auto* top = row+w;
+        auto* mid = top+w;
+        auto* bot = mid+w;
+        const auto begin = first ? first-1 : 0;
+        const auto origin = begin > radius ? begin-radius : 0;
+        if constexpr (rgb)
+            gray_impl(src+3*origin*w,gray,std::min(h,begin+radius+1)-origin,w);
+        const auto source = [&](std::size_t y) -> const T* {
+            if constexpr (rgb) return gray+((y-origin)%taps)*w;
+            else return src+y*w;
+        };
+
+        // Duplicate only pointers to make the sliding tap window contiguous.
+        const T* window[2*max_taps];
+        const T* shifts[max_taps];
+        horizontal.shifts(row,shifts);
+        for (std::size_t k = 0; k < taps; ++k) {
+            const auto y = static_cast<std::ptrdiff_t>(begin+k)-static_cast<std::ptrdiff_t>(radius);
+            window[k] = window[k+taps] = source(gaussian_boundary(y,h,border));
+        }
+        std::size_t head = 0;
+        const auto blur = [&](std::size_t y, T* dst) {
+            if (y != begin) {
+                const auto next = y+radius;
+                if constexpr (rgb)
+                    if (next < h) gray_impl(src+3*next*w,gray+((next-origin)%taps)*w,1,w);
+                window[head] = window[head+taps] = source(next < h ? next : gaussian_boundary(next,h,border));
+                if (++head == taps) head = 0;
+            }
+            convolve(window+head,row,w,kernel,taps,avx,fold);
+            horizontal(row,dst,shifts,[&](std::ptrdiff_t x) { return gaussian_boundary(x,w,border); });
+        };
+        if (first) blur(first-1,top);
+        blur(first,mid);
+        for (auto y = first; y < last; ++y) {
+            if (y+1 < h) blur(y+1,bot);
+            const auto* above = y ? top : mid;
+            const auto* below = y+1 < h ? bot : mid;
+            for (std::size_t k = 0; k < count; ++k) emit(groups[k],above,mid,below,y);
+            std::swap(top,mid);
+            std::swap(mid,bot);
+        }
+    });
+}
+template void GaussianMaskStrip::run(const float*,std::byte*,std::size_t,int) const;
+template void GaussianMaskStrip::run(const double*,std::byte*,std::size_t,int) const;
+template void GaussianMaskStrip::run(const std::uint8_t*,std::byte*,std::size_t,int) const;
+
+template<class T>
+void gaussian_rows_into(const T* src, T* dst, std::size_t h, std::size_t w,
+                        std::size_t first, std::size_t last, double sigma, Border border,
+                        double truncate, bool fold_proven, const double* kernel, int* team) {
+    gaussian_impl(src,dst,h,w,first,last,sigma,border,truncate,1.0,fold_proven,kernel,team);
+}
+void gaussian_rows_into(const std::uint8_t* src, double* dst, std::size_t h, std::size_t w,
+                        std::size_t first, std::size_t last, double sigma, Border border,
+                        double truncate, bool fold_proven, const double* kernel, int* team) {
+    gaussian_impl(src,dst,h,w,first,last,sigma,border,truncate,1.0/255.0,fold_proven,kernel,team);
+}
+template<class T>
+void gradient_greater_into(const T* src, std::uint8_t* dst, std::size_t h, std::size_t w,
+                           std::size_t first, std::size_t last, EdgeFilter filter, double threshold) {
+    sobel_impl(src,dst,h,w,first,last,filter,-1,threshold);
+}
+template<class T>
+void gradient_masks_into(const T* src, std::size_t h, std::size_t w, std::size_t first, std::size_t last,
+                         std::size_t left, std::size_t right, GradientMask a, GradientMask b) {
+    sobel_impl<true>(src,a.dst,h,w,first,last,a.filter,-1,a.threshold,left,right,b);
+}
+template void gaussian_rows_into(const float*,float*,std::size_t,std::size_t,std::size_t,std::size_t,double,Border,double,bool,const double*,int*);
+template void gaussian_rows_into(const double*,double*,std::size_t,std::size_t,std::size_t,std::size_t,double,Border,double,bool,const double*,int*);
+template void gradient_greater_into(const float*,std::uint8_t*,std::size_t,std::size_t,std::size_t,std::size_t,EdgeFilter,double);
+template void gradient_greater_into(const double*,std::uint8_t*,std::size_t,std::size_t,std::size_t,std::size_t,EdgeFilter,double);
+template void gradient_masks_into(const float*,std::size_t,std::size_t,std::size_t,std::size_t,std::size_t,std::size_t,GradientMask,GradientMask);
+template void gradient_masks_into(const double*,std::size_t,std::size_t,std::size_t,std::size_t,std::size_t,std::size_t,GradientMask,GradientMask);
+} // namespace detail
 template<class T> void gray2rgb_into(const T* p, T* out, std::size_t h, std::size_t w) {
     const auto n = checked_size(p,h,w,3);
     check_output(out);

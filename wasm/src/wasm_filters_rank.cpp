@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
@@ -604,10 +605,11 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
         throw std::invalid_argument("Invalid rank operation code");
     }
 
+    const auto op = static_cast<slimcv::RankOperation>(op_code);
     const auto img = WasmInputView::from_wasm_heap(img_ptr, img_dtype_code, img_shape_js);
     const std::size_t ndim = img.shape.size();
-    if (ndim != 2 && ndim != 3) {
-        throw std::invalid_argument("`image` must have 2 or 3 dimensions, got " + std::to_string(ndim) + ".");
+    if (ndim < 1 || ndim > 4) {
+        throw std::invalid_argument("`image` must have 1 to 4 dimensions, got " + std::to_string(ndim) + ".");
     }
     if (img.n == 0) {
         throw std::invalid_argument("The parameter `image` cannot be an empty array");
@@ -615,9 +617,7 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
     if (ndim == 2 && img.dtype == WasmDType::Bool) {
         throw std::invalid_argument("dtype cannot be bool.");
     }
-    if ((op_code == 16 || (op_code >= 17 && op_code <= 28)) && ndim != 2) {
-        throw std::invalid_argument("The parameter `image` must be a 2-dimensional array");
-    }
+    const bool use_nd = ndim == 1 || ndim == 4 || (ndim == 3 && op_code >= 16 && op_code <= 28);
 
     const auto fp = WasmInputView::from_wasm_heap(fp_ptr, fp_dtype_code, fp_shape_js);
     if (fp.shape.size() != ndim) {
@@ -632,6 +632,7 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
     const std::uint16_t* img_u16_ptr = nullptr;
     bool is_u16 = false;
     std::size_t bins = 256;
+    std::size_t out_depth = 1;
 
     if (img.dtype == WasmDType::UInt8) {
         img_u8_ptr = img.as_typed<std::uint8_t>();
@@ -641,6 +642,9 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
         const std::uint16_t max_u16 = slimcv::rank_max_u16(img_u16_ptr, img.n);
         const std::uint16_t capped = max_u16 > std::uint16_t{3} ? max_u16 : std::uint16_t{3};
         bins = static_cast<std::size_t>(capped) + 1;
+        if (op == RankOperation::windowed_histogram && n_bins < 0) {
+            out_depth = static_cast<std::size_t>(max_u16) + 1;
+        }
     } else {
         img_u8_buf.resize(img.n);
         slimcv::convert_into(img.ptr, img_u8_buf.data(), img.n, to_pixel_type(img.dtype), PixelType::uint8);
@@ -649,14 +653,15 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
 
     std::vector<std::uint8_t> fp_u8_buf;
     const std::uint8_t* fp_u8_ptr = nullptr;
-    if (op_code != 14 && (fp.dtype == WasmDType::Bool || fp.dtype == WasmDType::UInt8)) {
+    // Only the original 2D/3D kernels require a center-cleared footprint copy.
+    const bool clear_center = !use_nd && op == RankOperation::noise_filter;
+    if (!clear_center && (fp.dtype == WasmDType::Bool || fp.dtype == WasmDType::UInt8)) {
         fp_u8_ptr = fp.as_typed<std::uint8_t>();
     } else {
         fp_u8_buf = footprint_to_u8(fp);
         fp_u8_ptr = fp_u8_buf.data();
     }
-    if (op_code == 14) {
-        // Clear center element of footprint for noise_filter.
+    if (clear_center) {
         if (ndim == 2) {
             const std::ptrdiff_t r = static_cast<std::ptrdiff_t>(fp.shape[0] / 2) + shift_y;
             const std::ptrdiff_t c = static_cast<std::ptrdiff_t>(fp.shape[1] / 2) + shift_x;
@@ -685,6 +690,9 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
         if (mask.shape.size() != ndim) {
             throw std::invalid_argument("Mask rank must match image rank");
         }
+        if (use_nd && mask.shape != img.shape) {
+            throw std::invalid_argument("Mask shape must match image shape");
+        }
         if (mask.n < img.n) {
             throw std::invalid_argument("rank mask storage is smaller than image");
         }
@@ -697,22 +705,17 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
         }
     }
 
-    std::size_t out_depth = 1;
-    if (op_code == 16) {
+    if (op == RankOperation::windowed_histogram) {
         if (n_bins >= 0) {
             if (n_bins == 0) {
                 throw std::invalid_argument("rank output pixel depth must be positive");
             }
             out_depth = static_cast<std::size_t>(n_bins);
-        } else {
-            std::size_t max_val = 0;
-            if (is_u16) {
-                max_val = static_cast<std::size_t>(slimcv::rank_max_u16(img_u16_ptr, img.n));
-            } else {
-                const auto it = std::max_element(img_u8_ptr, img_u8_ptr + img.n);
-                max_val = static_cast<std::size_t>(*it);
+            if (use_nd && out_depth > bins) {
+                throw std::invalid_argument("rank output depth exceeds histogram bins");
             }
-            out_depth = max_val + 1;
+        } else if (!is_u16) {
+            out_depth = static_cast<std::size_t>(*std::max_element(img_u8_ptr, img_u8_ptr + img.n)) + 1;
         }
     }
 
@@ -734,8 +737,39 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
     if (op_code == 16) {
         out_shape.push_back(out_depth);
     }
-    WasmArray output(out_dtype, out_shape);
+    const void* image = is_u16 ? static_cast<const void*>(img_u16_ptr) : static_cast<const void*>(img_u8_ptr);
+    const std::size_t item_bytes = dtype_size(out_dtype);
+    const std::size_t pixel_bytes = item_bytes * out_depth;
+    if (use_nd) {
+        const auto center = slimcv::rank_nd_center(fp.shape, op, shift_x, shift_y, shift_z);
+        std::array<std::ptrdiff_t, 4> strides;
+        std::size_t step = pixel_bytes;
+        for (std::size_t axis = ndim; axis-- > 0;) {
+            if (img.shape[axis] > std::numeric_limits<std::ptrdiff_t>::max() / step) {
+                throw std::overflow_error("rank output byte size overflows ptrdiff_t");
+            }
+            strides[axis] = static_cast<std::ptrdiff_t>(step);
+            step *= img.shape[axis];
+        }
+        WasmArray output(out_dtype, std::move(out_shape));
+        slimcv::RankNDView view;
+        view.image = image;
+        view.mask = mask_u8_ptr;
+        view.footprint = fp_u8_ptr;
+        view.output = output.bytes.data();
+        view.shape = img.shape;
+        view.footprint_shape = fp.shape;
+        view.center = {center.data(), ndim};
+        view.output_strides = {strides.data(), ndim};
+        view.output_type = to_pixel_type(out_dtype);
+        view.bins = bins;
+        view.uint16 = is_u16;
+        view.output_depth = out_depth;
+        slimcv::rank_nd_into(view, op, p0, p1, s0, s1);
+        return output;
+    }
 
+    WasmArray output(out_dtype, std::move(out_shape));
     if (op_code == 6 && !is_u16 && out_dtype == WasmDType::UInt8 && ndim == 2) {
         const std::size_t fh = fp.shape[0];
         const std::size_t fw = fp.shape[1];
@@ -807,7 +841,7 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
     }
 
     slimcv::RankView view;
-    view.image = is_u16 ? static_cast<const void*>(img_u16_ptr) : static_cast<const void*>(img_u8_ptr);
+    view.image = image;
     view.mask = mask_u8_ptr;
     view.footprint = fp_u8_ptr;
     view.output = output.bytes.data();
@@ -815,9 +849,6 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
     view.bins = bins;
     view.uint16 = is_u16;
     view.serial_alias = false;
-
-    const std::size_t item_bytes = dtype_size(out_dtype);
-    const std::size_t pixel_bytes = item_bytes * out_depth;
 
     if (ndim == 2) {
         view.shape = {1, img.shape[0], img.shape[1]};
@@ -859,7 +890,6 @@ WasmArray rank_apply(std::uintptr_t img_ptr, int img_dtype_code, const std::vect
         }
     }
 
-    const auto op = static_cast<slimcv::RankOperation>(op_code);
     if (op_code <= 12) {
         if (op_code >= 5 && op_code <= 8) {
             slimcv::rank_filter_into(view, op, slimcv::rank_aliases(view));

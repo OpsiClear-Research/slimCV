@@ -1,5 +1,6 @@
 #include "slimcv/h_extrema.hpp"
 #include "bind_numpy.hpp"
+#include "bind_helpers.hpp"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/array.h>
@@ -12,6 +13,11 @@
 #include <memory>
 #include <vector>
 #include "half.hpp"
+
+namespace slimcv::detail {
+bool h_extrema_standard_into(const void*, ReconstructionType, const std::vector<std::size_t>&,
+                             double height, double coefficient, bool minima, std::uint8_t*);
+}
 
 namespace nb = nanobind;
 namespace {
@@ -277,6 +283,26 @@ void bind_h_extrema(nb::module_& module) {
         ++counters[5];return nb::make_tuple(mask,info(result));
     },nb::arg("image").noconvert(),nb::arg("reconstructed").noconvert(),nb::arg("height"),nb::arg("method"));
     module.attr("h_extrema_real_interface")=slimcv::h_extrema_real_interface;
+    module.def("h_extrema_standard_mask", [](const slimcv::bindings::array& image, double height,
+                                            double coefficient, bool minima) -> nb::object {
+        namespace b = slimcv::bindings;
+        const auto dtype = image.dtype();
+        if (!image.size() || image.ndim() < 1 || image.ndim() > 3 || !b::is_aligned_c(image) ||
+            !b::is_native_byteorder(dtype) || dtype.kind() != 'f' ||
+            (image.itemsize() != 4 && image.itemsize() != 8)) return nb::none();
+        const auto type = image.itemsize() == 4 ? slimcv::ReconstructionType::float32 : slimcv::ReconstructionType::float64;
+        const b::ValidatedView src(image, dtype, "h-extrema input changed during allocation");
+        std::vector<std::size_t> shape(image.shape(), image.shape() + image.ndim());
+        auto mask = b::empty_c_array<std::uint8_t>(image.shape(), static_cast<int>(image.ndim()));
+        const b::ValidatedView dst(mask, mask.dtype(), "h-extrema mask changed during allocation", {.writeable=true});
+        ++real_counters[0];
+        const auto ok = b::ValidatedView::with_gil_released<const std::byte, std::uint8_t>([&](auto in, auto out) {
+            return slimcv::detail::h_extrema_standard_into(in.data(), type, shape, height, coefficient, minima, out.data());
+        }, src, dst);
+        if (!ok) return nb::none();
+        ++real_counters[1];
+        return mask;
+    }, nb::arg("image").noconvert(),nb::arg("height"),nb::arg("coefficient"),nb::arg("minima"));
     nb::class_<StorageGuard>(module,"_HExtremaStorage")
         .def(nb::init<slimcv::bindings::array>(),nb::arg("image").noconvert())
         .def("check",&StorageGuard::check);

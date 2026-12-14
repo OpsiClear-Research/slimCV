@@ -22,19 +22,19 @@ struct Count {std::uint64_t attempted=0,completed=0;};
 std::array<Count,6> counts{};
 const char* names[]={"aggregate","build","area","extension","filter","maxima"};
 
-slimcv::bindings::array array(nb::handle object,int ndim=-1,bool either=false) {
+slimcv::bindings::array array(nb::handle object,int ndim=-1,bool either=false,bool writable=true) {
     if(!nb::isinstance<slimcv::bindings::array>(object))throw nb::type_error("max-tree buffers must be NumPy arrays");
     auto a=nb::borrow<slimcv::bindings::array>(object);
-    if((ndim>=0 && a.ndim()!=ndim) || !a.writeable() ||
+    if((ndim>=0 && a.ndim()!=ndim) || (writable && !a.writeable()) ||
        !(a.flags()&(either?(slimcv::bindings::array::c_style|slimcv::bindings::array::f_style):slimcv::bindings::array::c_style)))
-        throw nb::value_error("max-tree buffers require writable dense native arrays of the declared rank");
+        throw nb::value_error("max-tree buffers require dense native arrays of the declared rank and writable outputs");
     if(!a.itemsize() || !bindings::is_aligned(a) || !bindings::is_native_byteorder(a.dtype()))
         throw nb::value_error("max-tree buffers must be naturally aligned and native endian");
-    bindings::check_array_storage(a);
+    bindings::check_array_storage_with_buffers(a);
     return a;
 }
-template<class T> slimcv::bindings::array typed(nb::handle object,int ndim=1,bool either=false) {
-    auto a=array(object,ndim,either);
+template<class T> slimcv::bindings::array typed(nb::handle object,int ndim=1,bool either=false,bool writable=true) {
+    auto a=array(object,ndim,either,writable);
     if(!a.dtype().equal(slimcv::bindings::dtype::of<T>()))throw nb::type_error("max-tree buffer dtype mismatch");
     return a;
 }
@@ -78,7 +78,7 @@ struct Stamp {
             throw nb::value_error("array dtype/flags changed during scalar conversion");
         for(Py_ssize_t d=0;d<value.ndim();++d)if(value.strides(d)!=strides[std::size_t(d)])
             throw nb::value_error("array metadata changed during scalar conversion");
-        bindings::check_array_storage(value);
+        bindings::check_array_storage_with_buffers(value);
     }
 };
 long integer(nb::handle value) {
@@ -107,9 +107,11 @@ void bind_max_tree(nb::module_& m) {
     m.def("max_tree_run",[](nb::object input_obj,nb::object output_obj,nb::object parent_obj,nb::object order_obj,
         nb::object operation_obj,nb::object connectivity_obj,nb::object threshold_obj,bool provided) {
         ++counts[0].attempted;
-        auto a=array(input_obj);auto dtype=type(a);
-        if(a.ndim()!=2 && a.ndim()!=3)throw nb::value_error("prepared max-tree spatial rank must be 2 or 3");
-        auto parent=typed<std::int64_t>(parent_obj,-1),order=typed<std::int64_t>(order_obj,1);
+        auto a=array(input_obj,-1,false,false);
+        const bool binary=a.dtype().kind()=='b';
+        auto dtype=binary ? slimcv::MaxTreeType::u8 : type(a);
+        if(a.ndim()<1 || a.ndim()>4)throw nb::value_error("prepared max-tree spatial rank must be in 1..4");
+        auto parent=typed<std::int64_t>(parent_obj,-1,false,!provided),order=typed<std::int64_t>(order_obj,1,false,!provided);
         std::array<Stamp,3> captured{{Stamp(a),Stamp(parent),Stamp(order)}};
         const auto operation=integer(operation_obj);
         if(operation<0 || operation>5)throw nb::value_error("invalid max-tree operation");
@@ -130,20 +132,13 @@ void bind_max_tree(nb::module_& m) {
             require_disjoint_outputs({&parent,&order},{&a});
         }
         const auto n=static_cast<std::size_t>(a.size()),rank=static_cast<std::size_t>(a.ndim());
-        if(n>std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/(8*rank))throw nb::value_error("max-tree workspace size overflow");
-        const bool needs_sort_scratch=!provided && a.itemsize()>1;
-        std::vector<std::int64_t> roots(provided?0:n),scratch(needs_sort_scratch?n:0),low(operation>=4?n*rank:0),high(operation>=4?n*rank:0);
-        std::vector<std::uint64_t> inverted((operation==3 || operation==5)?(n*static_cast<std::size_t>(a.itemsize())+7)/8:0);
-        std::vector<double> attribute(operation>=2?n:0);
-        slimcv::MaxTreeImage input{a.data(),dtype,n,rank,{{1,1,1}}};
-        for(std::size_t d=0;d<rank;++d)input.shape[d]=static_cast<std::size_t>(a.shape(Py_ssize_t(d)));
+        if(n>std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/(8*(operation>=4 ? rank : 1)))throw nb::value_error("max-tree workspace size overflow");
+        std::array<std::size_t,4> shape{};
+        for(std::size_t d=0;d<rank;++d)shape[d]=static_cast<std::size_t>(a.shape(Py_ssize_t(d)));
+        slimcv::MaxTreeImageND input{a.data(),dtype,n,{shape.data(),rank}};
         slimcv::MaxTreeParameters params{slimcv::MaxTreeOperation(operation),int(connectivity),threshold};
-        slimcv::MaxTreeWorkspace w{
-            provided?slimcv::MaxTreeSpan<std::int64_t>{nullptr,0}:write<std::int64_t>(parent),
-            provided?slimcv::MaxTreeSpan<std::int64_t>{nullptr,0}:write<std::int64_t>(order),
-            {roots.data(),roots.size()},{needs_sort_scratch?scratch.data():nullptr,scratch.size()},
-            {inverted.empty()?nullptr:inverted.data(),inverted.empty()?0:n},
-            {attribute.data(),attribute.size()},{low.data(),low.size()},{high.data(),high.size()}};
+        auto parent_out=provided ? slimcv::MaxTreeSpan<std::int64_t>{} : write<std::int64_t>(parent);
+        auto order_out=provided ? slimcv::MaxTreeSpan<std::int64_t>{} : write<std::int64_t>(order);
         auto supplied=provided?slimcv::MaxTreeProvided{read<std::int64_t>(parent),read<std::int64_t>(order)}:slimcv::MaxTreeProvided{{nullptr,0},{nullptr,0}};
         slimcv::MaxTreeBuffer output{operation?const_cast<void*>(out.data()):nullptr,operation?static_cast<std::size_t>(out.size()):0};
         slimcv::MaxTreeResult result{};const char* unsupported=nullptr;
@@ -151,8 +146,7 @@ void bind_max_tree(nb::module_& m) {
             nb::gil_scoped_release release;
             // Unsupported prepared metadata is explicit; the owned wrapper may
             // then choose its source-provider stage route, never upstream.
-            unsupported=slimcv::max_tree_ineligibility(input,params,w,output,supplied);
-            if(!unsupported)result=slimcv::max_tree_into(input,params,w,output,supplied);
+            result=slimcv::detail::max_tree_binding_into(input,params,parent_out,order_out,output,supplied,binary,unsupported);
         }
         if(unsupported){PyErr_SetString(PyExc_NotImplementedError,unsupported);throw nb::python_error();}
         ++counts[0].completed;
@@ -161,6 +155,7 @@ void bind_max_tree(nb::module_& m) {
     m.def("max_tree_build_stage",[](nb::object a0,nb::object a1,nb::object a2,nb::object a3,nb::object a4,nb::object a5,nb::object a6,nb::object a7) {
         ++counts[1].attempted;
         auto a=array(a0,1),mask=typed<std::uint8_t>(a1),structure=typed<std::int32_t>(a2),shape=typed<std::int32_t>(a3),points=typed<std::int32_t>(a4,2),parent=typed<std::int64_t>(a5),order=typed<std::int64_t>(a6),roots=typed<std::int64_t>(a7);
+        if(points.shape(0)!=structure.size() || points.shape(1)!=shape.size())throw nb::value_error("max-tree points must contain one row per offset and one column per axis");
         require_disjoint_outputs({&parent,&roots},{&a,&mask,&structure,&shape,&points,&order});
         auto input=image(a);auto msk=read<std::uint8_t>(mask);auto st=read<std::int32_t>(structure);auto sh=read<std::int32_t>(shape);auto pt=read<std::int32_t>(points);auto p=write<std::int64_t>(parent);auto s=read<std::int64_t>(order);auto r=write<std::int64_t>(roots);
         {nb::gil_scoped_release release;stages::build(input,msk,st,sh,pt,p,s,r);}

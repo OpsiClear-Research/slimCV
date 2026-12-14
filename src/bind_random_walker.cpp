@@ -7,20 +7,12 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/optional.h>
-#include <nanobind/stl/array.h>
 
 #include <algorithm>
 #include <cfenv>
 #include <cstdint>
 
 namespace nb = nanobind;
-
-namespace slimcv::detail {
-std::optional<RandomWalkerResult> random_walker_with_output(
-    const void*, PixelType, const void*, PixelType,
-    const std::vector<std::size_t>&, const RandomWalkerOptions&,
-    double* (*)(void*, std::size_t), void*);
-}
 
 namespace {
 using slimcv::PixelType;
@@ -97,14 +89,17 @@ struct ProbabilityOutput {
 void bind_random_walker(nb::module_& module) {
     module.def("random_walker", [](nb::handle data, nb::handle labels, double beta,
                                   double tolerance, double probability_tolerance,
-                                  const std::array<double, 3>& spacing,
+                                  const std::vector<double>& spacing,
                                   bool return_probabilities) -> nb::object {
         if (!exact_array(data) || !exact_array(labels) || std::fegetround() != FE_TONEAREST)
             return nb::none();
         const auto image = nb::borrow<slimcv::bindings::array>(data);
         const auto markers = nb::borrow<slimcv::bindings::array>(labels);
         const auto rank = image.ndim();
-        if ((rank != 2 && rank != 3) || markers.ndim() != rank ||
+        slimcv::RandomWalkerOptions options;
+        if (rank < 1 || static_cast<std::size_t>(rank) > options.spacing.size() ||
+            markers.ndim() != rank || spacing.size() > options.spacing.size() ||
+            (!spacing.empty() && spacing.size() < static_cast<std::size_t>(rank)) ||
             !eligible(image) || !eligible(markers) || image.size() == 0 ||
             !std::equal(image.shape(), image.shape() + rank, markers.shape()))
             return nb::none();
@@ -119,8 +114,11 @@ void bind_random_walker(nb::module_& module) {
         std::vector<Py_ssize_t> output_shape(image.shape(), image.shape() + rank);
         const auto* pixels = image.data();
         const auto* seeds = markers.data();
-        const slimcv::RandomWalkerOptions options{beta, tolerance, probability_tolerance,
-                                                    spacing, return_probabilities};
+        options.beta = beta;
+        options.tolerance = tolerance;
+        options.probability_tolerance = probability_tolerance;
+        std::copy(spacing.begin(), spacing.end(), options.spacing.begin());
+        options.return_probabilities = return_probabilities;
         std::optional<slimcv::bindings::array> output;
         ProbabilityOutput probability_output{output_shape, output};
         std::optional<slimcv::RandomWalkerResult> result;

@@ -2,6 +2,7 @@
 
 #include "slimcv/draw_polygon.hpp"
 #include "slimcv/future_filters.hpp"
+#include "execution.hpp"
 
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -38,15 +39,18 @@ slimcv::SegmentLabel to_segment_label(const b::dtype& dt) {
 }
 
 struct TreeNode {
-    bool leaf = true;
-    std::int32_t label = 0;
-    std::size_t feature = 0;
     double threshold = 0.0;
-    std::size_t left = 0;
-    std::size_t right = 0;
+    std::uint32_t feature = 0;  // internal: feature index; leaf: class index
+    std::uint32_t right = 0;    // 0 => leaf; >0 => right child index (left child is cur + 1)
 };
 
 class DefaultRandomForest {
+    struct Model {
+        std::size_t n_features;
+        std::vector<std::int32_t> classes;
+        std::vector<std::vector<TreeNode>> trees;
+    };
+
 public:
     DefaultRandomForest(int n_estimators = 25, int max_depth = 12, std::size_t min_samples_split = 2)
         : n_estimators_(n_estimators), max_depth_(max_depth), min_samples_split_(min_samples_split) {}
@@ -61,27 +65,32 @@ public:
             throw nb::value_error("Number of samples in X and y must match");
         if (n_samples == 0 || n_feat == 0)
             throw nb::value_error("Cannot fit classifier on 0 labeled samples");
+        if (n_feat > std::numeric_limits<std::uint32_t>::max())
+            throw nb::value_error("Feature count exceeds supported limit");
 
         const double* x_ptr = x.data();
         const std::int64_t* y_ptr = y.data();
 
-        classes_.clear();
+        // Publish only a complete forest. Predictions may still be using the old
+        // trees while either operation has released the GIL.
+        auto next = std::make_shared<Model>();
+        next->n_features = n_feat;
+        auto& classes = next->classes;
+        classes.reserve(n_samples);
         for (std::size_t i = 0; i < n_samples; ++i) {
-            classes_.push_back(static_cast<std::int32_t>(y_ptr[i]));
+            classes.push_back(static_cast<std::int32_t>(y_ptr[i]));
         }
-        std::sort(classes_.begin(), classes_.end());
-        classes_.erase(std::unique(classes_.begin(), classes_.end()), classes_.end());
+        std::sort(classes.begin(), classes.end());
+        classes.erase(std::unique(classes.begin(), classes.end()), classes.end());
 
-        std::vector<std::size_t> y_idx(n_samples);
+        std::vector<std::uint32_t> y_idx(n_samples);
         for (std::size_t i = 0; i < n_samples; ++i) {
             const auto cls = static_cast<std::int32_t>(y_ptr[i]);
-            y_idx[i] = static_cast<std::size_t>(
-                std::lower_bound(classes_.begin(), classes_.end(), cls) - classes_.begin());
+            y_idx[i] = static_cast<std::uint32_t>(
+                std::lower_bound(classes.begin(), classes.end(), cls) - classes.begin());
         }
 
-        n_features_ = n_feat;
-        trees_.clear();
-        trees_.reserve(static_cast<std::size_t>(n_estimators_));
+        next->trees.reserve(static_cast<std::size_t>(std::max(0, n_estimators_)));
         std::uint32_t rng_state = 0x9e3779b9u;
         auto next_rand = [&]() -> double {
             rng_state += 0x6d2b79f5u;
@@ -92,102 +101,123 @@ public:
 
         const std::size_t max_feat = std::max<std::size_t>(
             1, static_cast<std::size_t>(std::floor(std::sqrt(static_cast<double>(n_feat)))));
-        const std::size_t n_classes = classes_.size();
+        const std::size_t n_classes = classes.size();
 
-        auto majority_label = [&](const std::vector<std::size_t>& idx) -> std::int32_t {
-            std::vector<std::size_t> counts(n_classes, 0);
-            for (auto s : idx) ++counts[y_idx[s]];
-            const auto best = static_cast<std::size_t>(
-                std::max_element(counts.begin(), counts.end()) - counts.begin());
-            return classes_[best];
+        struct SampleVal {
+            double val;
+            std::uint32_t cls;
         };
 
-        auto is_pure = [&](const std::vector<std::size_t>& idx) -> bool {
-            if (idx.size() <= 1) return true;
-            const auto first = y_idx[idx.front()];
-            for (std::size_t k = 1; k < idx.size(); ++k) {
-                if (y_idx[idx[k]] != first) return false;
-            }
-            return true;
-        };
+        std::vector<std::size_t> boot(n_samples);
+        std::vector<std::size_t> feat_pool(n_feat);
+        std::vector<std::size_t> left_counts(n_classes), right_counts(n_classes), total_counts(n_classes);
+        std::vector<SampleVal> scratch(n_samples);
 
         auto build = [&](auto& self, std::vector<TreeNode>& nodes,
-                         const std::vector<std::size_t>& idx, int depth) -> std::size_t {
+                         std::size_t begin, std::size_t end, int depth) -> std::size_t {
             const std::size_t node_idx = nodes.size();
+            if (node_idx >= std::numeric_limits<std::uint32_t>::max())
+                throw std::overflow_error("Decision tree node count overflow");
             nodes.push_back({});
-            if (idx.size() < min_samples_split_ || depth >= max_depth_ || is_pure(idx)) {
-                nodes[node_idx].leaf = true;
-                nodes[node_idx].label = majority_label(idx);
+            const std::size_t len = end - begin;
+
+            std::fill(total_counts.begin(), total_counts.end(), std::size_t{0});
+            for (std::size_t k = begin; k < end; ++k) ++total_counts[y_idx[boot[k]]];
+
+            std::uint32_t majority_cls = 0;
+            std::size_t majority_count = total_counts[0];
+            std::uint64_t total_sum_sq = static_cast<std::uint64_t>(majority_count) * majority_count;
+            for (std::size_t c = 1; c < n_classes; ++c) {
+                const std::size_t cnt = total_counts[c];
+                total_sum_sq += static_cast<std::uint64_t>(cnt) * cnt;
+                if (cnt > majority_count) {
+                    majority_count = cnt;
+                    majority_cls = static_cast<std::uint32_t>(c);
+                }
+            }
+
+            if (len < min_samples_split_ || depth >= max_depth_ || majority_count == len) {
+                nodes[node_idx].feature = majority_cls;
+                nodes[node_idx].right = 0;
                 return node_idx;
             }
 
-            std::vector<std::size_t> feat_pool(n_feat);
             std::iota(feat_pool.begin(), feat_pool.end(), std::size_t{0});
             for (std::size_t i = 0; i < max_feat; ++i) {
                 const auto j = i + static_cast<std::size_t>(next_rand() * static_cast<double>(n_feat - i));
                 std::swap(feat_pool[i], feat_pool[std::min(j, n_feat - 1)]);
             }
 
-            double best_gini = std::numeric_limits<double>::infinity();
+            bool found = false;
+            double best_score = -1.0;
             std::size_t best_feat = 0;
+            double best_v0 = 0.0;
             double best_thresh = 0.0;
-            std::vector<std::size_t> best_left, best_right;
-            std::vector<std::size_t> left_counts(n_classes), right_counts(n_classes), total_counts(n_classes);
-            for (auto s : idx) ++total_counts[y_idx[s]];
 
-            std::vector<std::size_t> sorted = idx;
             for (std::size_t fi = 0; fi < max_feat; ++fi) {
                 const auto feat = feat_pool[fi];
-                std::sort(sorted.begin(), sorted.end(), [&](std::size_t a, std::size_t b_idx) {
-                    return x_ptr[a * n_feat + feat] < x_ptr[b_idx * n_feat + feat];
-                });
+                for (std::size_t k = 0; k < len; ++k) {
+                    const std::size_t s = boot[begin + k];
+                    scratch[k] = {x_ptr[s * n_feat + feat], y_idx[s]};
+                }
+                std::sort(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(len),
+                          [](const SampleVal& a, const SampleVal& b_val) { return a.val < b_val.val; });
                 std::fill(left_counts.begin(), left_counts.end(), std::size_t{0});
                 std::copy(total_counts.begin(), total_counts.end(), right_counts.begin());
+                std::uint64_t sum_l_sq = 0;
+                std::uint64_t sum_r_sq = total_sum_sq;
 
-                for (std::size_t i = 0; i + 1 < sorted.size(); ++i) {
-                    const auto c = y_idx[sorted[i]];
-                    ++left_counts[c];
-                    --right_counts[c];
-                    const double v0 = x_ptr[sorted[i] * n_feat + feat];
-                    const double v1 = x_ptr[sorted[i + 1] * n_feat + feat];
+                for (std::size_t i = 0; i + 1 < len; ++i) {
+                    const auto c = scratch[i].cls;
+                    const std::uint64_t lc = left_counts[c];
+                    const std::uint64_t rc = right_counts[c];
+                    sum_l_sq += 2 * lc + 1;
+                    sum_r_sq -= 2 * rc - 1;
+                    left_counts[c] = static_cast<std::size_t>(lc + 1);
+                    right_counts[c] = static_cast<std::size_t>(rc - 1);
+
+                    const double v0 = scratch[i].val;
+                    const double v1 = scratch[i + 1].val;
                     if (v1 - v0 <= 1e-12) continue;
 
                     const double n_l = static_cast<double>(i + 1);
-                    const double n_r = static_cast<double>(sorted.size() - i - 1);
-                    double g_l = 1.0, g_r = 1.0;
-                    for (std::size_t k = 0; k < n_classes; ++k) {
-                        const double pl = static_cast<double>(left_counts[k]) / n_l;
-                        const double pr = static_cast<double>(right_counts[k]) / n_r;
-                        g_l -= pl * pl;
-                        g_r -= pr * pr;
-                    }
-                    const double weighted = (n_l * g_l + n_r * g_r) / static_cast<double>(sorted.size());
-                    if (weighted < best_gini) {
-                        best_gini = weighted;
+                    const double n_r = static_cast<double>(len - i - 1);
+                    const double score = static_cast<double>(sum_l_sq) / n_l + static_cast<double>(sum_r_sq) / n_r;
+                    if (score > best_score) {
+                        found = true;
+                        best_score = score;
                         best_feat = feat;
+                        best_v0 = v0;
                         best_thresh = 0.5 * (v0 + v1);
-                        best_left.assign(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(i + 1));
-                        best_right.assign(sorted.begin() + static_cast<std::ptrdiff_t>(i + 1), sorted.end());
                     }
                 }
             }
 
-            if (best_left.empty() || best_right.empty()) {
-                nodes[node_idx].leaf = true;
-                nodes[node_idx].label = majority_label(idx);
+            if (!found) {
+                nodes[node_idx].feature = majority_cls;
+                nodes[node_idx].right = 0;
                 return node_idx;
             }
-            nodes[node_idx].leaf = false;
-            nodes[node_idx].feature = best_feat;
+
+            auto split_it = std::partition(
+                boot.begin() + static_cast<std::ptrdiff_t>(begin),
+                boot.begin() + static_cast<std::ptrdiff_t>(end),
+                [&](std::size_t s) { return x_ptr[s * n_feat + best_feat] <= best_v0; });
+            const auto mid = static_cast<std::size_t>(split_it - boot.begin());
+            if (mid == begin || mid == end) {
+                nodes[node_idx].feature = majority_cls;
+                nodes[node_idx].right = 0;
+                return node_idx;
+            }
+
+            nodes[node_idx].feature = static_cast<std::uint32_t>(best_feat);
             nodes[node_idx].threshold = best_thresh;
-            const std::size_t l_idx = self(self, nodes, best_left, depth + 1);
-            const std::size_t r_idx = self(self, nodes, best_right, depth + 1);
-            nodes[node_idx].left = l_idx;
-            nodes[node_idx].right = r_idx;
+            self(self, nodes, begin, mid, depth + 1);
+            const std::size_t r_idx = self(self, nodes, mid, end, depth + 1);
+            nodes[node_idx].right = static_cast<std::uint32_t>(r_idx);
             return node_idx;
         };
 
-        std::vector<std::size_t> boot(n_samples);
         {
             nb::gil_scoped_release release;
             for (int t = 0; t < n_estimators_; ++t) {
@@ -196,48 +226,112 @@ public:
                     boot[i] = std::min(j, n_samples - 1);
                 }
                 std::vector<TreeNode> nodes;
-                build(build, nodes, boot, 0);
-                trees_.push_back(std::move(nodes));
+                build(build, nodes, 0, n_samples, 0);
+                next->trees.push_back(std::move(nodes));
             }
         }
-        fitted_ = true;
+        model_ = std::move(next);
         return *this;
     }
 
     b::array_t<std::int32_t> predict(nb::handle x_obj) const {
-        if (!fitted_) throw nb::value_error("This DefaultRandomForest instance is not fitted yet.");
+        if (!model_) throw nb::value_error("This DefaultRandomForest instance is not fitted yet.");
         auto x = b::as_c_array<double>(x_obj, true, "Expected numeric 2D feature matrix");
         if (x.ndim() != 2) throw nb::value_error("Expected 2D feature matrix");
-        const auto n_samples = static_cast<std::size_t>(x.shape(0));
-        const auto n_feat = static_cast<std::size_t>(x.shape(1));
-        if (n_feat != n_features_)
+        return predict_features<double>(x);
+    }
+
+    // Traverse native floating point inputs without a reshape or intermediate
+    // double matrix. Keep strides in bytes to support unaligned and reversed views.
+    template<class T>
+    b::array_t<std::int32_t> predict_features(const b::array& x) const {
+        const auto model = model_;
+        if (!model) throw nb::value_error("This DefaultRandomForest instance is not fitted yet.");
+        const int rank = static_cast<int>(x.ndim()) - 1;
+        if (static_cast<std::size_t>(x.shape(rank)) != model->n_features)
             throw nb::value_error("x must consist of vectors matching training feature length");
 
+        const auto n_samples = static_cast<std::size_t>(x.size()) / model->n_features;
         auto out = b::alloc_c_array<std::int32_t>({static_cast<Py_ssize_t>(n_samples)});
-        const double* x_ptr = x.data();
-        std::int32_t* out_ptr = out.mutable_data();
-        const std::size_t n_classes = classes_.size();
-        {
-            nb::gil_scoped_release release;
-            std::vector<std::size_t> votes(n_classes);
-            for (std::size_t i = 0; i < n_samples; ++i) {
-                std::fill(votes.begin(), votes.end(), std::size_t{0});
-                const double* row = x_ptr + i * n_feat;
-                for (const auto& nodes : trees_) {
-                    std::size_t cur = 0;
-                    while (!nodes[cur].leaf) {
-                        cur = (row[nodes[cur].feature] <= nodes[cur].threshold)
-                            ? nodes[cur].left : nodes[cur].right;
-                    }
-                    const auto pos = static_cast<std::size_t>(
-                        std::lower_bound(classes_.begin(), classes_.end(), nodes[cur].label) - classes_.begin());
-                    if (pos < n_classes) ++votes[pos];
-                }
-                const auto best = static_cast<std::size_t>(
-                    std::max_element(votes.begin(), votes.end()) - votes.begin());
-                out_ptr[i] = classes_[best];
-            }
+        if (!n_samples) return out;
+        const auto* data = static_cast<const char*>(x.data());
+        auto* dst = out.mutable_data();
+        const auto& classes = model->classes;
+        const auto& trees = model->trees;
+        const auto n_classes = classes.size();
+        if (n_classes == 1 || trees.empty()) {
+            b::optional_gil_release release(n_samples >= 16384);
+            std::fill_n(dst, n_samples, classes.front());
+            return out;
         }
+
+        const bool dense = b::is_c_contiguous(x);
+        const auto run = dense ? n_samples : static_cast<std::size_t>(x.shape(rank - 1));
+        const Py_ssize_t step = dense ? static_cast<Py_ssize_t>(model->n_features * sizeof(T)) : x.strides(rank - 1);
+        const Py_ssize_t feature_stride = x.strides(rank);
+        Py_ssize_t strides[b::numpy_max_rank], shape[b::numpy_max_rank];
+        if (!dense) {
+            std::copy_n(x.strides(), rank, strides);
+            std::copy_n(x.shape(), rank, shape);
+        }
+        const auto work = n_samples * trees.size();
+        const int workers = work >= 16384 && n_samples >= 256 ? slimcv::detail::worker_limit() : 1;
+        constexpr std::size_t inline_count = 16;
+        std::vector<std::uint32_t> scratch;
+        if (n_classes > inline_count) scratch.resize(n_classes * workers);
+
+        b::optional_gil_release release(work >= 4096);
+        slimcv::detail::partition(n_samples, workers, [&](std::size_t begin, std::size_t end, std::size_t id) {
+            std::uint32_t local[inline_count];
+            auto* votes = n_classes <= inline_count ? local : scratch.data() + id * n_classes;
+            while (begin < end) {
+                const char* base = data;
+                auto length = end - begin;
+                if (dense) {
+                    base += static_cast<Py_ssize_t>(begin) * step;
+                } else {
+                    length = std::min(length, run - begin % run);
+                    auto offset = static_cast<Py_ssize_t>(begin);
+                    for (int d = rank - 1; d >= 0; --d) {
+                        base += (offset % shape[d]) * strides[d];
+                        offset /= shape[d];
+                    }
+                }
+                for (std::size_t i = 0; i < length; ++i) {
+                    const char* row = base + static_cast<Py_ssize_t>(i) * step;
+                    auto classify = [&](const TreeNode* nodes) {
+                        std::uint32_t cur = 0;
+                        while (const std::uint32_t right = nodes[cur].right) {
+                            T value;
+                            std::memcpy(&value, row + static_cast<Py_ssize_t>(nodes[cur].feature) * feature_stride, sizeof(T));
+                            cur = static_cast<double>(value) <= nodes[cur].threshold ? cur + 1 : right;
+                        }
+                        return nodes[cur].feature;
+                    };
+                    std::size_t best = 0;
+                    if (n_classes == 2) {
+                        // A tie goes to the first sorted class. Stop as soon as
+                        // no remaining tree can change that decision.
+                        auto zeros = (trees.size() + 1) / 2;
+                        auto ones = trees.size() / 2 + 1;
+                        for (const auto& tree : trees) {
+                            const auto label = classify(tree.data());
+                            auto& remaining = label ? ones : zeros;
+                            if (--remaining == 0) {
+                                best = label;
+                                break;
+                            }
+                        }
+                    } else {
+                        std::fill_n(votes, n_classes, std::uint32_t{0});
+                        for (const auto& tree : trees) ++votes[classify(tree.data())];
+                        best = static_cast<std::size_t>(std::max_element(votes, votes + n_classes) - votes);
+                    }
+                    dst[begin + i] = classes[best];
+                }
+                begin += length;
+            }
+        });
         return out;
     }
 
@@ -245,10 +339,7 @@ private:
     int n_estimators_;
     int max_depth_;
     std::size_t min_samples_split_;
-    std::size_t n_features_ = 0;
-    std::vector<std::int32_t> classes_;
-    std::vector<std::vector<TreeNode>> trees_;
-    bool fitted_ = false;
+    std::shared_ptr<const Model> model_;
 };
 
 nb::object fit_segmenter_impl(nb::handle labels_obj, nb::handle features_obj, nb::object clf) {
@@ -300,29 +391,54 @@ nb::object fit_segmenter_impl(nb::handle labels_obj, nb::handle features_obj, nb
     return clf;
 }
 
-nb::object predict_segmenter_impl(nb::handle features_obj, nb::handle clf) {
+nb::object predict_segmenter_impl(nb::handle features_obj, nb::handle clf,
+                                  nb::handle predict_name, nb::handle forest_type, nb::handle forest_predict) {
     auto features = b::as_array(features_obj);
     b::check_array_storage_with_buffers(features);
-    if (features.ndim() < 2)
+    const int ndim = static_cast<int>(features.ndim());
+    if (ndim < 2)
         throw nb::value_error("features must have at least 2 dimensions");
 
-    std::vector<Py_ssize_t> out_shape;
-    Py_ssize_t n_pix = 1;
-    for (Py_ssize_t d = 0; d < features.ndim() - 1; ++d) {
-        out_shape.push_back(features.shape(d));
-        n_pix *= features.shape(d);
-    }
-    const Py_ssize_t n_feat = features.shape(features.ndim() - 1);
-    nb::object flat = features.ndim() == 2
-        ? nb::object(features)
-        : features.attr("reshape")(nb::make_tuple(n_pix, n_feat));
+    // Snapshot spatial dimensions before calling user code, which can retain,
+    // return, or mutate the flattened view. Keep NumPy's output view semantics.
+    const int out_ndim = ndim - 1;
+    npy_intp out_shape[b::numpy_max_rank];
+    if (ndim > 2) std::copy_n(PyArray_DIMS(features.array_ptr()), out_ndim, out_shape);
+    auto restore_shape = [&](nb::object pred) {
+        if (ndim == 2) return pred;
+        PyArray_Dims dims{out_shape, out_ndim};
+        PyObject* reshaped = PyArray_Newshape(reinterpret_cast<PyArrayObject*>(pred.ptr()), &dims, NPY_CORDER);
+        if (!reshaped) throw nb::python_error();
+        return nb::steal<nb::object>(reshaped);
+    };
 
-    nb::object pred = clf.attr("predict")(flat);
-    auto pred_arr = b::as_array(pred);
-    if (out_shape.size() <= 1) return pred_arr;
-    nb::list shape_list;
-    for (Py_ssize_t s : out_shape) shape_list.append(s);
-    return pred_arr.attr("reshape")(shape_list);
+    // Subclasses, replaced methods, and ndarray subclasses must see the same
+    // Python call and NumPy reshape as any other custom classifier.
+    if (Py_TYPE(clf.ptr()) == reinterpret_cast<PyTypeObject*>(forest_type.ptr()) &&
+        b::is_exact_ndarray(features) && PyArray_ISNOTSWAPPED(features.array_ptr()) &&
+        forest_type.attr(predict_name).is(forest_predict)) {
+        const auto type = PyArray_TYPE(features.array_ptr());
+        if (type == NPY_FLOAT || type == NPY_DOUBLE) {
+            const auto& forest = nb::cast<const DefaultRandomForest&>(clf);
+            if (type == NPY_FLOAT) return restore_shape(forest.predict_features<float>(features));
+            return restore_shape(forest.predict_features<double>(features));
+        }
+    }
+
+    nb::object flat;
+    if (ndim > 2) {
+        const auto n_pix = PyArray_MultiplyList(out_shape, out_ndim);
+        npy_intp flat_shape[2]{n_pix, features.shape(out_ndim)};
+        PyArray_Dims flat_dims{flat_shape, 2};
+        flat = nb::steal<nb::object>(PyArray_Newshape(features.array_ptr(), &flat_dims, NPY_CORDER));
+        if (!flat.is_valid()) throw nb::python_error();
+    }
+
+    auto pred = nb::steal<nb::object>(PyObject_CallMethodOneArg(
+        clf.ptr(), predict_name.ptr(), ndim == 2 ? features.ptr() : flat.ptr()));
+    if (!pred.is_valid()) throw nb::python_error();
+    if (!PyArray_Check(pred.ptr())) pred = b::as_array(pred);
+    return restore_shape(std::move(pred));
 }
 
 nb::object default_features(nb::handle image) {
@@ -354,11 +470,6 @@ public:
     void fit(nb::handle image, nb::handle labels) {
         compute_features(image);
         fit_segmenter_impl(labels, features_, clf_);
-    }
-
-    nb::object predict(nb::handle image) {
-        auto feats = features_func_(image);
-        return predict_segmenter_impl(feats, clf_);
     }
 
 private:
@@ -434,25 +545,30 @@ nb::object manual_segmentation_impl(nb::handle image_obj, double /*alpha*/, bool
         for (auto item : kw["selections"]) polys.append(item);
     }
 
-    if (return_all) {
-        if (polys.size() == 0)
-            throw nb::value_error("need at least one selection when return_all=True");
-        const auto count = static_cast<Py_ssize_t>(polys.size());
-        auto stack = b::alloc_c_array<std::intptr_t>({count, static_cast<Py_ssize_t>(h), static_cast<Py_ssize_t>(w)});
-        std::memset(stack.mutable_data(), 0, static_cast<std::size_t>(stack.nbytes()));
-        for (Py_ssize_t i = 0; i < count; ++i) {
-            auto* plane = stack.mutable_data() + static_cast<std::size_t>(i) * h * w;
-            stamp_polygon_into(polys[i], h, w, static_cast<std::intptr_t>(i + 1), plane);
-        }
-        return stack.attr("astype")(nb::module_::import_("numpy").attr("int32"));
-    }
+    const auto count = static_cast<npy_intp>(polys.size());
+    if (return_all && !count)
+        throw nb::value_error("need at least one selection when return_all=True");
 
-    auto out = b::alloc_c_array<std::intptr_t>({static_cast<Py_ssize_t>(h), static_cast<Py_ssize_t>(w)});
-    std::memset(out.mutable_data(), 0, static_cast<std::size_t>(out.nbytes()));
-    for (Py_ssize_t i = 0; i < static_cast<Py_ssize_t>(polys.size()); ++i) {
-        stamp_polygon_into(polys[i], h, w, static_cast<std::intptr_t>(i + 1), out.mutable_data());
+    // NumPy's dtype=int is intp except on legacy runtimes with a narrower long.
+#ifdef NPY_DEFAULT_INT
+    const int label_type = NPY_DEFAULT_INT;
+#else
+    const int label_type = NPY_LONG;
+#endif
+    npy_intp shape[]{count, static_cast<npy_intp>(h), static_cast<npy_intp>(w)};
+    const int storage_type = count ? NPY_INTP : label_type;
+    auto out = nb::steal<b::array>(PyArray_ZEROS(
+        return_all ? 3 : 2, return_all ? shape : shape + 1, storage_type, 0));
+    if (!out.is_valid()) throw nb::python_error();
+    for (npy_intp i = 0; i < count; ++i) {
+        auto* plane = static_cast<std::intptr_t*>(out.mutable_data());
+        if (return_all) plane += static_cast<std::size_t>(i) * h * w;
+        stamp_polygon_into(polys[i], h, w, i + 1, plane);
     }
-    return out.attr("astype")(nb::module_::import_("numpy").attr("int32"));
+    if (storage_type == label_type) return out;
+    auto* converted = PyArray_Cast(out.array_ptr(), label_type);
+    if (!converted) throw nb::python_error();
+    return nb::steal<nb::object>(converted);
 }
 
 } // namespace
@@ -467,6 +583,14 @@ void bind_api_future(nb::module_& m) {
         .def("fit", &DefaultRandomForest::fit, "x"_a, "y"_a, nb::rv_policy::reference_internal)
         .def("predict", &DefaultRandomForest::predict, "x"_a);
 
+    auto predict_name = nb::steal<nb::str>(PyUnicode_InternFromString("predict"));
+    if (!predict_name.is_valid()) throw nb::python_error();
+    auto predict = [name = std::move(predict_name), forest = nb::borrow<nb::object>(nb::type<DefaultRandomForest>()),
+                    method = nb::object(nb::type<DefaultRandomForest>().attr("predict"))]
+                   (nb::handle features, nb::handle clf) {
+        return predict_segmenter_impl(features, clf, name, forest, method);
+    };
+
     nb::class_<TrainableSegmenter>(sub, "TrainableSegmenter")
         .def(nb::init<nb::object, nb::object>(), "clf"_a = nb::none(), "features_func"_a = nb::none())
         .def_prop_rw("clf", &TrainableSegmenter::clf, &TrainableSegmenter::set_clf)
@@ -474,10 +598,13 @@ void bind_api_future(nb::module_& m) {
         .def_prop_rw("features", &TrainableSegmenter::features, &TrainableSegmenter::set_features)
         .def("compute_features", &TrainableSegmenter::compute_features, "image"_a)
         .def("fit", &TrainableSegmenter::fit, "image"_a, "labels"_a)
-        .def("predict", &TrainableSegmenter::predict, "image"_a);
+        .def("predict", [predict](const TrainableSegmenter& self, nb::handle image) {
+            auto features = self.features_func()(image);
+            return predict(features, self.clf());
+        }, "image"_a);
 
     sub.def("fit_segmenter", &fit_segmenter_impl, "labels"_a, "features"_a, "clf"_a);
-    sub.def("predict_segmenter", &predict_segmenter_impl, "features"_a, "clf"_a);
+    sub.def("predict_segmenter", predict, "features"_a, "clf"_a);
     sub.def("manual_lasso_segmentation", &manual_segmentation_impl,
             "image"_a, "alpha"_a = 0.4, "return_all"_a = false, "kwargs"_a);
     sub.def("manual_polygon_segmentation", &manual_segmentation_impl,

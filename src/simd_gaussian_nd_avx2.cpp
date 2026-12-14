@@ -128,6 +128,33 @@ std::size_t gaussian_raw_rows(const void* const* left,const void* const* right,c
 namespace {
 struct FourTaps { __m256d a,b,c,d; };
 
+// A tap in one output is the next tap in its neighbor. Widen each input
+// once, keeping the two center-first, outside-in sums independent.
+template<bool Single, std::size_t FixedRadius>
+std::size_t rows_pair(const void* const* left, const void* const* right, void* first,
+                      void* second, std::size_t count, std::size_t r, const double* weights) {
+    const auto radius = FixedRadius ? FixedRadius : r;
+    const auto middle = _mm256_set1_pd(weights[radius]);
+    std::size_t x = 0;
+    for (; x+4 <= count; x+=4) {
+        const auto c0 = load<Single>(left[radius], x), c1 = load<Single>(right[radius], x);
+        auto a = _mm256_mul_pd(c0, middle), b = _mm256_mul_pd(c1, middle);
+        auto lo = load<Single>(left[0], x), hi = load<Single>(right[0], x);
+        for (std::size_t j = 0; j < radius; ++j) {
+            const auto l = j+1 == radius ? c0 : load<Single>(left[j+1], x);
+            const auto h = j+1 == radius ? c1 : load<Single>(right[j+1], x);
+            const auto w = _mm256_set1_pd(weights[j]);
+            a = _mm256_add_pd(a, _mm256_mul_pd(_mm256_add_pd(lo, h), w));
+            b = _mm256_add_pd(b, _mm256_mul_pd(_mm256_add_pd(l, hi), w));
+            lo = l;
+            hi = h;
+        }
+        store<Single>(first, x, a);
+        store<Single>(second, x, b);
+    }
+    return x;
+}
+
 inline __m256d shift1_pd(__m256d p, __m256d q) {
     return _mm256_shuffle_pd(p, _mm256_permute2f128_pd(p, q, 0x21), 0x5);
 }
@@ -264,6 +291,16 @@ std::size_t gaussian_rows_impl(const void* const* left,const void* const* right,
     }
     return x;
 }
+}
+std::size_t gaussian_rows_pair(const void* const* left, const void* const* right,
+                               void* first, void* second, std::size_t count,
+                               std::size_t radius, const double* weights, bool single) {
+    const auto run = [&](auto kind) {
+        constexpr bool Single = decltype(kind)::value;
+        if (radius == 4) return rows_pair<Single, 4>(left, right, first, second, count, radius, weights);
+        return rows_pair<Single, 0>(left, right, first, second, count, radius, weights);
+    };
+    return single ? run(std::true_type{}) : run(std::false_type{});
 }
 std::size_t gaussian_rows(const void* const* left,const void* const* right,const void* center,void* output,
     std::size_t count,std::size_t radius,const double* weights,double center_weight,double cval,

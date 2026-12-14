@@ -72,6 +72,102 @@
       "sha256": "0fa7f895250d5918a5a99ad3296343e6eade306afd1d9aad63443e6d6d0cec04",
       "bytes": 910,
       "lean_module": "SlimCVProofs/BoundaryCsr.lean"
+    },
+    {
+      "path": "src/image_gaussian.hpp",
+      "start_marker": "inline constexpr std::size_t gaussian_local_radius = 16;",
+      "end_marker": "return static_cast<std::size_t>(x < size ? x : period-1-x);\n}",
+      "sha256": "f1e1f02cd13ac1e338fb26e345859df0fb68a31b06e5cbda50f8b0668408f9b9",
+      "bytes": 642,
+      "lean_module": "SlimCVProofs/GaussianBand.lean"
+    },
+    {
+      "path": "src/simd_avx2.cpp",
+      "start_marker": "bool gaussian_band(const float* image, float* result,",
+      "end_marker": "            start += inside;\n        }\n    }\n    return true;\n}",
+      "sha256": "07d237300668f61b9446c94b6f279b77d6948481a22550804f9b2586f8f2d0c5",
+      "bytes": 5102,
+      "lean_module": "SlimCVProofs/GaussianBand.lean"
+    },
+    {
+      "path": "src/image.cpp",
+      "start_marker": "const auto split_rows = [&](auto body) {",
+      "end_marker": "            body(begin,end,id);\n        });\n    };",
+      "sha256": "9368ea12c387b7727c4f83bf83a5b7aa71104f960a40ba0bd264411c9bc64552",
+      "bytes": 400,
+      "lean_module": "SlimCVProofs/GaussianWorkers.lean"
+    },
+    {
+      "path": "src/image.cpp",
+      "start_marker": "if (vectorized && !overlaps && detail::gaussian_band_shape(rows,w,r) &&",
+      "end_marker": "                run(begin,end);\n            });",
+      "sha256": "6a6038041d1a2f46cc4e364bc29161bd6e7a6ca8f205ae4037cc91251e2fb72b",
+      "bytes": 2330,
+      "lean_module": "SlimCVProofs/GaussianWorkers.lean"
+    },
+    {
+      "path": "include/slimcv/pipeline.hpp",
+      "start_marker": "void recount(const std::vector<Ref>& outputs) {",
+      "end_marker": "else for (auto dep : node.deps) ++values[values[dep.id].canonical].uses;\n            }",
+      "sha256": "355f3e879c0b82cfea01abd188350731cf57715a7e6fba0b1ce9ce0ff3771b0d",
+      "bytes": 1317,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "include/slimcv/pipeline.hpp",
+      "start_marker": "if (b && batches[b-1].steps.size() == 1 && values[first].uses == batch.steps.size() &&",
+      "end_marker": "batches[b-1].steps.clear();\n                    }\n                }",
+      "sha256": "dee0a39fd451b174f8f0416612be97a7059000b8d0183bb56a9a34cc59ff3a30",
+      "bytes": 2105,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "include/slimcv/pipeline.hpp",
+      "start_marker": "void allocate(const std::vector<Ref>& outputs) {",
+      "end_marker": "program.outputs.push_back({out, last && out.slot >= fixed});\n            }\n        }",
+      "sha256": "587cd05f6945c4ce324b782ae7a34d06e9520ff8dd8f522b47b64b3cd9285e13",
+      "bytes": 2476,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "include/slimcv/pipeline.hpp",
+      "start_marker": "class ImageChains {",
+      "end_marker": "while (released < batch.release_end) release(program_.releases[released++].slot);\n            }\n        }\n    };",
+      "sha256": "80ab496cb04d72df3fea8075a554755049ad08ac637d13252d783583b6f579bd",
+      "bytes": 1234,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "src/bind_pipeline.cpp",
+      "start_marker": "nb::object run_device(const BoundPlan& bound, const DeviceImage& image) {",
+      "end_marker": "    return results;\n}",
+      "sha256": "906ce01f57edd168c4f459e7c220702010452b18c0a7ca35c98223cc745df05d",
+      "bytes": 1325,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "src/pipeline_gpu.cpp",
+      "start_marker": "Allocation allocate(size_t required) {",
+      "end_marker": "            deferred = std::move(b);\n        }\n    }",
+      "sha256": "3af186d3574b381f341741e55bc9aedff570926a5e5b3c78840cef067b7436f3",
+      "bytes": 2333,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "src/pipeline_gpu.cpp",
+      "start_marker": "const bool submitted = enqueue(w, input, upload_weights, source, destination);",
+      "end_marker": "destination->unsafe.store(true, std::memory_order_relaxed);\n            }\n            return Status::failure;\n        }",
+      "sha256": "633e5087a673349bf67bd46c7adecf7d952f7923560e1b4c17058e453fbe81fd",
+      "bytes": 337,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "src/pipeline_gpu.cpp",
+      "start_marker": "struct DeviceImage::Storage {",
+      "end_marker": "~Storage() { owner->recycle(std::move(buffer)); }\n};",
+      "sha256": "5f5b761c738a4fd957f6c416da8d91598758408bf14005a1c2806fbb756a671b",
+      "bytes": 333,
+      "lean_module": "SlimCVProofs/DeviceBranches.lean"
     }
   ]
 }

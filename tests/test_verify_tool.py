@@ -66,13 +66,23 @@ def test_asan_ubsan_dry_run(capsys):
     assert set(build["argv"][5:]) == {
         "test_pixel_ops_native", "test_bezier_curve_native", "test_graph_algebra_proof",
         "test_profile_coordinates_native", "test_fft_native", "test_resample_native",
+        "test_tv_chambolle_native", "test_fft_angle_native", "test_resize_clip_native",
+        "test_image_layout_stats_native", "test_windowed_resample_native",
+        "test_image_nd_native", "test_gaussian_raw_native", "test_pipeline_native", "test_pipeline_image_native",
+        "test_pipeline_tiles_native", "test_pipeline_batch_native", "test_pipeline_ir_native",
     }
-    assert ctest["argv"][:4] == ["ctest", "--test-dir", bdir, "--output-on-failure"]
+    assert ctest["argv"][:5] == ["ctest", "--test-dir", bdir, "--output-on-failure", "--no-tests=error"]
     pattern = re.compile(ctest["argv"][ctest["argv"].index("-R") + 1])
-    names = ("pixel_ops_native", "bezier_curve_native", "graph_algebra_proof_native",
-             "profile_coordinates_native", "fft_native", "resample_native")
+    names = (
+        "pixel_ops_native", "bezier_curve_native", "graph_algebra_proof_native",
+        "profile_coordinates_native", "fft_native", "resample_native",
+        "tv_chambolle_native", "fft_angle_native", "resize_clip_native",
+        "image_layout_stats_native", "windowed_resample_native",
+        "image_nd_native", "gaussian_raw_native", "pipeline_native", "pipeline_image_native",
+        "pipeline_tiles_native_scalar", "pipeline_batch_native", "pipeline_ir_native",
+    )
     assert all(pattern.search(name) for name in names)
-    assert not pattern.search("windowed_resample_native")
+    assert not pattern.search("other_resample_native")
     assert ctest["env_set"] == {
         "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
     }

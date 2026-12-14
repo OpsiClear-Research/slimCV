@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace slimcv {
 
@@ -46,6 +47,18 @@ struct TemplateMatchOptions {
 // reproduce the upstream FFT and floating-point behavior.
 template<class T>
 bool match_template_into(const T* image, const T* pattern, const TemplateMatchOptions& options, T* output);
+
+// All 1..4 axes are spatial. Extents must be positive, with the pattern
+// fitting on every axis. Padded output has the image shape and aligns index
+// pattern_shape[d]/2 with the output coordinate; otherwise each extent is
+// shape[d]-pattern_shape[d]+1. Mirror excludes the endpoint, reflect repeats it.
+enum class TemplatePadding { constant, nearest, mirror, reflect, wrap, linear_ramp, minimum, maximum, mean, median };
+// Float32/64. Returns false for nonfinite data. A zero or sub-epsilon
+// normalization denominator produces zero, including constant templates.
+template<class T>
+bool match_template_into(const T* image, const T* pattern, std::span<const std::size_t> shape,
+                         std::span<const std::size_t> pattern_shape, bool pad, TemplatePadding mode,
+                         double constant, T* output);
 
 struct BasicFeatureOptions {
     int rows, cols, channels;

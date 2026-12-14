@@ -11,6 +11,7 @@ import {
   toVecDouble,
   toVecInt,
   translateWasmError,
+  dtypeItemSize,
 } from '../ndarray.js';
 import { isOptionsObject } from '../helpers.js';
 import { AnyTypedArray, DTypeName, SlimCVWasmModule } from '../types.js';
@@ -982,10 +983,16 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     image: ArrayLikeInput,
     radius: number,
     out: NDArray | null = null,
-    spacing: number[] | null = null,
+    spacing: number | readonly number[] | null = null,
   ): NDArray {
     const imgArr = asNDArray(image);
-    const sp = spacing ?? new Array<number>(imgArr.ndim).fill(1.0);
+    if (imgArr.shape.some(n => !Number.isInteger(n)) || imgArr.size * dtypeItemSize(imgArr.dtype) !== imgArr.data.byteLength) {
+      throw new Error('image shape and dtype must match the input buffer');
+    }
+    const sp = spacing === null || typeof spacing === 'number'
+      ? new Array<number>(imgArr.ndim).fill(spacing ?? 1)
+      : spacing;
+    if (sp.length !== imgArr.ndim) throw new Error('spacing length must match image rank');
     const vSp = toVecDouble(mod, sp);
     try {
       const res = withInputBuffer(mod, imgArr, (p, dt, sh) =>
@@ -1003,7 +1010,7 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     image: ArrayLikeInput,
     radius: number,
     out: NDArray | null = null,
-    spacing: number[] | null = null,
+    spacing: number | readonly number[] | null = null,
   ): NDArray {
     return runIsotropic(0, image, radius, out, spacing);
   }
@@ -1012,7 +1019,7 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     image: ArrayLikeInput,
     radius: number,
     out: NDArray | null = null,
-    spacing: number[] | null = null,
+    spacing: number | readonly number[] | null = null,
   ): NDArray {
     return runIsotropic(1, image, radius, out, spacing);
   }
@@ -1021,7 +1028,7 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     image: ArrayLikeInput,
     radius: number,
     out: NDArray | null = null,
-    spacing: number[] | null = null,
+    spacing: number | readonly number[] | null = null,
   ): NDArray {
     return runIsotropic(2, image, radius, out, spacing);
   }
@@ -1030,7 +1037,7 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     image: ArrayLikeInput,
     radius: number,
     out: NDArray | null = null,
-    spacing: number[] | null = null,
+    spacing: number | readonly number[] | null = null,
   ): NDArray {
     return runIsotropic(3, image, radius, out, spacing);
   }
@@ -1372,13 +1379,17 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     tree_traverser: ArrayLikeInput | null,
   ): NDArray[] {
     const hasTree = parent !== null && parent !== undefined && tree_traverser !== null && tree_traverser !== undefined;
+    if (!hasTree && !Number.isSafeInteger(connectivity)) {
+      throw new TypeError('max_tree connectivity must be an integer');
+    }
     try {
-      return withInputBuffer(mod, image, (ip, idt, ish) =>
+      return withInputBuffer(mod, image, (ip, idt, ish, arr) =>
         withOptionalInputBuffer(mod, hasTree ? parent : null, (pp, pdt, psh) =>
           withOptionalInputBuffer(mod, hasTree ? tree_traverser : null, (tp, tdt, tsh) =>
             readOutputArrayList(
               mod,
-              mod.morphology_max_tree(ip, idt, ish, operation, threshold, connectivity, pp, pdt, psh, tp, tdt, tsh),
+              mod.morphology_max_tree(ip, idt, ish, operation, threshold,
+                hasTree ? 1 : Math.min(arr.ndim, Math.max(1, connectivity)), pp, pdt, psh, tp, tdt, tsh),
             ),
           ),
         ),
@@ -1534,11 +1545,15 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     return_num = false,
     connectivity: number | null = null,
   ): NDArray | [NDArray, number] {
+    const image = asNDArray(label_image);
+    const conn = connectivity ?? image.ndim;
+    if (!Number.isInteger(conn) || conn < 1 || conn > image.ndim) {
+      throw new RangeError('Connectivity must be between 1 and image.ndim');
+    }
     const hasBg = background !== null && background !== undefined;
     const bgVal = hasBg ? (background as number) : 0;
-    const conn = connectivity === null || connectivity === undefined ? 0 : connectivity;
     try {
-      const res = withInputBuffer(mod, label_image, (ip, idt, ish) =>
+      const res = withInputBuffer(mod, image, (ip, idt, ish) =>
         mod.morphology_label(ip, idt, ish, hasBg, bgVal, conn),
       );
       let arr: NDArray;
@@ -1644,6 +1659,13 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
       priority = priorityOrOpts as ArrayLikeInput | null;
     }
     const imgArr = asNDArray(label_image);
+    if (imgArr.ndim < 1 || imgArr.ndim > 4) {
+      throw new RangeError('remove_objects_by_distance supports 1D to 4D images');
+    }
+    if (spacing != null && spacing.length !== imgArr.ndim) {
+      throw new RangeError('spacing length must match image rank');
+    }
+    const directOut = out?.dtype === imgArr.dtype ? out : undefined;
     const sp = spacing ?? new Array<number>(imgArr.ndim).fill(1.0);
     const vSp = toVecDouble(mod, sp);
     try {
@@ -1652,10 +1674,11 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
           readOutputArray(
             mod,
             mod.morphology_remove_objects_by_distance(ip, idt, ish, min_distance, p_norm, vSp, pp, pdt, psh),
+            directOut,
           ),
         ),
       );
-      return writeOut(res, out);
+      return directOut ? res : writeOut(res, out);
     } catch (err) {
       throw translateWasmError(mod, err);
     } finally {

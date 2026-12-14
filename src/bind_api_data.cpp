@@ -7,9 +7,10 @@
 #include <nanobind/stl/string.h>
 #include <algorithm>
 #include <array>
-#include <bit>
+#include <cerrno>
 #include <cmath>
-#include <span>
+#include <cstdio>
+#include <memory>
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
@@ -116,136 +117,177 @@ b::array binary_blobs(Py_ssize_t length, double fraction, int n_dim, double volu
     return result;
 }
 
-// Streaming form of the SHA-256/512 compression used in wasm_io_data_future.
-// SHA-256 uses the high 32 bits of the first 64 SHA-512 round constants.
-constexpr std::uint64_t round_constants[]{
-        0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
-        0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
-        0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
-        0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
-        0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
-        0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
-        0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
-        0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
-        0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
-        0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
-        0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
-        0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
-        0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
-        0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
-        0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
-        0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
-        0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
-        0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
-        0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
-        0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL
-};
+struct FileHashCache {
+    nb::object sha256;
+    nb::object sha512;
+    nb::object blake2b;
+    nb::object blake2s;
+    nb::object openssl_new;
+    nb::object file_io;
+    nb::frozenset md_names;
+    bool initialized = false;
 
-template<class Word> class Sha2 {
-    static constexpr bool wide = sizeof(Word) == 8;
-    static constexpr std::size_t block_size = 16 * sizeof(Word);
-    static constexpr unsigned rounds = wide ? 80 : 64;
-    std::array<Word, 8> state{};
-    std::array<std::uint8_t, block_size> tail{};
-    std::uint64_t total = 0;
-
-    static constexpr Word word(std::uint64_t x) { return static_cast<Word>(wide ? x : x >> 32); }
-
-    void compress(const std::uint8_t* block) {
-        std::array<Word, rounds> w{};
-        for (unsigned i = 0; i < 16; ++i)
-            for (unsigned j = 0; j < sizeof(Word); ++j) w[i] = (w[i] << 8) | block[i * sizeof(Word) + j];
-        for (unsigned i = 16; i < rounds; ++i) {
-            const Word x = w[i - 15], y = w[i - 2];
-            const Word s0 = std::rotr(x, wide ? 1 : 7) ^ std::rotr(x, wide ? 8 : 18) ^ (x >> (wide ? 7 : 3));
-            const Word s1 = std::rotr(y, wide ? 19 : 17) ^ std::rotr(y, wide ? 61 : 19) ^ (y >> (wide ? 6 : 10));
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        auto [a, b, c, d, e, f, g, h] = state;
-        for (unsigned i = 0; i < rounds; ++i) {
-            const Word s1 = std::rotr(e, wide ? 14 : 6) ^ std::rotr(e, wide ? 18 : 11) ^ std::rotr(e, wide ? 41 : 25);
-            const Word t1 = h + s1 + ((e & f) ^ (~e & g)) + word(round_constants[i]) + w[i];
-            const Word s0 = std::rotr(a, wide ? 28 : 2) ^ std::rotr(a, wide ? 34 : 13) ^ std::rotr(a, wide ? 39 : 22);
-            const Word t2 = s0 + ((a & b) ^ (a & c) ^ (b & c));
-            h = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        const std::array<Word, 8> values{a, b, c, d, e, f, g, h};
-        for (unsigned i = 0; i < 8; ++i) state[i] += values[i];
-    }
-
-public:
-    Sha2() {
-        constexpr std::uint64_t initial[]{0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL,
-            0xa54ff53a5f1d36f1ULL, 0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL};
-        std::transform(std::begin(initial), std::end(initial), state.begin(), word);
-    }
-
-    void update(std::span<const std::uint8_t> data) {
-        auto used = std::size_t(total % block_size);
-        total += data.size();
-        if (used) {
-            const auto n = std::min(block_size - used, data.size());
-            std::copy_n(data.data(), n, tail.data() + used);
-            data = data.subspan(n);
-            if (used + n < block_size) return;
-            compress(tail.data());
-        }
-        while (data.size() >= block_size) {
-            compress(data.data());
-            data = data.subspan(block_size);
-        }
-        std::copy(data.begin(), data.end(), tail.begin());
-    }
-
-    std::string finish() {
-        std::array<std::uint8_t, 2 * block_size> padding{0x80};
-        auto n = block_size - std::size_t(total % block_size);
-        if (n <= 2 * sizeof(Word)) n += block_size;
-        for (unsigned i = 0; i < 8; ++i) padding[n - 1 - i] = std::uint8_t((total << 3) >> (8 * i));
-        if constexpr (wide) padding[n - 9] = std::uint8_t(total >> 61);
-        update({padding.data(), n});
-        std::string hex;
-        constexpr char digits[] = "0123456789abcdef";
-        for (auto x : state) {
-            for (int shift = sizeof(Word) * 8 - 4; shift >= 0; shift -= 4)
-                hex.push_back(digits[(x >> shift) & 15]);
-        }
-        return hex;
+    void ensure_init() {
+        if (initialized) return;
+        auto openssl = nb::module_::import_("_hashlib");
+        openssl_new = openssl.attr("new");
+        md_names = nb::cast<nb::frozenset>(openssl.attr("openssl_md_meth_names"));
+        if (nb::hasattr(openssl, "openssl_sha256")) sha256 = openssl.attr("openssl_sha256");
+        if (nb::hasattr(openssl, "openssl_sha512")) sha512 = openssl.attr("openssl_sha512");
+        initialized = true;
     }
 };
 
-std::string file_hash(nb::handle fname, const std::string& alg) {
-    Sha2<std::uint32_t> sha256;
-    Sha2<std::uint64_t> sha512;
-    nb::object other;
-    if (alg != "sha256" && alg != "sha512") {
-        // Extra algorithms are the same native digest engines exposed by CPython.
-        if (alg == "blake2b" || alg == "blake2s") other = nb::module_::import_("_blake2").attr(alg.c_str())();
-        else {
-            auto openssl = nb::module_::import_("_hashlib");
-            if (!nb::borrow<nb::frozenset>(openssl.attr("openssl_md_meth_names")).contains(alg))
-                throw nb::value_error(("Algorithm '" + alg + "' not available in hashlib").c_str());
-            other = openssl.attr("new")(alg);
+struct FileGuard {
+    std::FILE* fp = nullptr;
+    ~FileGuard() {
+        if (fp) std::fclose(fp);
+    }
+};
+
+struct PyFileGuard {
+    nb::object file;
+    void close() {
+        if (file.is_valid()) {
+            nb::object f = std::move(file);
+            f.attr("close")();
         }
     }
-    // FileIO is CPython's native binary stream. It also handles PathLike,
-    // Windows Unicode paths, descriptors and platform-specific IO exceptions.
-    auto file = nb::module_::import_("_io").attr("FileIO")(fname, "rb");
+    ~PyFileGuard() {
+        if (file.is_valid()) {
+#if PY_VERSION_HEX >= 0x030C0000
+            PyObject* exc = PyErr_GetRaisedException();
+            PyObject* res = PyObject_CallMethod(file.ptr(), "close", nullptr);
+            Py_XDECREF(res);
+            PyErr_Clear();
+            PyErr_SetRaisedException(exc);
+#else
+            PyObject *et = nullptr, *ev = nullptr, *etb = nullptr;
+            PyErr_Fetch(&et, &ev, &etb);
+            PyObject* res = PyObject_CallMethod(file.ptr(), "close", nullptr);
+            Py_XDECREF(res);
+            PyErr_Clear();
+            PyErr_Restore(et, ev, etb);
+#endif
+        }
+    }
+};
+
+#ifdef _WIN32
+struct PyMemGuard {
+    wchar_t* ptr = nullptr;
+    ~PyMemGuard() {
+        if (ptr) PyMem_Free(ptr);
+    }
+};
+#endif
+
+std::string file_hash(FileHashCache& cache, nb::handle fname, const std::string& alg) {
+    cache.ensure_init();
+    nb::object hasher;
+    if (alg == "sha256") {
+        hasher = cache.sha256.is_valid() ? cache.sha256() : cache.openssl_new("sha256");
+    } else if (alg == "sha512") {
+        hasher = cache.sha512.is_valid() ? cache.sha512() : cache.openssl_new("sha512");
+    } else if (alg == "blake2b") {
+        if (!cache.blake2b.is_valid()) cache.blake2b = nb::module_::import_("_blake2").attr("blake2b");
+        hasher = cache.blake2b();
+    } else if (alg == "blake2s") {
+        if (!cache.blake2s.is_valid()) cache.blake2s = nb::module_::import_("_blake2").attr("blake2s");
+        hasher = cache.blake2s();
+    } else {
+        if (!cache.md_names.contains(alg))
+            throw nb::value_error(("Algorithm '" + alg + "' not available in hashlib").c_str());
+        hasher = cache.openssl_new(alg);
+    }
+
+    nb::object update = hasher.attr("update");
+    constexpr std::size_t kChunk = 262144;
+
+    if (!PyLong_Check(fname.ptr())) {
+        PyObject* fspath_raw = PyOS_FSPath(fname.ptr());
+        if (!fspath_raw) throw nb::python_error();
+        nb::object fspath = nb::steal<nb::object>(fspath_raw);
+
+        FileGuard guard;
+        bool use_native = false;
+#ifdef _WIN32
+        if (PyUnicode_Check(fspath.ptr())) {
+            use_native = true;
+            PyMemGuard wpath{PyUnicode_AsWideCharString(fspath.ptr(), nullptr)};
+            if (!wpath.ptr) throw nb::python_error();
+#ifdef _MSC_VER
+            const errno_t err = _wfopen_s(&guard.fp, wpath.ptr, L"rb");
+            if (err != 0 || !guard.fp) {
+                errno = err;
+                PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, fspath.ptr());
+                throw nb::python_error();
+            }
+#else
+            guard.fp = _wfopen(wpath.ptr, L"rb");
+            if (!guard.fp) {
+                PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, fspath.ptr());
+                throw nb::python_error();
+            }
+#endif
+        }
+#else
+        use_native = true;
+        PyObject* fsbytes_raw = nullptr;
+        if (!PyUnicode_FSConverter(fspath.ptr(), &fsbytes_raw)) throw nb::python_error();
+        nb::object fsbytes = nb::steal<nb::object>(fsbytes_raw);
+        guard.fp = std::fopen(PyBytes_AS_STRING(fsbytes.ptr()), "rb");
+        if (!guard.fp) {
+            PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, fspath.ptr());
+            throw nb::python_error();
+        }
+#endif
+        if (use_native) {
+            std::unique_ptr<char[]> buf(new char[kChunk]);
+            while (true) {
+                std::size_t n = 0;
+                int read_err = 0;
+                {
+                    nb::gil_scoped_release release;
+                    errno = 0;
+                    n = std::fread(buf.get(), 1, kChunk, guard.fp);
+                    if (n < kChunk && std::ferror(guard.fp)) read_err = errno ? errno : EIO;
+                }
+                if (n > 0) {
+                    PyObject* mv_raw = PyMemoryView_FromMemory(buf.get(), static_cast<Py_ssize_t>(n), PyBUF_READ);
+                    if (!mv_raw) throw nb::python_error();
+                    PyObject* res = PyObject_CallOneArg(update.ptr(), mv_raw);
+                    Py_DECREF(mv_raw);
+                    if (!res) throw nb::python_error();
+                    Py_DECREF(res);
+                }
+                if (n < kChunk) {
+                    if (read_err) {
+                        errno = read_err;
+                        PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, fspath.ptr());
+                        throw nb::python_error();
+                    }
+                    break;
+                }
+            }
+            std::fclose(guard.fp);
+            guard.fp = nullptr;
+            return nb::cast<std::string>(hasher.attr("hexdigest")());
+        }
+    }
+
+    if (!cache.file_io.is_valid()) cache.file_io = nb::module_::import_("_io").attr("FileIO");
+    PyFileGuard py_guard{cache.file_io(fname, "rb")};
+    nb::object read = py_guard.file.attr("read");
     while (true) {
-        auto chunk = nb::cast<nb::bytes>(file.attr("read")(262144));
+        auto chunk = nb::cast<nb::bytes>(read(static_cast<Py_ssize_t>(kChunk)));
         if (!chunk.size()) break;
-        std::span bytes(reinterpret_cast<const std::uint8_t*>(chunk.data()), chunk.size());
-        if (other.is_valid()) other.attr("update")(chunk);
-        else {
-            nb::gil_scoped_release release;
-            if (alg == "sha256") sha256.update(bytes);
-            else sha512.update(bytes);
-        }
+        PyObject* res = PyObject_CallOneArg(update.ptr(), chunk.ptr());
+        if (!res) throw nb::python_error();
+        Py_DECREF(res);
     }
-    file.attr("close")();
-    if (other.is_valid()) return nb::cast<std::string>(other.attr("hexdigest")());
-    return alg == "sha256" ? sha256.finish() : sha512.finish();
+    py_guard.close();
+    return nb::cast<std::string>(hasher.attr("hexdigest")());
 }
 } // namespace
 
@@ -257,6 +299,9 @@ void bind_api_data(nb::module_& m) {
             "volume_fraction"_a = 0.5, "rng"_a = nb::none(), nb::kw_only(), "boundary_mode"_a = "nearest");
     sub.def("checkerboard", &checkerboard);
     sub.def("shepp_logan_phantom", &shepp_logan_phantom);
-    sub.def("file_hash", &file_hash, "fname"_a, "alg"_a = "sha256");
+    auto hash_cache = std::make_shared<FileHashCache>();
+    sub.def("file_hash",
+            [hash_cache](nb::handle fname, const std::string& alg) { return file_hash(*hash_cache, fname, alg); },
+            "fname"_a, "alg"_a = "sha256");
     sub.attr("__all__") = nb::make_tuple("binary_blobs", "checkerboard", "shepp_logan_phantom", "file_hash");
 }

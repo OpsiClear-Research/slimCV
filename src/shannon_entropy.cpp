@@ -90,7 +90,7 @@ std::vector<std::ptrdiff_t> radix_counts(const unsigned char* bytes, std::size_t
     if (!scratch) return {static_cast<std::ptrdiff_t>(size)};
 
     std::vector<std::ptrdiff_t> counts;
-    counts.reserve(size);
+    counts.reserve(std::min<std::size_t>(size, 4096));
     std::size_t begin = 0;
     for (std::size_t i = 1; i < size; ++i) {
         if (keys[i] != keys[begin]) {
@@ -107,18 +107,19 @@ std::vector<std::ptrdiff_t> float_counts(const void* input, std::size_t size) {
     const auto* bytes = static_cast<const unsigned char*>(input);
     if (size < 1024) return radix_counts<UInt>(bytes, size);
 
-    constexpr std::size_t slots = 512;
-    // Take the high nine bits of a full-width Fibonacci hash.
+    constexpr std::size_t slots = 4096;
+    constexpr std::size_t max_occupied = 2048;
+    // Take the high 12 bits of a full-width Fibonacci hash.
     constexpr UInt multiplier = static_cast<UInt>(sizeof(UInt) == 4 ? 0x9e3779b9ULL : 0x9e3779b97f4a7c15ULL);
-    std::array<SymbolCount<UInt>, slots> table{};
+    std::vector<SymbolCount<UInt>> table(slots);
     std::size_t occupied = 0;
     for (std::size_t i = 0; i < size; ++i) {
         const UInt key = read_key<UInt>(bytes, i);
-        std::size_t slot = static_cast<std::size_t>((key * multiplier) >> (std::numeric_limits<UInt>::digits - 9));
+        std::size_t slot = static_cast<std::size_t>((key * multiplier) >> (std::numeric_limits<UInt>::digits - 12));
         while (table[slot].count && table[slot].key != key) slot = (slot + 1) & (slots - 1);
         auto& symbol = table[slot];
         if (!symbol.count) {
-            if (occupied == 256) return radix_counts<UInt>(bytes, size, table, key);
+            if (occupied == max_occupied) return radix_counts<UInt>(bytes, size, table, key);
             symbol.key = key;
             ++occupied;
         }

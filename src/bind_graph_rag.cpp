@@ -39,6 +39,16 @@ namespace nb = nanobind;
 namespace rag = slimcv::graph_rag;
 namespace bindings = slimcv::bindings;
 
+namespace slimcv::graph_rag {
+std::vector<BoundaryEdge> sort_collapse_boundary_csr(const SparseIndices&, const SparseIndices&,
+                                                    const BoundaryValues&);
+bool weighted_distance_sums(std::span<const std::int32_t>, std::span<const std::int32_t>,
+                            std::span<const double>, std::span<double>, std::size_t);
+}
+namespace slimcv::bindings {
+bool is_plain_rag(nb::handle graph);
+}
+
 namespace {
 
 void check_array(const slimcv::bindings::array& array, bool native = true) {
@@ -191,6 +201,7 @@ struct NumpyScalarTypes {
     nb::object uint64;
     nb::object float32;
     nb::object float64;
+    nb::object float16, longdouble;
     slimcv::bindings::dtype intp_dtype;
     slimcv::bindings::dtype int32_dtype;
     slimcv::bindings::dtype int64_dtype;
@@ -207,34 +218,32 @@ struct MergeNames {
     nb::str weight{"weight"};
     nb::str labels{"labels"};
     nb::str ncut_label{"ncut label"};
-    nb::str adjacency{"adj"};
-    nb::str atlas{"_atlas"};
-    nb::str values{"values"};
-    nb::str items{"items"};
+    nb::str edges{"edges"};
     nb::str priv_adj{"_adj"};
     nb::str priv_node{"_node"};
-    nb::str priv_nodes{"_nodes"};
     nb::str max_id{"max_id"};
     nb::str cache{"_cache"};
     nb::str merge_nodes{"merge_nodes"};
     nb::str add_edge{"add_edge"};
-    nb::str add_node{"add_node"};
     nb::str remove_node{"remove_node"};
     nb::str neighbors{"neighbors"};
     nb::str next_id{"next_id"};
     nb::str add_node_silent{"_add_node_silent"};
-    nb::str adj_prop{"adj"};
     nb::str nodes_prop{"nodes"};
     nb::str dict_attr{"__dict__"};
     nb::str random{"random"};
     nb::int_ valid{3};
     nb::int_ one{1};
-    nb::float_ infinity{std::numeric_limits<double>::infinity()};
 };
 
 struct GraphRagModuleState {
     NumpyScalarTypes types;
     MergeNames names;
+    nb::object rag_type, rag_mro;
+    nb::dict rag_descriptors;
+    unsigned int type_version = 0;
+    nb::object (*plain_merge)(nb::handle, nb::handle, nb::handle, nb::handle) = nullptr;
+    nb::object sum_buffer_size;
 };
 
 GraphRagModuleState* g_module_state = nullptr;
@@ -351,16 +360,12 @@ nb::dict copy_dict(PyObject* source) {
     return checked_python_result<nb::dict>(PyDict_Copy(source));
 }
 
-std::pair<PyObject*, PyObject*> item_pair(nb::handle item) {
-    return {PyTuple_GET_ITEM(item.ptr(), 0), PyTuple_GET_ITEM(item.ptr(), 1)};
-}
-
 bool is_builtin_int_scalar(PyObject* obj, const NumpyScalarTypes* types) {
     if (PyLong_CheckExact(obj)) return true;
     if (!types) return false;
     PyObject* tp = reinterpret_cast<PyObject*>(Py_TYPE(obj));
     return tp == types->intp.ptr() || tp == types->int32.ptr() || tp == types->int64.ptr() ||
-           tp == types->uint32.ptr() || tp == types->uint64.ptr();
+           tp == types->uint32.ptr() || tp == types->uint64.ptr() || integer_node(obj, types->merge_integers);
 }
 
 nb::object copy_graph_data(const nb::dict& nodes, const nb::dict& adjacency,
@@ -470,6 +475,7 @@ std::size_t label_slots(const slimcv::bindings::array& labels, const T* data, bo
 nb::object merge_mapping(const nb::dict& nodes, std::size_t slots,
                          const nb::tuple& integer_types,
                          const NumpyScalarTypes* types = nullptr) {
+    if (!PyDict_CheckExact(nodes.ptr())) return nb::none();
     if (slots > (std::size_t{1} << 30)) {
         throw nb::value_error("RAG mapping slots exceed bound");
     }
@@ -526,26 +532,10 @@ bool invalidate_entry_list(PyObject* attrs, const nb::str& heap_item,
     return true;
 }
 
-void invalidate_heap(nb::handle graph, nb::handle src, nb::handle dst, nb::handle atlas_type,
-                     const nb::str& heap_item, const nb::int_& valid, const nb::str& adjacency,
-                     const nb::str& atlas, const nb::str& values) {
+void invalidate_heap(nb::handle graph, nb::handle src, nb::handle dst, const MergeNames& names) {
     for (auto node : {src, dst}) {
-        nb::object neighbors = graph.attr(adjacency)[node];
-        if (exact_type(neighbors.ptr(), atlas_type)) {
-            const nb::object backing = neighbors.attr(atlas);
-            if (PyDict_CheckExact(backing.ptr())) {
-                neighbors = backing;
-            }
-        }
-        // Use the dict's iterator so custom attribute objects can still run
-        // Python and have size-changing mutations detected.
-        for (auto attrs : neighbors.attr(values)()) {
-            if (PyDict_CheckExact(attrs.ptr())) {
-                invalidate_entry_list(attrs.ptr(), heap_item, valid, true);
-            } else {
-                attrs[heap_item][valid] = nb::bool_(false);
-            }
-        }
+        for (auto neighbor : graph.attr(names.neighbors)(node))
+            graph[node][neighbor][names.heap_item][names.valid] = nb::bool_(false);
     }
 }
 
@@ -658,8 +648,18 @@ nb::object threshold_graph(const nb::dict& adjacency, const nb::dict& node_data,
     const bool thresh_is_f32 = !thresh_is_double && extract_exact_float32(threshold.ptr(), float32, thresh_f32);
     const bool fast = apply && (thresh_is_double || thresh_is_f32);
     std::vector<std::pair<PyObject*, PyObject*>> removed_pairs;
-    std::vector<rag::Edge> kept;
-    kept.reserve(count);
+    // Union as edges are visited. Materializing the kept edges duplicates
+    // the adjacency for a second pass and is unnecessary even for sparse IDs.
+    std::vector<rag::Label> components(count);
+    std::iota(components.begin(), components.end(), rag::Label{0});
+    const auto root = [&](std::size_t i) {
+        auto node = static_cast<rag::Label>(i);
+        while (components[node] != node) {
+            components[node] = components[components[node]];
+            node = components[node];
+        }
+        return node;
+    };
     for (std::size_t i = 0; i < count; ++i) {
         PyObject* node = nodes[i].ptr();
         PyObject* neighbors = nbr_dicts[i];
@@ -704,7 +704,8 @@ nb::object threshold_graph(const nb::dict& adjacency, const nb::dict& node_data,
                     removed_pairs.emplace_back(node, other);
                 }
             } else if (i != j) {
-                kept.push_back({static_cast<rag::Label>(i), static_cast<rag::Label>(j)});
+                const auto a = root(i), b = root(j);
+                components[std::max(a, b)] = std::min(a, b);
             }
             return true;
         };
@@ -727,10 +728,10 @@ nb::object threshold_graph(const nb::dict& adjacency, const nb::dict& node_data,
             }
         }
     }
-    std::vector<rag::Label> components;
-    {
-        nb::gil_scoped_release release;
-        components = rag::components(count, kept);
+    rag::Label next_component = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto parent = components[i];
+        components[i] = std::cmp_equal(parent, i) ? next_component++ : components[parent];
     }
     const auto removed_edges = [&]() -> nb::list {
         if (!mutate || removed_pairs.empty()) return nb::list();
@@ -773,32 +774,37 @@ nb::object threshold_graph(const nb::dict& adjacency, const nb::dict& node_data,
         }
         return nb::list();
     };
-    if (dense) {
+    if ((dense || (apply && slots && slots <= (std::size_t{1} << 30))) && PyDict_CheckExact(node_data.ptr())) {
+        if (slots > (std::size_t{1} << 30)) throw nb::value_error("RAG threshold slots exceed bound");
+        const Py_ssize_t map_shape[] = {static_cast<Py_ssize_t>(slots)};
+        auto mapping = bindings::empty_c_array(slimcv::bindings::dtype::of<rag::Label>(), map_shape, 1);
+        auto* destination = static_cast<rag::Label*>(mapping.mutable_data());
+        std::fill_n(destination, slots, rag::Label{-1});
         const nb::str labels("labels");
-        std::size_t singletons = 0;
-        for (; singletons < count; ++singletons) {
-            auto key = nodes[singletons];
+        bool numeric = true;
+        for (std::size_t i = 0; i < count && numeric; ++i) {
+            auto key = nodes[i];
             auto* attrs = dict_item(node_data.ptr(), key.ptr());
             auto* values = attrs && PyDict_CheckExact(attrs) ? dict_item(attrs, labels.ptr()) : nullptr;
-            if (!values || !PyList_CheckExact(values) || PyList_GET_SIZE(values) != 1) {
-                break;
+            if (!values || !PyList_CheckExact(values)) { numeric = false; break; }
+            const auto n = PyList_GET_SIZE(values);
+            if (dense && n == 1 && PyList_GET_ITEM(values, 0) == key.ptr()) {
+                destination[ids[i]] = std::max(destination[ids[i]], components[i]);
+                continue;
             }
-            auto* value = PyList_GET_ITEM(values, 0);
-            if (value != key.ptr() && bounded_index(value, slots, integer_types, types) != ids[singletons]) {
-                break;
+            if (!apply && n != 1) { numeric = false; break; }
+            for (Py_ssize_t j = 0; j < n; ++j) {
+                auto* value = PyList_GET_ITEM(values, j);
+                if (apply && !is_builtin_int_scalar(value, types)) { numeric = false; break; }
+                const auto id = bounded_index(value, slots, integer_types, types);
+                if (id == slots || (!apply && id != ids[i])) { numeric = false; break; }
+                // Later components overwrite earlier ones for shared labels.
+                destination[id] = std::max(destination[id], components[i]);
             }
         }
-        if (singletons == count) {
-            if (slots > (std::size_t{1} << 30)) {
-                throw nb::value_error("RAG threshold slots exceed bound");
-            }
-            const Py_ssize_t map_shape[] = {static_cast<Py_ssize_t>(slots)};
-            auto mapping = bindings::empty_c_array(slimcv::bindings::dtype::of<rag::Label>(), map_shape, 1);
-            auto* destination = static_cast<rag::Label*>(mapping.mutable_data());
-            std::iota(destination, destination + slots, rag::Label{0});
-            for (std::size_t i = 0; i < count; ++i) {
-                destination[ids[i]] = components[i];
-            }
+        if (numeric) {
+            for (std::size_t i = 0; i < slots; ++i)
+                if (destination[i] < 0) destination[i] = static_cast<rag::Label>(i);
             return nb::make_tuple(removed_edges(), std::move(mapping));
         }
     }
@@ -1263,7 +1269,7 @@ rag::SparseIndices csr_indices(std::span<const std::byte> bytes, bool narrow) {
 
 nb::tuple boundary_csr_collapse(const bindings::array& indptr, const bindings::array& indices,
                                 const bindings::array& data, nb::handle int32, nb::handle int64,
-                                nb::handle float32, nb::handle float64, nb::handle count_type) {
+                                nb::handle float32, nb::handle float64, nb::handle count_type, bool sort_rows) {
     const auto check_csr_int = [](const bindings::array& buffer) {
         check_array(buffer);
         const auto dtype = buffer.dtype();
@@ -1299,8 +1305,10 @@ nb::tuple boundary_csr_collapse(const bindings::array& indptr, const bindings::a
                 weights = std::span{reinterpret_cast<const double*>(values.data()),
                                     values.size() / sizeof(double)};
             }
-            return rag::collapse_boundary_csr(csr_indices(offsets, narrow_offsets),
-                                              csr_indices(columns, narrow_columns), weights);
+            const auto rows = csr_indices(offsets, narrow_offsets);
+            const auto cols = csr_indices(columns, narrow_columns);
+            return sort_rows ? rag::sort_collapse_boundary_csr(rows, cols, weights)
+                             : rag::collapse_boundary_csr(rows, cols, weights);
         }, offsets_view, columns_view, values_view);
     return boundary_graph_data(edges, false, narrow_columns ? int32 : int64,
                                dwidth == 4 ? float32 : float64, count_type);
@@ -1427,16 +1435,8 @@ bool extract_double(PyObject* obj, nb::handle float64, double& out) {
 // Reproduce heapq's right-child tie handling for callback-provided weights.
 class MergeHeap {
 public:
-    struct HeapEntry {
-        double weight = 0.0;
-        std::int64_t u = 0;
-        std::int64_t v = 0;
-        bool fast_key = false;
-        nb::object item;
-    };
-
     MergeHeap(const nb::tuple& integer_types, nb::handle float64,
-              const NumpyScalarTypes* types = nullptr)
+              const NumpyScalarTypes* types)
         : integer_types_(integer_types), float64_(float64), types_(types) {}
 
     bool init_from_adjacency(PyObject* adj, const MergeNames& names) {
@@ -1464,7 +1464,7 @@ public:
         std::unordered_set<std::int64_t> seen_sparse;
         if (!use_dense && n_nodes > 0) seen_sparse.reserve(n_nodes);
 
-        std::vector<PyObject*> attrs_to_tag;
+        std::vector<nb::object> attrs_to_tag;
         entries_.clear();
         entries_.reserve(n_nodes * 4);
         attrs_to_tag.reserve(n_nodes * 4);
@@ -1498,16 +1498,16 @@ public:
                 }
                 if (is_seen) continue;
                 auto* value = dict_item(attrs, names.weight.ptr());
-                if (!value || (!PyFloat_CheckExact(value) &&
-                    !(exact_type(value, float64_) && PyFloat_Check(value))) ||
-                    std::isnan(PyFloat_AS_DOUBLE(value))) {
+                if (!value || !(PyFloat_CheckExact(value) || exact_type(value, float64_) ||
+                                exact_type(value, types_->float32) || exact_type(value, types_->float16) ||
+                                exact_type(value, types_->longdouble) || PyBool_Check(value) ||
+                                integer_node(value, integer_types_))) {
                     entries_.clear();
                     return false;
                 }
-                const double w = PyFloat_AS_DOUBLE(value);
                 nb::list entry = heap_entry(value, node, neighbor);
-                attrs_to_tag.push_back(attrs);
-                entries_.push_back(HeapEntry{w, u_id, v_id, true, std::move(entry)});
+                attrs_to_tag.push_back(nb::borrow<nb::object>(attrs));
+                entries_.push_back(std::move(entry));
             }
             if (use_dense) {
                 seen_dense[static_cast<std::size_t>(u_id)] = 1;
@@ -1515,67 +1515,44 @@ public:
                 seen_sparse.insert(u_id);
             }
         }
-        for (std::size_t i = 0; i < attrs_to_tag.size(); ++i) {
-            if (PyDict_SetItem(attrs_to_tag[i], names.heap_item.ptr(), entries_[i].item.ptr()) < 0) {
-                throw nb::python_error();
-            }
-        }
-        for (std::size_t i = entries_.size() / 2; i-- > 0;) {
-            sift_up(i);
+        // Preserve heapq.heappush's layout as well as its normal pop order:
+        // callbacks have references to the entries and may mutate sort keys.
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            const auto item = entries_[i];
+            sift_to_root(0, i);
+            set_dict_item(attrs_to_tag[i].ptr(), names.heap_item.ptr(), item.ptr());
         }
         return true;
     }
 
     bool empty() const { return entries_.empty(); }
-    const HeapEntry& top_entry() const { return entries_.front(); }
+    const nb::object& top_entry() const { return entries_.front(); }
 
     void push(nb::object item) {
-        entries_.push_back(make_entry(std::move(item)));
-        sift_to_root(0, entries_.size() - 1);
-    }
-
-    void push_fast(double weight, std::int64_t u, std::int64_t v, nb::object item) {
-        entries_.push_back(HeapEntry{weight, u, v, true, std::move(item)});
+        entries_.push_back(std::move(item));
         sift_to_root(0, entries_.size() - 1);
     }
 
     nb::object pop() {
         auto last = std::move(entries_.back());
         entries_.pop_back();
-        if (entries_.empty()) return std::move(last.item);
-        auto result = std::move(entries_[0].item);
+        if (entries_.empty()) return last;
+        auto result = std::move(entries_[0]);
         entries_[0] = std::move(last);
         sift_up(0);
         return result;
     }
 
 private:
-    HeapEntry make_entry(nb::object item) const {
-        HeapEntry entry;
-        if (PyList_CheckExact(item.ptr()) && PyList_GET_SIZE(item.ptr()) == 4) {
-            double w = 0.0;
-            std::int64_t u = 0;
-            std::int64_t v = 0;
-            if (extract_double(PyList_GET_ITEM(item.ptr(), 0), float64_, w) &&
-                extract_int64(PyList_GET_ITEM(item.ptr(), 1), integer_types_, u, types_) &&
-                extract_int64(PyList_GET_ITEM(item.ptr(), 2), integer_types_, v, types_)) {
-                entry.weight = w;
-                entry.u = u;
-                entry.v = v;
-                entry.fast_key = true;
-            }
-        }
-        entry.item = std::move(item);
-        return entry;
-    }
-
-    static bool entry_less(const HeapEntry& a, const HeapEntry& b) {
-        if (a.fast_key && b.fast_key) {
-            if (a.weight != b.weight) return a.weight < b.weight;
-            if (a.u != b.u) return a.u < b.u;
-            if (a.v != b.v) return a.v < b.v;
-        }
-        return less_than(a.item, b.item);
+    bool entry_less(const nb::object& a, const nb::object& b) const {
+        // These four-element lists are exposed as "heap item". A callback
+        // can edit any key, not just the valid flag. Never cache its value.
+        double wa, wb;
+        if (PyList_GET_SIZE(a.ptr()) && PyList_GET_SIZE(b.ptr()) &&
+            extract_double(PyList_GET_ITEM(a.ptr(), 0), float64_, wa) &&
+            extract_double(PyList_GET_ITEM(b.ptr(), 0), float64_, wb) && wa != wb)
+            return wa < wb;
+        return less_than(a, b);
     }
 
     void sift_up(std::size_t pos) {
@@ -1605,7 +1582,7 @@ private:
     nb::tuple integer_types_;
     nb::handle float64_;
     const NumpyScalarTypes* types_ = nullptr;
-    std::vector<HeapEntry> entries_;
+    std::vector<nb::object> entries_;
 };
 
 struct CloneEdge {
@@ -1614,19 +1591,10 @@ struct CloneEdge {
     nb::object nbr_adj;
 };
 
-struct SrcMergeEntry {
-    nb::object node;
-    nb::object w1;
-    nb::object nbr_adj;
-    PyObject* e2 = nullptr;
-    bool update_e2 = false;
-};
-
 struct MergeScratch {
     std::vector<nb::object> rm_neighbors;
     std::vector<nb::object> rm_target_adjs;
     std::vector<std::pair<nb::object, nb::object>> refresh_entries;
-    std::vector<SrcMergeEntry> src_entries;
     std::vector<CloneEdge> clone_edges;
 };
 
@@ -1643,67 +1611,6 @@ nb::object get_graph_dict(nb::handle graph, const nb::str& dict_attr) {
     return nb::steal<nb::object>(d);
 }
 
-PyObject* fast_dict_ptr_borrowed(nb::handle graph, const nb::str& dict_attr, nb::object& holder) {
-#if !defined(PYPY_VERSION) && PY_VERSION_HEX < 0x030e0000
-    if (PyObject** dptr = _PyObject_GetDictPtr(graph.ptr())) {
-        if (*dptr) return *dptr;
-    }
-#endif
-    auto* d = PyObject_GetAttr(graph.ptr(), dict_attr.ptr());
-    if (!d) throw nb::python_error();
-    holder = nb::steal<nb::object>(d);
-    return holder.ptr();
-}
-
-nb::object get_view_attr(PyObject* view, PyObject* attr_name) {
-    if (Py_TYPE(view)->tp_dictoffset != 0) {
-        if (PyObject* view_dict = PyObject_GenericGetDict(view, nullptr)) {
-            auto dict_owner = nb::steal<nb::object>(view_dict);
-            if (PyDict_CheckExact(dict_owner.ptr())) {
-                if (auto* val = dict_item(dict_owner.ptr(), attr_name)) {
-                    return nb::borrow<nb::object>(val);
-                }
-            }
-        } else {
-            PyErr_Clear();
-        }
-    }
-    auto* raw_ref = PyObject_GetAttr(view, attr_name);
-    if (!raw_ref) {
-        PyErr_Clear();
-        return nb::object();
-    }
-    return nb::steal<nb::object>(raw_ref);
-}
-
-bool has_no_overrides(PyObject* overrides, PyObject* adj_obj, PyObject* nodes_obj,
-                      const MergeNames& names, PyObject* node_view_type, PyObject* adj_view_type) {
-    if (!overrides || !PyDict_CheckExact(overrides)) return false;
-    const nb::str* blocked[] = {
-        &names.merge_nodes, &names.add_edge, &names.add_node, &names.remove_node,
-        &names.neighbors, &names.next_id, &names.add_node_silent
-    };
-    for (const auto* key : blocked) {
-        if (dict_item(overrides, key->ptr())) return false;
-    }
-    if (auto* cached_nodes = dict_item(overrides, names.nodes_prop.ptr())) {
-        if (!node_view_type || !PyType_Check(node_view_type) ||
-            Py_TYPE(cached_nodes) != reinterpret_cast<PyTypeObject*>(node_view_type)) {
-            return false;
-        }
-        auto ref_owner = get_view_attr(cached_nodes, names.priv_nodes.ptr());
-        if (ref_owner.ptr() != nodes_obj) return false;
-    }
-    if (auto* cached_adj = dict_item(overrides, names.adj_prop.ptr())) {
-        if (!adj_view_type || !PyType_Check(adj_view_type) ||
-            Py_TYPE(cached_adj) != reinterpret_cast<PyTypeObject*>(adj_view_type)) {
-            return false;
-        }
-        auto ref_owner = get_view_attr(cached_adj, names.atlas.ptr());
-        if (ref_owner.ptr() != adj_obj) return false;
-    }
-    return true;
-}
 
 void clear_nx_cache(PyObject* overrides, const nb::str& cache_key) {
     auto* cache = dict_item(overrides, cache_key.ptr());
@@ -1715,7 +1622,7 @@ void clear_nx_cache(PyObject* overrides, const nb::str& cache_key) {
     }
 }
 
-void update_max_id(PyObject* overrides, const nb::str& max_id_key, PyObject* candidate,
+void update_max_id(nb::handle graph, const nb::str& max_id_key, PyObject* candidate,
                    nb::object& max_id, bool& has_max_id, std::int64_t& max_id_val,
                    const nb::tuple& integer_types, const NumpyScalarTypes* types = nullptr) {
     std::int64_t cand = 0;
@@ -1723,37 +1630,29 @@ void update_max_id(PyObject* overrides, const nb::str& max_id_key, PyObject* can
         if (cand > max_id_val) {
             max_id_val = cand;
             max_id = nb::borrow<nb::object>(candidate);
-            set_dict_item(overrides, max_id_key.ptr(), max_id.ptr());
+            graph.attr(max_id_key) = max_id;
         }
         return;
     }
     if (less_than(max_id, candidate)) {
         max_id = nb::borrow<nb::object>(candidate);
-        set_dict_item(overrides, max_id_key.ptr(), max_id.ptr());
+        graph.attr(max_id_key) = max_id;
         has_max_id = extract_int64(max_id.ptr(), integer_types, max_id_val, types);
     }
 }
 
-bool check_plain_rag_invariants(PyObject* overrides, nb::object& adj_obj, nb::object& nodes_obj,
+bool check_plain_rag_invariants(nb::handle graph, nb::object& adj_obj, nb::object& nodes_obj,
                                 nb::object& max_id_obj, bool& has_max_id, std::int64_t& max_id_val,
-                                const MergeNames& names, PyObject* node_view_type, PyObject* adj_view_type,
-                                const nb::tuple& integer_types, const NumpyScalarTypes* types = nullptr) {
-    if (!overrides || !PyDict_CheckExact(overrides)) return false;
-    auto* raw_adj = dict_item(overrides, names.priv_adj.ptr());
-    auto* raw_nodes = dict_item(overrides, names.priv_node.ptr());
-    auto* raw_max = dict_item(overrides, names.max_id.ptr());
-    if (!raw_adj || !raw_nodes || !raw_max ||
-        !PyDict_CheckExact(raw_adj) || !PyDict_CheckExact(raw_nodes)) {
-        return false;
-    }
-    if (!has_no_overrides(overrides, raw_adj, raw_nodes, names, node_view_type, adj_view_type)) {
-        return false;
-    }
-    adj_obj = nb::borrow<nb::object>(raw_adj);
-    nodes_obj = nb::borrow<nb::object>(raw_nodes);
-    max_id_obj = nb::borrow<nb::object>(raw_max);
+                                const MergeNames& names, const nb::tuple& integer_types,
+                                const NumpyScalarTypes* types) {
+    if (!bindings::is_plain_rag(graph)) return false;
+    // Nanobind exposes these as data descriptors. Reading or writing them
+    // through __dict__ would bypass the actual native graph storage.
+    adj_obj = graph.attr(names.priv_adj);
+    nodes_obj = graph.attr(names.priv_node);
+    max_id_obj = graph.attr(names.max_id);
     has_max_id = extract_int64(max_id_obj.ptr(), integer_types, max_id_val, types);
-    return true;
+    return has_max_id && PyDict_CheckExact(adj_obj.ptr()) && PyDict_CheckExact(nodes_obj.ptr());
 }
 
 bool invalidate_neighbors_fast(PyObject* neighbors, const MergeNames& names) {
@@ -1808,445 +1707,48 @@ bool remove_plain_node(PyObject* adj_dict, PyObject* nodes_dict, PyObject* node,
     return true;
 }
 
-bool dict_has_all_unicode_keys(PyObject* dict) {
-    Py_ssize_t pos = 0;
-    PyObject* k = nullptr;
-    PyObject* v = nullptr;
-    while (PyDict_Next(dict, &pos, &k, &v)) {
-        if (!PyUnicode_CheckExact(k)) return false;
-        const auto len = PyUnicode_GET_LENGTH(k);
-        if ((len == 4 && PyUnicode_CompareWithASCIIString(k, "self") == 0) ||
-            (len == 9 && (PyUnicode_CompareWithASCIIString(k, "u_of_edge") == 0 ||
-                          PyUnicode_CompareWithASCIIString(k, "v_of_edge") == 0))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-nb::object merge_nodes_fast(nb::handle graph, nb::object& overrides,
-                            nb::object& adj_obj, nb::object& nodes_obj,
-                            nb::object& max_id, bool& has_max_id, std::int64_t& max_id_val,
-                            nb::handle src, nb::handle dst,
-                            nb::handle weight, bool is_min_weight, bool rag_copy,
-                            const MergeNames& names, PyObject* node_view_type, PyObject* adj_view_type,
-                            const nb::tuple& integer_types, nb::handle float64,
-                            MergeScratch& scratch, bool& plain_fast, bool& ok,
-                            const NumpyScalarTypes* types = nullptr) {
-    ok = false;
-    auto* raw_adj_src = dict_item(adj_obj.ptr(), src.ptr());
-    auto* raw_adj_dst = dict_item(adj_obj.ptr(), dst.ptr());
-    auto* raw_node_src = dict_item(nodes_obj.ptr(), src.ptr());
-    auto* raw_node_dst = dict_item(nodes_obj.ptr(), dst.ptr());
-    if (!raw_adj_src || !raw_adj_dst || !raw_node_src || !raw_node_dst ||
-        !PyDict_CheckExact(raw_adj_src) || !PyDict_CheckExact(raw_adj_dst) ||
-        !PyDict_CheckExact(raw_node_src) || !PyDict_CheckExact(raw_node_dst)) {
-        return nb::none();
-    }
-    auto adj_src_owner = nb::borrow<nb::object>(raw_adj_src);
-    auto adj_dst_owner = nb::borrow<nb::object>(raw_adj_dst);
-    auto node_src_owner = nb::borrow<nb::object>(raw_node_src);
-    auto node_dst_owner = nb::borrow<nb::object>(raw_node_dst);
-
-    const auto refresh_after_python = [&]() {
-        overrides = get_graph_dict(graph, names.dict_attr);
-        plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id,
-                                                has_max_id, max_id_val, names,
-                                                node_view_type, adj_view_type, integer_types, types);
-        if (plain_fast) {
-            auto* raw_dst = dict_item(adj_obj.ptr(), dst.ptr());
-            if (raw_dst && PyDict_CheckExact(raw_dst)) {
-                adj_dst_owner = nb::borrow<nb::object>(raw_dst);
-            } else {
-                plain_fast = false;
-                adj_dst_owner = nb::object();
-            }
-        } else {
-            adj_dst_owner = nb::object();
-        }
-    };
-
-    const auto reverify_edge_targets = [&](PyObject* node_ptr, PyObject*& out_adj_node,
-                                           PyObject*& out_adj_dst) -> bool {
-        if (node_ptr == Py_None || dst.ptr() == Py_None) return false;
-        nb::object dict_holder;
-        PyObject* cur_overrides = fast_dict_ptr_borrowed(graph, names.dict_attr, dict_holder);
-        if (!plain_fast || cur_overrides != overrides.ptr() ||
-            dict_item(overrides.ptr(), names.priv_adj.ptr()) != adj_obj.ptr() ||
-            dict_item(overrides.ptr(), names.priv_node.ptr()) != nodes_obj.ptr() ||
-            !has_no_overrides(overrides.ptr(), adj_obj.ptr(), nodes_obj.ptr(),
-                              names, node_view_type, adj_view_type)) {
-            return false;
-        }
-        if (!dict_item(nodes_obj.ptr(), node_ptr) || !dict_item(nodes_obj.ptr(), dst.ptr())) {
-            return false;
-        }
-        out_adj_node = dict_item(adj_obj.ptr(), node_ptr);
-        out_adj_dst = dict_item(adj_obj.ptr(), dst.ptr());
-        return out_adj_node && out_adj_dst &&
-            PyDict_CheckExact(out_adj_node) && PyDict_CheckExact(out_adj_dst);
-    };
-
-    const auto process_node = [&](nb::handle node) {
-        if (is_min_weight) {
-            auto* raw_adj_node = plain_fast ? dict_item(adj_obj.ptr(), node.ptr()) : nullptr;
-            if (!raw_adj_node || !PyDict_CheckExact(raw_adj_node)) {
-                nb::object attrs = vectorcall(weight, {graph.ptr(), src.ptr(), dst.ptr(), node.ptr()});
-                vectorcall(graph.attr(names.add_edge), {node.ptr(), dst.ptr(), attrs.ptr()});
-                refresh_after_python();
-                return;
-            }
-            auto adj_node_owner = nb::borrow<nb::object>(raw_adj_node);
-            auto* e1 = dict_item(raw_adj_node, src.ptr());
-            auto e1_owner = e1 ? nb::borrow<nb::object>(e1) : nb::object();
-            auto* e2 = dict_item(raw_adj_node, dst.ptr());
-            auto e2_owner = e2 ? nb::borrow<nb::object>(e2) : nb::object();
-            PyObject* w1 = names.infinity.ptr();
-            PyObject* w2 = names.infinity.ptr();
-            if (e1) {
-                if (!PyDict_CheckExact(e1)) throw nb::value_error("invalid edge dict during RAG merge");
-                w1 = dict_item(e1, names.weight.ptr());
-                if (!w1) {
-                    PyErr_SetObject(PyExc_KeyError, names.weight.ptr());
-                    throw nb::python_error();
-                }
-            }
-            if (e2) {
-                if (!PyDict_CheckExact(e2)) throw nb::value_error("invalid edge dict during RAG merge");
-                w2 = dict_item(e2, names.weight.ptr());
-                if (!w2) {
-                    PyErr_SetObject(PyExc_KeyError, names.weight.ptr());
-                    throw nb::python_error();
-                }
-            }
-            auto w1_owner = nb::borrow<nb::object>(w1);
-            auto w2_owner = nb::borrow<nb::object>(w2);
-            double d1 = 0.0, d2 = 0.0;
-            bool pick_second = false;
-            bool ran_python = false;
-            if (extract_double(w1, float64, d1) && extract_double(w2, float64, d2)) {
-                pick_second = d2 < d1;
-            } else {
-                ran_python = true;
-                pick_second = less_than(w2_owner, w1_owner);
-            }
-            const nb::object& best_w = pick_second ? w2_owner : w1_owner;
-            PyObject* cur_adj_node = raw_adj_node;
-            PyObject* cur_adj_dst = adj_dst_owner.ptr();
-            const bool targets_ok = !ran_python
-                ? (node.ptr() != Py_None && dst.ptr() != Py_None)
-                : reverify_edge_targets(node.ptr(), cur_adj_node, cur_adj_dst);
-            if (targets_ok) {
-                auto cur_adj_node_owner = nb::borrow<nb::object>(cur_adj_node);
-                auto cur_adj_dst_owner = nb::borrow<nb::object>(cur_adj_dst);
-                if (e2_owner && PyDict_CheckExact(e2_owner.ptr()) &&
-                    dict_item(cur_adj_dst, node.ptr()) == e2_owner.ptr() &&
-                    (!ran_python || dict_item(cur_adj_node, dst.ptr()) == e2_owner.ptr())) {
-                    set_dict_item(e2_owner.ptr(), names.weight.ptr(), best_w.ptr());
-                } else {
-                    nb::dict attrs;
-                    set_dict_item(attrs.ptr(), names.weight.ptr(), best_w.ptr());
-                    set_dict_item(cur_adj_node_owner.ptr(), dst.ptr(), attrs.ptr());
-                    set_dict_item(cur_adj_dst_owner.ptr(), node.ptr(), attrs.ptr());
-                }
-                update_max_id(overrides.ptr(), names.max_id, node.ptr(), max_id,
-                              has_max_id, max_id_val, integer_types, types);
-                update_max_id(overrides.ptr(), names.max_id, dst.ptr(), max_id,
-                              has_max_id, max_id_val, integer_types, types);
-                if (ran_python) {
-                    adj_dst_owner = std::move(cur_adj_dst_owner);
-                    clear_nx_cache(overrides.ptr(), names.cache);
-                }
-            } else {
-                nb::dict attrs;
-                set_dict_item(attrs.ptr(), names.weight.ptr(), best_w.ptr());
-                vectorcall(graph.attr(names.add_edge), {node.ptr(), dst.ptr(), attrs.ptr()});
-                refresh_after_python();
-            }
-        } else {
-            nb::object attrs = vectorcall(weight, {graph.ptr(), src.ptr(), dst.ptr(), node.ptr()});
-            PyObject* cur_adj_node = nullptr;
-            PyObject* cur_adj_dst = nullptr;
-            if (PyDict_CheckExact(attrs.ptr()) && dict_has_all_unicode_keys(attrs.ptr()) &&
-                reverify_edge_targets(node.ptr(), cur_adj_node, cur_adj_dst)) {
-                auto cur_adj_node_owner = nb::borrow<nb::object>(cur_adj_node);
-                auto cur_adj_dst_owner = nb::borrow<nb::object>(cur_adj_dst);
-                auto* existing = dict_item(cur_adj_node, dst.ptr());
-                if (existing && PyDict_CheckExact(existing) &&
-                    dict_item(cur_adj_dst, node.ptr()) == existing) {
-                    auto existing_owner = nb::borrow<nb::object>(existing);
-                    if (PyDict_Update(existing_owner.ptr(), attrs.ptr()) < 0) {
-                        throw nb::python_error();
-                    }
-                } else {
-                    auto edge_dict = copy_dict(attrs.ptr());
-                    set_dict_item(cur_adj_node_owner.ptr(), dst.ptr(), edge_dict.ptr());
-                    set_dict_item(cur_adj_dst_owner.ptr(), node.ptr(), edge_dict.ptr());
-                }
-                adj_dst_owner = std::move(cur_adj_dst_owner);
-                update_max_id(overrides.ptr(), names.max_id, node.ptr(), max_id,
-                              has_max_id, max_id_val, integer_types, types);
-                update_max_id(overrides.ptr(), names.max_id, dst.ptr(), max_id,
-                              has_max_id, max_id_val, integer_types, types);
-                clear_nx_cache(overrides.ptr(), names.cache);
-            } else {
-                vectorcall(graph.attr(names.add_edge), {node.ptr(), dst.ptr(), attrs.ptr()});
-                refresh_after_python();
-            }
-        }
-    };
-
-    bool handled_fast_min = false;
-    std::size_t new_in_dst = 0;
-    std::int64_t src_id = 0, dst_id = 0;
-    if (is_min_weight && has_max_id &&
-        extract_int64(src.ptr(), integer_types, src_id, types) &&
-        extract_int64(dst.ptr(), integer_types, dst_id, types) &&
-        dst_id <= max_id_val) {
-        scratch.src_entries.clear();
-        bool src_ok = true;
-        Py_ssize_t pos = 0;
-        PyObject* k = nullptr;
-        PyObject* v = nullptr;
-        while (PyDict_Next(raw_adj_src, &pos, &k, &v)) {
-            std::int64_t k_id = 0;
-            if (!extract_int64(k, integer_types, k_id, types)) {
-                src_ok = false;
-                break;
-            }
-            if (k_id == src_id || k_id == dst_id) continue;
-            if (k == Py_None || k_id > max_id_val || !PyDict_CheckExact(v)) {
-                src_ok = false;
-                break;
-            }
-            auto* w1 = dict_item(v, names.weight.ptr());
-            double d1 = 0.0;
-            if (!w1 || !extract_double(w1, float64, d1) ||
-                !(d1 < std::numeric_limits<double>::infinity())) {
-                src_ok = false;
-                break;
-            }
-            auto* nbr_adj = dict_item(adj_obj.ptr(), k);
-            if (!nbr_adj || !PyDict_CheckExact(nbr_adj) || dict_item(nbr_adj, src.ptr()) != v) {
-                src_ok = false;
-                break;
-            }
-            auto* e2 = dict_item(raw_adj_dst, k);
-            bool update_e2 = false;
-            if (e2) {
-                if (!PyDict_CheckExact(e2) || dict_item(nbr_adj, dst.ptr()) != e2) {
-                    src_ok = false;
-                    break;
-                }
-                auto* w2 = dict_item(e2, names.weight.ptr());
-                double d2 = 0.0;
-                if (!w2 || !extract_double(w2, float64, d2)) {
-                    src_ok = false;
-                    break;
-                }
-                update_e2 = d1 < d2;
-            } else {
-                ++new_in_dst;
-            }
-            scratch.src_entries.push_back({
-                nb::borrow<nb::object>(k),
-                nb::borrow<nb::object>(w1),
-                nb::borrow<nb::object>(nbr_adj),
-                e2,
-                update_e2
-            });
-        }
-        if (src_ok) {
-            bool dst_all_safe = true;
-            pos = 0;
-            while (PyDict_Next(raw_adj_dst, &pos, &k, &v)) {
-                std::int64_t k_id = 0;
-                if (!extract_int64(k, integer_types, k_id, types)) {
-                    dst_all_safe = false;
-                    break;
-                }
-                if (k_id == src_id || k_id == dst_id) continue;
-                if (k == Py_None || k_id > max_id_val || !PyDict_CheckExact(v)) {
-                    dst_all_safe = false;
-                    break;
-                }
-                auto* w2 = dict_item(v, names.weight.ptr());
-                double d2 = 0.0;
-                if (!w2 || !extract_double(w2, float64, d2) ||
-                    !(d2 < std::numeric_limits<double>::infinity())) {
-                    dst_all_safe = false;
-                    break;
-                }
-                auto* nbr_adj = dict_item(adj_obj.ptr(), k);
-                if (!nbr_adj || !PyDict_CheckExact(nbr_adj) || dict_item(nbr_adj, dst.ptr()) != v) {
-                    dst_all_safe = false;
-                    break;
-                }
-            }
-            if (dst_all_safe) {
-                handled_fast_min = true;
-            } else {
-                scratch.src_entries.clear();
-            }
-        } else {
-            scratch.src_entries.clear();
-        }
-    }
-
-    if (handled_fast_min) {
-        if (rag_copy || new_in_dst <= 1) {
-            for (const auto& entry : scratch.src_entries) {
-                if (entry.e2) {
-                    if (entry.update_e2) {
-                        set_dict_item(entry.e2, names.weight.ptr(), entry.w1.ptr());
-                    }
-                } else {
-                    nb::dict attrs;
-                    set_dict_item(attrs.ptr(), names.weight.ptr(), entry.w1.ptr());
-                    set_dict_item(entry.nbr_adj.ptr(), dst.ptr(), attrs.ptr());
-                    set_dict_item(raw_adj_dst, entry.node.ptr(), attrs.ptr());
-                }
-            }
-        } else {
-            for (const auto& entry : scratch.src_entries) {
-                if (entry.e2 && entry.update_e2) {
-                    set_dict_item(entry.e2, names.weight.ptr(), entry.w1.ptr());
-                }
-            }
-            auto first = nb::steal<nb::set>(PySet_New(raw_adj_src));
-            if (!first) throw nb::python_error();
-            const auto second = nb::steal<nb::set>(PySet_New(raw_adj_dst));
-            if (!second) throw nb::python_error();
-            auto joined = nb::steal<nb::set>(PyNumber_InPlaceOr(first.ptr(), second.ptr()));
-            if (!joined) throw nb::python_error();
-            if (PySet_Discard(joined.ptr(), src.ptr()) < 0 ||
-                PySet_Discard(joined.ptr(), dst.ptr()) < 0) {
-                throw nb::python_error();
-            }
-            for (auto node : joined) {
-                if (dict_item(raw_adj_dst, node.ptr())) continue;
-                auto* e1 = dict_item(raw_adj_src, node.ptr());
-                auto* w1 = dict_item(e1, names.weight.ptr());
-                auto* nbr_adj = dict_item(adj_obj.ptr(), node.ptr());
-                nb::dict attrs;
-                set_dict_item(attrs.ptr(), names.weight.ptr(), w1);
-                set_dict_item(nbr_adj, dst.ptr(), attrs.ptr());
-                set_dict_item(raw_adj_dst, node.ptr(), attrs.ptr());
-            }
-        }
-        scratch.src_entries.clear();
-    } else {
-        auto first = nb::steal<nb::set>(PySet_New(raw_adj_src));
-        if (!first) throw nb::python_error();
-        const auto second = nb::steal<nb::set>(PySet_New(raw_adj_dst));
-        if (!second) throw nb::python_error();
-        auto joined = nb::steal<nb::set>(PyNumber_InPlaceOr(first.ptr(), second.ptr()));
-        if (!joined) throw nb::python_error();
-        nb::object adjacent;
-        if (is_min_weight || PySet_GET_SIZE(joined.ptr()) > 8) {
-            if (PySet_Discard(joined.ptr(), src.ptr()) < 0 ||
-                PySet_Discard(joined.ptr(), dst.ptr()) < 0) {
-                throw nb::python_error();
-            }
-            adjacent = std::move(joined);
-        } else {
-            nb::set filtered;
-            for (auto item : joined) {
-                const int is_src = PyObject_RichCompareBool(item.ptr(), src.ptr(), Py_EQ);
-                if (is_src < 0) throw nb::python_error();
-                if (is_src) continue;
-                const int is_dst = PyObject_RichCompareBool(item.ptr(), dst.ptr(), Py_EQ);
-                if (is_dst < 0) throw nb::python_error();
-                if (is_dst) continue;
-                if (PySet_Add(filtered.ptr(), item.ptr()) < 0) throw nb::python_error();
-            }
-            adjacent = std::move(filtered);
-        }
-        for (auto node : adjacent) {
-            process_node(node);
-        }
-    }
-
-    auto* cur_node_src = plain_fast ? dict_item(nodes_obj.ptr(), src.ptr()) : nullptr;
-    auto* cur_node_dst = plain_fast ? dict_item(nodes_obj.ptr(), dst.ptr()) : nullptr;
-    auto cur_node_src_owner = cur_node_src ? nb::borrow<nb::object>(cur_node_src) : nb::object();
-    auto cur_node_dst_owner = cur_node_dst ? nb::borrow<nb::object>(cur_node_dst) : nb::object();
-    PyObject* raw_old_labels = (plain_fast && cur_node_src && cur_node_dst &&
-                                PyDict_CheckExact(cur_node_src) && PyDict_CheckExact(cur_node_dst))
-        ? dict_item(cur_node_src, names.labels.ptr()) : nullptr;
-    PyObject* raw_cur_labels = raw_old_labels ? dict_item(cur_node_dst, names.labels.ptr()) : nullptr;
-    if (raw_old_labels && raw_cur_labels &&
-        PyList_CheckExact(raw_old_labels) && PyList_CheckExact(raw_cur_labels)) {
-        auto old_labels = nb::borrow<nb::object>(raw_old_labels);
-        auto cur_labels = nb::borrow<nb::object>(raw_cur_labels);
-        auto new_labels = nb::steal<nb::object>(PySequence_Concat(old_labels.ptr(), cur_labels.ptr()));
-        if (!new_labels) throw nb::python_error();
-        set_dict_item(cur_node_dst_owner.ptr(), names.labels.ptr(), new_labels.ptr());
-
-        if (!remove_plain_node(adj_obj.ptr(), nodes_obj.ptr(), src.ptr(), scratch)) {
-            vectorcall(graph.attr(names.remove_node), {src.ptr()});
-            overrides = get_graph_dict(graph, names.dict_attr);
-            plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id,
-                                                    has_max_id, max_id_val, names,
-                                                    node_view_type, adj_view_type, integer_types, types);
-        } else {
-            clear_nx_cache(overrides.ptr(), names.cache);
-        }
-    } else {
-        const auto nodes_view = graph.attr(names.nodes_prop);
-        const nb::object old_labels = nodes_view[src][names.labels];
-        const nb::object cur_labels = nodes_view[dst][names.labels];
-        auto new_labels = nb::steal<nb::object>(PyNumber_Add(old_labels.ptr(), cur_labels.ptr()));
-        if (!new_labels) throw nb::python_error();
-        nodes_view[dst][names.labels] = new_labels;
-        vectorcall(graph.attr(names.remove_node), {src.ptr()});
-        overrides = get_graph_dict(graph, names.dict_attr);
-        plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id,
-                                                has_max_id, max_id_val, names,
-                                                node_view_type, adj_view_type, integer_types, types);
-    }
-    ok = true;
-    return nb::borrow<nb::object>(dst);
-}
 
 bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
-                               bool rag_copy, bool in_place, nb::handle merge, nb::handle weight,
-                               nb::handle min_weight, nb::handle atlas_type,
-                               nb::handle node_view_type, nb::handle adj_view_type,
+                               bool in_place, nb::handle merge, nb::handle weight,
                                const GraphRagModuleState& state) {
     const auto& types = state.types;
     const auto& names = state.names;
     const auto& integer_types = types.merge_integers;
     nb::handle float64 = types.float64;
-    PyObject* const nv_type = node_view_type.is_none() ? nullptr : node_view_type.ptr();
-    PyObject* const av_type = adj_view_type.is_none() ? nullptr : adj_view_type.ptr();
 
-    const nb::object backing = graph.attr(names.priv_adj);
-    if (!PyDict_CheckExact(backing.ptr())) return false;
+    nb::object adj_obj, nodes_obj, max_id_obj;
+    bool has_max_id_val = false;
+    std::int64_t max_id_val = 0;
+    const auto refresh = [&] {
+        return check_plain_rag_invariants(graph, adj_obj, nodes_obj, max_id_obj,
+                                          has_max_id_val, max_id_val, names, integer_types, &types);
+    };
     MergeHeap heap(integer_types, float64, &types);
-    if (!heap.init_from_adjacency(backing.ptr(), names)) return false;
+    if (refresh()) {
+        if (!heap.init_from_adjacency(adj_obj.ptr(), names)) return false;
+    } else {
+        for (auto edge : graph.attr(names.edges)(nb::arg("data") = true)) {
+            const nb::object src = edge[0], dst = edge[1], data = edge[2], value = data[names.weight];
+            auto item = heap_entry(value.ptr(), src.ptr(), dst.ptr());
+            heap.push(item);
+            data[names.heap_item] = item;
+        }
+    }
 
     double thresh_d = 0.0;
     const bool thresh_is_double = extract_double(threshold.ptr(), float64, thresh_d);
     const auto top_below_threshold = [&]() -> bool {
         const auto& top = heap.top_entry();
-        if (!PyList_Check(top.item.ptr()) || PyList_GET_SIZE(top.item.ptr()) != 4) {
-            throw nb::value_error("invalid RAG heap item");
+        if (PyList_GET_SIZE(top.ptr()) == 0) {
+            throw nb::index_error("list index out of range");
         }
-        if (top.fast_key && thresh_is_double) {
-            return top.weight < thresh_d;
-        }
-        auto* first = PyList_GET_ITEM(top.item.ptr(), 0);
+        auto* first = PyList_GET_ITEM(top.ptr(), 0);
+        double w = 0.0;
+        if (thresh_is_double && extract_double(first, float64, w)) return w < thresh_d;
         return less_than(nb::borrow<nb::object>(first), threshold);
     };
 
-    nb::object overrides = get_graph_dict(graph, names.dict_attr);
-    nb::object adj_obj, nodes_obj, max_id_obj;
-    bool has_max_id_val = false;
-    std::int64_t max_id_val = 0;
-    bool plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id_obj,
-                                                 has_max_id_val, max_id_val, names,
-                                                 nv_type, av_type, integer_types, &types);
+    bool plain_fast;
     MergeScratch scratch;
 
     while (!heap.empty()) {
@@ -2261,12 +1763,13 @@ bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
         const int valid_flag = PyObject_IsTrue(flag.ptr());
         if (valid_flag < 0) throw nb::python_error();
         if (!valid_flag) continue;
+        // Heap comparisons and __bool__ may themselves run user code.
+        plain_fast = refresh();
 
         if (!(plain_fast &&
               invalidate_neighbors_fast(dict_item(adj_obj.ptr(), src.ptr()), names) &&
               invalidate_neighbors_fast(dict_item(adj_obj.ptr(), dst.ptr()), names))) {
-            invalidate_heap(graph, src, dst, atlas_type, names.heap_item, names.valid,
-                            names.adjacency, names.atlas, names.values);
+            invalidate_heap(graph, src, dst, names);
         }
 
         if (!in_place) {
@@ -2294,10 +1797,7 @@ bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
                     next = nb::steal<nb::object>(PyNumber_Add(max_id_obj.ptr(), names.one.ptr()));
                     if (!next) throw nb::python_error();
                     if (!PyLong_CheckExact(max_id_obj.ptr())) {
-                        overrides = get_graph_dict(graph, names.dict_attr);
-                        plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id_obj,
-                                                                has_max_id_val, max_id_val, names,
-                                                                nv_type, av_type, integer_types, &types);
+                        plain_fast = refresh();
                     }
                 }
                 auto* raw_dst_node = plain_fast ? dict_item(nodes_obj.ptr(), dst.ptr()) : nullptr;
@@ -2355,20 +1855,19 @@ bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
                         if (all_nbrs_le_max) {
                             max_id_val = next_val;
                             max_id_obj = next;
-                            set_dict_item(overrides.ptr(), names.max_id.ptr(), max_id_obj.ptr());
+                            graph.attr(names.max_id) = max_id_obj;
                         } else {
                             for (const auto& ce : scratch.clone_edges) {
-                                update_max_id(overrides.ptr(), names.max_id, ce.neighbor.ptr(),
+                                update_max_id(graph, names.max_id, ce.neighbor.ptr(),
                                               max_id_obj, has_max_id_val, max_id_val, integer_types, &types);
                             }
-                            update_max_id(overrides.ptr(), names.max_id, next.ptr(),
+                            update_max_id(graph, names.max_id, next.ptr(),
                                           max_id_obj, has_max_id_val, max_id_val, integer_types, &types);
                         }
                         scratch.clone_edges.clear();
                         if (!remove_plain_node(adj_obj.ptr(), nodes_obj.ptr(), dst.ptr(), scratch)) {
                             throw nb::value_error("invalid neighbor dict removing dst RAG node");
                         }
-                        clear_nx_cache(overrides.ptr(), names.cache);
                         dst = std::move(next);
                         did_fast_clone = true;
                     }
@@ -2388,36 +1887,17 @@ bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
                 }
                 vectorcall(graph.attr(names.remove_node), {dst.ptr()});
                 dst = std::move(next);
-                overrides = get_graph_dict(graph, names.dict_attr);
-                plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id_obj,
-                                                        has_max_id_val, max_id_val, names,
-                                                        nv_type, av_type, integer_types, &types);
+                plain_fast = refresh();
             }
         }
 
         vectorcall(merge, {graph.ptr(), src.ptr(), dst.ptr()});
-        overrides = get_graph_dict(graph, names.dict_attr);
-        plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id_obj,
-                                                has_max_id_val, max_id_val, names,
-                                                nv_type, av_type, integer_types, &types);
-
-        const bool is_min_weight = weight.is(min_weight);
-        nb::object merged;
-        bool merged_fast = false;
-        if (plain_fast) {
-            merged = merge_nodes_fast(graph, overrides, adj_obj, nodes_obj, max_id_obj,
-                                      has_max_id_val, max_id_val,
-                                      src, dst, weight, is_min_weight, rag_copy, names,
-                                      nv_type, av_type, integer_types,
-                                      float64, scratch, plain_fast, merged_fast, &types);
-        }
-        if (!merged_fast) {
-            merged = vectorcall(graph.attr(names.merge_nodes), {src.ptr(), dst.ptr(), weight.ptr()});
-            overrides = get_graph_dict(graph, names.dict_attr);
-            plain_fast = check_plain_rag_invariants(overrides.ptr(), adj_obj, nodes_obj, max_id_obj,
-                                                    has_max_id_val, max_id_val, names,
-                                                    nv_type, av_type, integer_types, &types);
-        }
+        plain_fast = refresh();
+        // Use exactly the same native contraction as RAG.merge_nodes.
+        // Instance and class overrides keep the normal method dispatch.
+        nb::object merged = plain_fast ? state.plain_merge(graph, src, dst, weight)
+            : vectorcall(graph.attr(names.merge_nodes), {src.ptr(), dst.ptr(), weight.ptr()});
+        plain_fast = refresh();
 
         bool refreshed_fast = false;
         if (plain_fast) {
@@ -2439,8 +1919,6 @@ bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
                         nb::borrow<nb::object>(attrs));
                 }
                 if (all_plain) {
-                    std::int64_t merged_id = 0;
-                    const bool has_merged_id = extract_int64(merged.ptr(), integer_types, merged_id, &types);
                     for (const auto& [nbr_obj, attrs_obj] : scratch.refresh_entries) {
                         invalidate_entry_list(attrs_obj.ptr(), names.heap_item, names.valid, true);
                         auto* value = dict_item(attrs_obj.ptr(), names.weight.ptr());
@@ -2451,15 +1929,7 @@ bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
                         auto value_owner = nb::borrow<nb::object>(value);
                         auto item = heap_entry(value_owner.ptr(), merged.ptr(), nbr_obj.ptr());
                         set_dict_item(attrs_obj.ptr(), names.heap_item.ptr(), item.ptr());
-                        double w_val = 0.0;
-                        std::int64_t nbr_id = 0;
-                        if (has_merged_id &&
-                            extract_double(value_owner.ptr(), float64, w_val) &&
-                            extract_int64(nbr_obj.ptr(), integer_types, nbr_id, &types)) {
-                            heap.push_fast(w_val, merged_id, nbr_id, std::move(item));
-                        } else {
-                            heap.push(std::move(item));
-                        }
+                        heap.push(std::move(item));
                     }
                     refreshed_fast = true;
                 }
@@ -2467,18 +1937,16 @@ bool merge_hierarchical_native(nb::handle graph, const nb::object& threshold,
             }
         }
         if (!refreshed_fast) {
-            const nb::object neighbors = graph.attr(names.adjacency)[merged];
-            for (auto pair : vectorcall(neighbors.attr(names.items), {})) {
-                if (!PyTuple_Check(pair.ptr()) || PyTuple_GET_SIZE(pair.ptr()) != 2) {
-                    throw nb::value_error("invalid RAG neighbor item");
+            for (auto neighbor : graph.attr(names.neighbors)(merged)) {
+                const nb::object data = graph[merged][neighbor];
+                try {
+                    data[names.heap_item][names.valid] = nb::bool_(false);
+                    graph[merged][neighbor][names.heap_item][names.valid] = nb::bool_(false);
+                } catch (const nb::python_error& error) {
+                    if (!error.matches(PyExc_KeyError)) throw;
                 }
-                const auto [neighbor, attrs] = item_pair(pair);
-                const nb::handle data(attrs);
-                const int contains = PySequence_Contains(data.ptr(), names.heap_item.ptr());
-                if (contains < 0) throw nb::python_error();
-                if (contains) data[names.heap_item][names.valid] = nb::bool_(false);
                 const nb::object value = data[names.weight];
-                auto item = heap_entry(value.ptr(), merged.ptr(), neighbor);
+                auto item = heap_entry(value.ptr(), merged.ptr(), neighbor.ptr());
                 data[names.heap_item] = item;
                 heap.push(std::move(item));
             }
@@ -2699,33 +2167,30 @@ bool cut_normalized_native(nb::handle rag_obj, const nb::object& thresh_obj,
                 set_dict_item(nbrs, node, edge.ptr());
             }
         }
+        nb::object cur_max = rag_obj.attr(names.max_id);
+        std::int64_t cur_val;
+        if (extract_int64(cur_max.ptr(), types.merge_integers, cur_val, &types)
+                ? max_id > cur_val : less_than(cur_max, root_keys[max_node_idx]))
+            rag_obj.attr(names.max_id) = root_keys[max_node_idx];
         nb::object overrides = get_graph_dict(rag_obj, names.dict_attr);
-        if (PyDict_CheckExact(overrides.ptr())) {
-            auto* cur_max_obj = dict_item(overrides.ptr(), names.max_id.ptr());
-            if (cur_max_obj) {
-                std::int64_t cur_max_val = 0;
-                if (extract_int64(cur_max_obj, types.merge_integers, cur_max_val, &types)) {
-                    if (max_id > cur_max_val) {
-                        set_dict_item(overrides.ptr(), names.max_id.ptr(), root_keys[max_node_idx].ptr());
-                    }
-                } else if (less_than(nb::handle(cur_max_obj), root_keys[max_node_idx])) {
-                    set_dict_item(overrides.ptr(), names.max_id.ptr(), root_keys[max_node_idx].ptr());
-                }
-            } else {
-                set_dict_item(overrides.ptr(), names.max_id.ptr(), root_keys[max_node_idx].ptr());
-            }
-            clear_nx_cache(overrides.ptr(), names.cache);
-        }
+        if (PyDict_CheckExact(overrides.ptr())) clear_nx_cache(overrides.ptr(), names.cache);
     }
 
     nb::object rng_random = rng_obj.attr(names.random);
 
-    auto step = [&](auto& self,
-                    std::vector<std::int32_t>& order,
-                    std::vector<std::int32_t>& w_off,
-                    std::vector<std::int32_t>& w_idx,
-                    std::vector<double>& w_val,
-                    bool has_off_diag) -> void {
+    struct Subgraph {
+        std::vector<std::int32_t> order, offsets, indices;
+        std::vector<double> weights;
+        bool has_off_diag;
+    };
+    std::vector<Subgraph> pending;
+    std::vector<std::int32_t> root_order(root_size);
+    std::iota(root_order.begin(), root_order.end(), std::int32_t{0});
+    pending.push_back({std::move(root_order), std::move(root_off), std::move(root_idx),
+                       std::move(root_val), root_has_off_diag});
+    while (!pending.empty()) {
+        auto [order, w_off, w_idx, w_val, has_off_diag] = std::move(pending.back());
+        pending.pop_back();
         const std::size_t m = order.size();
         if (m > 2 && has_off_diag) {
             nb::int_ py_m(m);
@@ -2756,52 +2221,6 @@ bool cut_normalized_native(nb::handle rag_obj, const nb::object& thresh_obj,
                 }, start_view);
 
             if (!solved) {
-                if (2 * m < root_size) {
-                    nb::list selected;
-                    std::unordered_map<PyObject*, std::int32_t> previous;
-                    previous.reserve(m);
-                    for (std::size_t pos_i = 0; pos_i < m; ++pos_i) {
-                        PyObject* key = root_keys[order[pos_i]].ptr();
-                        selected.append(nb::handle(key));
-                        previous.emplace(key, static_cast<std::int32_t>(pos_i));
-                    }
-                    const nb::set membership(selected);
-                    if (static_cast<std::size_t>(membership.size()) != m) {
-                        throw nb::value_error("duplicate keys in RAG normalized split");
-                    }
-                    std::vector<std::int32_t> perm_local;
-                    perm_local.reserve(m);
-                    for (auto node : membership) {
-                        const auto it = previous.find(node.ptr());
-                        if (it == previous.end()) {
-                            throw nb::value_error("invalid key in RAG normalized split");
-                        }
-                        perm_local.push_back(it->second);
-                    }
-                    std::vector<std::int32_t> new_order(m);
-                    std::vector<double> new_deg(m);
-                    for (std::size_t i = 0; i < m; ++i) {
-                        new_order[i] = order[perm_local[i]];
-                        new_deg[i] = degrees[perm_local[i]];
-                    }
-                    std::vector<std::int32_t> nw_off, nw_idx, nlap_off, nlap_idx;
-                    std::vector<double> nw_val, nlap_val;
-                    {
-                        nb::gil_scoped_release release;
-                        rag::extract_induced_csc(w_off, w_idx, w_val, perm_local, nw_off, nw_idx, nw_val);
-                        rag::extract_induced_csc(lap_off, lap_idx, lap_val, perm_local,
-                                                 nlap_off, nlap_idx, nlap_val);
-                    }
-                    order = std::move(new_order);
-                    degrees = std::move(new_deg);
-                    w_off = std::move(nw_off);
-                    w_idx = std::move(nw_idx);
-                    w_val = std::move(nw_val);
-                    lap_off = std::move(nlap_off);
-                    lap_idx = std::move(nlap_idx);
-                    lap_val = std::move(nlap_val);
-                }
-
                 auto vec_arr = nb::cast<bindings::array>(vectorcall(
                     eigsh_cb,
                     {to_array(lap_val).ptr(), to_array(lap_idx).ptr(), to_array(lap_off).ptr(),
@@ -2822,13 +2241,29 @@ bool cut_normalized_native(nb::handle rag_obj, const nb::object& thresh_obj,
 
             if (cut.cost < thresh) {
                 std::vector<std::int32_t> left_local, right_local;
-                left_local.reserve(m);
-                right_local.reserve(m);
+                const auto n_left = static_cast<std::size_t>(std::count(cut.mask.begin(), cut.mask.end(), 1));
+                left_local.reserve(n_left);
+                right_local.reserve(m - n_left);
                 for (std::size_t i = 0; i < m; ++i) {
                     (cut.mask[i] ? left_local : right_local).push_back(static_cast<std::int32_t>(i));
                 }
-                auto run_child = [&](const std::vector<std::int32_t>& local_part) {
+                auto push_child = [&](std::vector<std::int32_t>& local_part) {
                     const std::size_t cm = local_part.size();
+                    if (cm > 2 && cm < root_size - cm) {
+                        // A NetworkX filtered view iterates the membership
+                        // set rather than the root dict below half its size.
+                        // Use that order for W, D, v0 and both eigensolvers.
+                        nb::set members;
+                        std::unordered_map<PyObject*, std::int32_t> positions;
+                        positions.reserve(cm);
+                        for (auto j : local_part) {
+                            const auto& key = root_keys[order[j]];
+                            members.add(key);
+                            positions.emplace(key.ptr(), j);
+                        }
+                        std::size_t pos = 0;
+                        for (auto key : members) local_part[pos++] = positions.at(key.ptr());
+                    }
                     std::vector<std::int32_t> child_order(cm);
                     for (std::size_t i = 0; i < cm; ++i) child_order[i] = order[local_part[i]];
                     std::vector<std::int32_t> cw_off, cw_idx;
@@ -2839,11 +2274,14 @@ bool cut_normalized_native(nb::handle rag_obj, const nb::object& thresh_obj,
                         child_nz = rag::extract_induced_csc(w_off, w_idx, w_val, local_part,
                                                              cw_off, cw_idx, cw_val);
                     }
-                    self(self, child_order, cw_off, cw_idx, cw_val, child_nz);
+                    pending.push_back({std::move(child_order), std::move(cw_off), std::move(cw_idx),
+                                       std::move(cw_val), child_nz});
                 };
-                run_child(left_local);
-                run_child(right_local);
-                return;
+                // Depth-first in reference order, without retaining all the
+                // ancestor matrices when successive cuts peel one component.
+                push_child(right_local);
+                push_child(left_local);
+                continue;
             }
         }
 
@@ -2880,11 +2318,7 @@ bool cut_normalized_native(nb::handle rag_obj, const nb::object& thresh_obj,
                 }
             }
         }
-    };
-
-    std::vector<std::int32_t> root_order(root_size);
-    std::iota(root_order.begin(), root_order.end(), std::int32_t{0});
-    step(step, root_order, root_off, root_idx, root_val, root_has_off_diag);
+    }
     return true;
 }
 
@@ -2957,10 +2391,10 @@ nb::object py_boundary_graph(const slimcv::bindings::array& labels, const slimcv
 }
 
 nb::tuple py_boundary_csr_collapse(const slimcv::bindings::array& indptr, const slimcv::bindings::array& indices,
-                                   const slimcv::bindings::array& data) {
+                                   const slimcv::bindings::array& data, bool sort_rows) {
     const auto& types = module_state().types;
     return boundary_csr_collapse(indptr, indices, data, types.int32, types.int64,
-                                 types.float32, types.float64, types.default_int);
+                                 types.float32, types.float64, types.default_int, sort_rows);
 }
 
 bool py_merge_hierarchical(nb::handle graph, const nb::object& threshold, bool in_place,
@@ -2968,9 +2402,8 @@ bool py_merge_hierarchical(nb::handle graph, const nb::object& threshold, bool i
                            nb::handle atlas_type, const nb::callable& heapify,
                            nb::handle node_view_type, nb::handle adj_view_type,
                            bool rag_copy) {
-    (void)heapify;
-    return merge_hierarchical_native(graph, threshold, rag_copy, in_place, merge, weight, min_weight,
-                                     atlas_type, node_view_type, adj_view_type, module_state());
+    (void)heapify; (void)rag_copy; (void)min_weight; (void)atlas_type; (void)node_view_type; (void)adj_view_type;
+    return merge_hierarchical_native(graph, threshold, in_place, merge, weight, module_state());
 }
 
 bool py_cut_normalized(nb::handle rag, const nb::object& thresh, std::size_t num_cuts,
@@ -3046,38 +2479,87 @@ nb::object py_apply_threshold(const nb::dict& adjacency, const nb::dict& nodes,
                            slots, true, mutate, &types);
 }
 
-slimcv::bindings::array py_central(const slimcv::bindings::array& offsets, const slimcv::bindings::array& indices, const slimcv::bindings::array& weights) {
+bindings::array py_central(const bindings::array& offsets, const bindings::array& indices,
+                           const bindings::array& weights, bool allow_weighted) {
     check_csr(offsets, indices, weights);
     const auto size = static_cast<std::size_t>(offsets.size() - 1);
     const Py_ssize_t empty_shape[] = {0};
-    if (size < 2 || size > 10000) {
+    if (!allow_weighted && size < 2) {
         return bindings::empty_c_array(slimcv::bindings::dtype::of<double>(), empty_shape, 1);
     }
+    constexpr auto changed = "RAG CSR size changed during allocation";
+    const bindings::ValidatedView rows_view(offsets, offsets.dtype(), changed);
+    const bindings::ValidatedView cols_view(indices, indices.dtype(), changed);
+    const bindings::ValidatedView weights_view(weights, weights.dtype(), changed);
     const Py_ssize_t out_shape[] = {static_cast<Py_ssize_t>(size)};
     auto result = bindings::empty_c_array(slimcv::bindings::dtype::of<double>(), out_shape, 1);
-    auto* totals = static_cast<double*>(result.mutable_data());
-    check_csr(offsets, indices, weights);
-    if (static_cast<std::size_t>(offsets.size() - 1) != size) {
-        throw nb::value_error("RAG CSR size changed during allocation");
-    }
-    const auto entries = static_cast<std::size_t>(weights.size());
-    const auto* rows = static_cast<const std::int32_t*>(offsets.data());
-    const auto* columns = static_cast<const std::int32_t*>(indices.data());
-    const auto* data = static_cast<const double*>(weights.data());
-    bool supported;
-    {
-        nb::gil_scoped_release release;
-        supported = rag::central_distances_into(size, rows, columns, data, entries, totals);
+    const bindings::ValidatedView out_view(result, result.dtype(), changed, {.writeable = true});
+    const auto& getbufsize = module_state().sum_buffer_size;
+    const auto block = allow_weighted && getbufsize ? nb::cast<std::size_t>(getbufsize()) : 0;
+    const bool supported = bindings::ValidatedView::with_gil_released<
+        const std::int32_t, const std::int32_t, const double, double>([&](auto rows, auto cols, auto w, auto totals) {
+            return allow_weighted ? rag::weighted_distance_sums(rows, cols, w, totals, block)
+                : rag::central_distances_into(size, rows.data(), cols.data(), w.data(), w.size(), totals.data());
+        }, rows_view, cols_view, weights_view, out_view);
+    if (!supported && allow_weighted) {
+        PyErr_SetString(PyExc_NotImplementedError, "central_pixel negative or NaN edge weight does not support these inputs");
+        throw nb::python_error();
     }
     return supported ? result : bindings::empty_c_array(slimcv::bindings::dtype::of<double>(), empty_shape, 1);
 }
 
 } // namespace
 
+namespace slimcv::bindings {
+nb::object plain_rag_copy_data(const nb::dict& nodes, const nb::dict& adjacency) {
+    if (!PyDict_CheckExact(nodes.ptr()) || !PyDict_CheckExact(adjacency.ptr())) return nb::none();
+    const auto& types = module_state().types;
+    return copy_graph_data(nodes, adjacency, types.merge_integers, &types);
+}
+
+void register_plain_rag(nb::handle type,
+    nb::object (*merge)(nb::handle, nb::handle, nb::handle, nb::handle)) {
+    auto& state = *g_module_state;
+    auto* tp = reinterpret_cast<PyTypeObject*>(type.ptr());
+    state.rag_type = nb::borrow<nb::object>(type);
+    state.rag_mro = nb::borrow<nb::object>(tp->tp_mro);
+    state.rag_descriptors = copy_dict(tp->tp_dict);
+    state.type_version = tp->tp_version_tag;
+    state.plain_merge = merge;
+}
+
+bool is_plain_rag(nb::handle graph) {
+    if (!g_module_state) return false;
+    auto& state = *g_module_state;
+    auto* tp = Py_TYPE(graph.ptr());
+    if (reinterpret_cast<PyObject*>(tp) != state.rag_type.ptr() || tp->tp_mro != state.rag_mro.ptr()) return false;
+    // CPython invalidates the type version on descriptor or method changes.
+    // If it changed (or isn't assigned), compare identities, never equality.
+    if (!tp->tp_version_tag || tp->tp_version_tag != state.type_version) {
+        if (PyDict_GET_SIZE(tp->tp_dict) != PyDict_GET_SIZE(state.rag_descriptors.ptr())) return false;
+        for (auto [key, value] : state.rag_descriptors)
+            if (dict_item(tp->tp_dict, key.ptr()) != value.ptr()) return false;
+        state.type_version = tp->tp_version_tag;
+    }
+#if !defined(PYPY_VERSION) && PY_VERSION_HEX < 0x030e0000
+    if (PyObject** ptr = _PyObject_GetDictPtr(graph.ptr()))
+        return !*ptr || (PyDict_CheckExact(*ptr) && PyDict_GET_SIZE(*ptr) == 0);
+#endif
+    const auto dict = get_graph_dict(graph, state.names.dict_attr);
+    return PyDict_CheckExact(dict.ptr()) && PyDict_GET_SIZE(dict.ptr()) == 0;
+}
+
+bool plain_rag_integer(nb::handle key) {
+    return is_builtin_int_scalar(key.ptr(), &module_state().types);
+}
+} // namespace slimcv::bindings
+
 void bind_graph_rag(nb::module_& module) {
     const auto numpy = nb::module_::import_("numpy");
     auto state = std::make_unique<GraphRagModuleState>();
     auto& types = state->types;
+    if (nb::cast<bool>(numpy.attr("lib").attr("NumpyVersion")(numpy.attr("__version__")).attr("__lt__")("2.3.0")))
+        state->sum_buffer_size = numpy.attr("getbufsize");
     types.intp = numpy.attr("intp");
     types.default_int = numpy.attr("int_");
     types.int32 = numpy.attr("int32");
@@ -3086,6 +2568,8 @@ void bind_graph_rag(nb::module_& module) {
     types.uint64 = numpy.attr("uint64");
     types.float32 = numpy.attr("float32");
     types.float64 = numpy.attr("float64");
+    types.float16 = numpy.attr("float16");
+    types.longdouble = numpy.attr("longdouble");
     types.intp_dtype = slimcv::bindings::dtype::from_args(types.intp);
     types.int32_dtype = slimcv::bindings::dtype::from_args(types.int32);
     types.int64_dtype = slimcv::bindings::dtype::from_args(types.int64);
@@ -3098,7 +2582,9 @@ void bind_graph_rag(nb::module_& module) {
         types.intp, types.int32, types.uint32, types.uint64,
         types.float32, types.float64, types.int64);
     types.merge_integers = nb::make_tuple(
-        types.intp, types.int32, types.int64, types.uint32, types.uint64);
+        types.intp, types.int32, types.int64, types.uint32, types.uint64,
+        numpy.attr("int8"), numpy.attr("uint8"), numpy.attr("int16"), numpy.attr("uint16"),
+        numpy.attr("longlong"), numpy.attr("ulonglong"));
 
     GraphRagModuleState* raw_state = state.get();
     nb::capsule state_capsule(raw_state, [](void* ptr) noexcept {
@@ -3114,7 +2600,8 @@ void bind_graph_rag(nb::module_& module) {
     module.def("graph_rag_boundary_csr_build", &boundary_csr_build,
                nb::arg("labels"), nb::arg("values"), nb::arg("connectivity"), nb::arg("wide"),
                nb::arg("slots") = 0);
-    module.def("graph_rag_boundary_csr_collapse", &py_boundary_csr_collapse);
+    module.def("graph_rag_boundary_csr_collapse", &py_boundary_csr_collapse,
+               nb::arg("indptr"), nb::arg("indices"), nb::arg("data"), nb::arg("sort_rows") = false);
     module.def("graph_rag_gather", &gather_labels);
     module.def("graph_rag_mapped_centroids", &mapped_centroids);
     module.def("graph_rag_fiedler", &fiedler_graph);
@@ -3126,6 +2613,10 @@ void bind_graph_rag(nb::module_& module) {
                nb::arg("rag_copy") = false);
     module.def("graph_rag_copy_data", &py_copy_graph_data);
     module.def("graph_rag_merge_mapping", &py_merge_mapping);
+    module.def("graph_rag_merge_mapping", [](const nb::dict& nodes, std::size_t slots) {
+        const auto& scalar_types = module_state().types;
+        return merge_mapping(nodes, slots, scalar_types.merge_integers, &scalar_types);
+    });
     module.def("graph_rag_label_slots", &py_label_slots,
                nb::arg("labels"), nb::arg("require_max_plus_one") = true);
     module.def("graph_rag_check", &bindings::check_array_storage_with_buffers);
@@ -3135,7 +2626,8 @@ void bind_graph_rag(nb::module_& module) {
     module.def("graph_rag_apply_threshold", &py_apply_threshold,
                nb::arg("adjacency"), nb::arg("nodes"), nb::arg("threshold"), nb::arg("slots"),
                nb::arg("mutate") = true);
-    module.def("graph_rag_central", &py_central);
+    module.def("graph_rag_central", &py_central, nb::arg("offsets"), nb::arg("indices"),
+               nb::arg("weights"), nb::arg("allow_weighted") = false);
     module.def("graph_rag_spectral", &spectral_graph,
                nb::arg("vector"), nb::arg("degrees"), nb::arg("offsets"),
                nb::arg("indices"), nb::arg("weights"), nb::arg("cuts"),

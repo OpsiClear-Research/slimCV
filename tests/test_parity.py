@@ -5,8 +5,11 @@ import sys
 import numpy as np
 import pytest
 pytest.importorskip("skimage")
-from skimage import color, filters
+from skimage import color, exposure, filters, util
 from slimcv import _core as xx
+
+
+ND_SHAPES = [(1,), (3,), (2, 3, 4), (2, 1, 5, 3)]
 
 
 @pytest.fixture(autouse=True, params=[1, 4])
@@ -24,6 +27,7 @@ def image(shape, dtype, seed=42):
 
 
 def close(actual, expected):
+    assert actual.shape == expected.shape
     assert actual.dtype == expected.dtype
     tol = 2e-6 if expected.dtype == np.float32 else 2e-13
     np.testing.assert_allclose(actual, expected, rtol=tol, atol=tol)
@@ -87,6 +91,70 @@ def test_strides_and_input_unchanged(dtype):
     np.testing.assert_array_equal(a, original)
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.float64])
+@pytest.mark.parametrize("shape", ND_SHAPES)
+def test_spatial_ranks_and_strides(dtype, shape):
+    a = image(shape[::-1], dtype).T[::-1]
+    rgb = image((*shape, 3), dtype)[::-1, ..., ::-1]
+    a.flags.writeable = rgb.flags.writeable = False
+    original, original_rgb = a.copy(), rgb.copy()
+    for source, result, expected in [
+        (a, xx.sobel(a), filters.sobel(a)),
+        (a, xx.gaussian(a), filters.gaussian(a)),
+        (a, xx.gaussian(a, 0.7, mode="reflect", preserve_range=True),
+         filters.gaussian(a, 0.7, mode="reflect", preserve_range=True)),
+        (a, xx.gray2rgb(a), color.gray2rgb(a)),
+        (rgb, xx.rgb2gray(rgb), color.rgb2gray(rgb)),
+        (a, xx.invert(a), util.invert(a)),
+        (a, xx.invert(a, signed_float=True), util.invert(a, signed_float=True)),
+    ]:
+        close(result, expected)
+        assert not np.shares_memory(result, source)
+    assert xx.threshold_mean(a) == pytest.approx(np.mean(a, dtype=np.float64))
+    np.testing.assert_array_equal(a, original)
+    np.testing.assert_array_equal(rgb, original_rgb)
+
+
+@pytest.mark.parametrize("name", ["sobel", "prewitt", "scharr"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.float64])
+@pytest.mark.parametrize("shape", [(13,), (3, 4, 5), (2, 1, 4, 3)])
+def test_gradient_axes(name, dtype, shape):
+    a = image(shape, dtype)[..., ::-1]
+    reference = getattr(filters, name)
+    public = getattr(xx.filters, name)
+    expected = reference(a)
+    close(xx.gradient(a, name), expected)
+    close(public(a), expected)
+    for axis in range(a.ndim):
+        # skimage 0.26 also smooths the derivative axis for negative indices.
+        # Use its positive index for both spellings of each signed component.
+        component = reference(a, axis=axis)
+        close(xx.gradient(a, name, axis), component)
+        close(public(a, axis=axis), component)
+        close(public(a, axis=axis - a.ndim), component)
+
+
+def test_public_gradient_overflow():
+    a = np.zeros((3, 4, 5), np.float32)
+    a[1] = 1e30
+    with np.errstate(over="raise"), pytest.raises(FloatingPointError, match="overflow"):
+        xx.filters.sobel(a)
+
+
+@pytest.mark.parametrize("shape", ND_SHAPES)
+def test_spatial_reductions_and_exposure(shape):
+    a = image(shape, np.uint8)[..., ::-1]
+    flat = a.ravel()
+    threshold = filters.threshold_otsu(flat)
+    assert xx.threshold_otsu(a) == threshold
+    assert xx.threshold_otsu_result(a) == (threshold, a.min() == a.max())
+    assert xx.intensity_bounds(a) == (a.min(), a.max())
+    np.testing.assert_array_equal(xx.histogram_u8(a), exposure.histogram(flat))
+    close(xx.equalize_hist(a), exposure.equalize_hist(flat).reshape(shape))
+    close(xx.rescale(a, 20, 220, 0, 1, True),
+          exposure.rescale_intensity(a, in_range=(20, 220), out_range=(0, 1)))
+
+
 def test_patterns():
     a = np.zeros((33, 35), np.float64)
     a[16, 17] = 1
@@ -104,11 +172,29 @@ def test_nonfinite_pixels():
         close(xx.sobel(a), filters.sobel(a))
 
 
-@pytest.mark.parametrize("fn", [xx.gaussian, xx.sobel, xx.threshold_otsu])
-@pytest.mark.parametrize("shape", [(0, 3), (3, 0), (3,), (2, 3, 4)])
+@pytest.mark.parametrize("fn", [
+    xx.gaussian, xx.sobel, xx.threshold_otsu, xx.threshold_otsu_result,
+    xx.threshold_mean, xx.gray2rgb, xx.invert,
+    pytest.param(lambda a: xx.gradient(a, "sobel"), id="gradient"),
+])
+@pytest.mark.parametrize("shape", [(), (0,), (0, 3), (3, 0), (2, 0, 3), (2, 1, 4, 0), (1, 2, 3, 4, 5)])
 def test_bad_shape(fn, shape):
     with pytest.raises(ValueError):
         fn(np.zeros(shape, np.uint8))
+
+
+@pytest.mark.parametrize("shape", [(), (3,), (4, 1), (0, 3), (2, 0, 1, 3), (1, 2, 3, 4, 5, 3)])
+def test_bad_rgb_shape(shape):
+    with pytest.raises(ValueError):
+        xx.rgb2gray(np.zeros(shape, np.uint8))
+
+
+@pytest.mark.parametrize("shape", ND_SHAPES)
+def test_bad_gradient_axis(shape):
+    a = np.zeros(shape, np.float32)
+    for axis in (-2, a.ndim):
+        with pytest.raises(ValueError):
+            xx.gradient(a, "scharr", axis)
 
 
 @pytest.mark.parametrize("fn", [xx.gaussian, xx.sobel, xx.rgb2gray])
@@ -184,8 +270,8 @@ def test_simd_tails_and_border_overlap(width):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_unaligned_input(dtype):
-    shape = (5, 17)
+@pytest.mark.parametrize("shape", [(17,), (5, 17), (2, 3, 5), (2, 1, 3, 5)])
+def test_unaligned_input(dtype, shape):
     raw = np.zeros(np.prod(shape)*np.dtype(dtype).itemsize+1, np.uint8)
     a = np.ndarray(shape, dtype=dtype, buffer=raw, offset=1)
     a[:] = image(shape, dtype)

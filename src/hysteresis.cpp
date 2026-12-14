@@ -2,15 +2,20 @@
 #include "execution.hpp"
 #include "simd.hpp"
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #ifdef SLIMCV_AVX2
 namespace slimcv::simd {
 std::uint64_t hysteresis_pack64(const std::uint8_t* input);
+bool hysteresis_compare64(const void*,const void*,const void*,PixelType,bool,std::uint64_t&,std::uint64_t&);
 }
 #endif
 
@@ -94,12 +99,6 @@ void dispatch(const HysteresisView& a,const HysteresisView& b,void* out,const st
     }
     throw std::invalid_argument("unsupported hysteresis dtype");
 }
-std::size_t root(std::vector<std::size_t>& parents,std::size_t i) {
-    while(parents[i]!=i){parents[i]=parents[parents[i]];i=parents[i];}return i;
-}
-void unite(std::vector<std::size_t>& parents,std::size_t a,std::size_t b) {
-    a=root(parents,a);b=root(parents,b);if(a>b)std::swap(a,b);parents[b]=a;
-}
 std::uint64_t pack_mask(const std::uint8_t* input, std::size_t length) {
     std::uint64_t bits = 0;
     std::size_t i = 0;
@@ -146,121 +145,348 @@ std::uint64_t flood_word(std::uint64_t seeds, std::uint64_t weak) {
     return reached;
 }
 
-unsigned popcount(std::uint64_t bits) {
-#if defined(__GNUC__) || defined(__clang__)
-    return __builtin_popcountll(bits);
+struct MaskWord { std::uint64_t weak, strong; };
+
+std::uint64_t low_bits(std::size_t length) {
+    return length==64 ? UINT64_MAX : (UINT64_C(1)<<length)-1;
+}
+
+struct MaskState {
+    bool seed=false, unseeded=false, background=false, all_weak=true;
+    void add(MaskWord bits,std::size_t length) {
+        seed |= (bits.weak & bits.strong)!=0;
+        unseeded |= (bits.weak & ~bits.strong)!=0;
+        background |= (bits.strong & ~bits.weak)!=0;
+        all_weak &= bits.weak==low_bits(length);
+    }
+    void merge(const MaskState& other) {
+        seed |= other.seed;
+        unseeded |= other.unseeded;
+        background |= other.background;
+        all_weak &= other.all_weak;
+    }
+    bool needs_flood() const { return seed && unseeded && !all_weak; }
+    std::uint64_t trivial(MaskWord bits) const {
+        return (seed ? bits.weak : 0) | (background ? ~bits.weak : 0);
+    }
+};
+
+bool vectorize_masks() {
+#ifdef SLIMCV_AVX2
+    return has_avx2();
 #else
-    bits -= (bits >> 1) & 0x5555555555555555;
-    bits = (bits & 0x3333333333333333) + ((bits >> 2) & 0x3333333333333333);
-    bits = (bits + (bits >> 4)) & 0x0f0f0f0f0f0f0f0f;
-    return unsigned((bits * 0x0101010101010101) >> 56);
+    return false;
 #endif
 }
 
-void flood_2d(const std::uint8_t* weak, const std::uint8_t* strong, std::uint8_t* output,
-              std::size_t rows, std::size_t width) {
-    const auto words = (width + 63) / 64;
-    std::vector<std::uint64_t> weak_bits(rows * words), strong_bits(rows * words), out_bits(rows * words);
-    std::size_t weak_count = 0, seed_count = 0, background_count = 0;
+struct ByteMasks {
+    const std::uint8_t* weak;
+    const std::uint8_t* strong;
+    bool vectorized;
+    MaskWord operator()(std::size_t i,std::size_t length) const {
 #ifdef SLIMCV_AVX2
-    const bool vectorized = has_avx2();
+        if(vectorized && length==64)return {simd::hysteresis_pack64(weak+i),simd::hysteresis_pack64(strong+i)};
 #endif
-    for (std::size_t row = 0; row < rows; ++row) {
-        for (std::size_t word = 0; word < words; ++word) {
-            const auto i = row * width + word * 64;
-            const auto k = row * words + word;
-            const auto length = std::min<std::size_t>(64, width - word * 64);
-            std::uint64_t w, s;
-#ifdef SLIMCV_AVX2
-            if (vectorized && length == 64) {
-                w = simd::hysteresis_pack64(weak + i);
-                s = simd::hysteresis_pack64(strong + i);
-            } else
-#endif
-            {
-                w = pack_mask(weak + i, length);
-                s = pack_mask(strong + i, length);
+        return {pack_mask(weak+i,length),pack_mask(strong+i,length)};
+    }
+};
+
+// Packed inputs outside the row flood use one continuous bitstream per mask.
+struct PackedMasks {
+    const MaskWord* words;
+    MaskWord operator()(std::size_t i,std::size_t length) const {
+        const auto word=i/64, shift=i%64;
+        auto bits=words[word];
+        if(shift) {
+            bits.weak >>= shift;
+            bits.strong >>= shift;
+            if(length>64-shift) {
+                bits.weak |= words[word+1].weak << (64-shift);
+                bits.strong |= words[word+1].strong << (64-shift);
             }
-            weak_bits[k] = w;
-            out_bits[k] = w & s;
-            // Reuse the strong plane for new bits awaiting vertical propagation.
-            strong_bits[k] = out_bits[k];
-            weak_count += popcount(w);
-            seed_count += popcount(w & s);
-            background_count += popcount(s & ~w);
         }
+        const auto mask=low_bits(length);
+        return {bits.weak & mask,bits.strong & mask};
     }
+};
 
-    const bool all_weak_reached = seed_count && (seed_count == weak_count || weak_count == rows * width);
-    if (seed_count && !all_weak_reached) {
-        // This ring holds at most one entry per row, including revisited rows.
-        std::vector<std::size_t> queue;
-        queue.reserve(rows);
-        queue.resize(rows);
-        std::vector<std::uint8_t> queued(rows);
-        std::size_t head = 0, tail = 0, pending = 0;
-        auto enqueue = [&](std::size_t row) {
-            if (queued[row]) return;
-            queued[row] = 1;
-            queue[tail] = row;
-            if (++tail == rows) tail = 0;
-            ++pending;
+void flood_2d(MaskWord* masks,std::uint8_t* output,std::size_t rows,std::size_t width) {
+    const auto words=(width+63)/64;
+    MaskState state;
+    for(std::size_t r=0;r<rows;++r)for(std::size_t w=0;w<words;++w)
+        state.add(masks[r*words+w],std::min<std::size_t>(64,width-w*64));
+    if(state.needs_flood()) {
+        const auto groups=(words+63)/64;
+        auto pending=std::make_unique_for_overwrite<std::uint64_t[]>(rows*words);
+        std::vector<std::uint64_t> dirty(rows*groups,0);
+        auto queue=std::make_unique_for_overwrite<std::size_t[]>(rows);
+        std::vector<std::uint8_t> queued(rows,0);
+        std::size_t head=0,tail=0,count=0;
+        const auto enqueue=[&](std::size_t row) {
+            if(queued[row])return;
+            queued[row]=1;
+            queue[tail]=row;
+            if(++tail==rows)tail=0;
+            ++count;
         };
-        for (std::size_t row = 0; row < rows; ++row) {
-            const auto begin = strong_bits.begin() + row * words;
-            if (std::any_of(begin, begin + words, [](auto bits) { return bits != 0; })) enqueue(row);
+        for(std::size_t r=0;r<rows;++r)for(std::size_t w=0;w<words;++w) {
+            const auto k=r*words+w;
+            pending[k]=masks[k].strong &= masks[k].weak;
+            if(pending[k]) {
+                dirty[r*groups+w/64] |= UINT64_C(1)<<(w%64);
+                enqueue(r);
+            }
         }
-        while (pending) {
-            const auto row = queue[head];
-            if (++head == rows) head = 0;
-            --pending;
-            queued[row] = 0;
-            const auto begin = row * words;
-            const auto end = begin + words;
-
-            auto expand = [&](std::size_t k, std::uint64_t carry, bool dirty) {
-                const auto old = out_bits[k];
-                const auto seed = old | (carry & weak_bits[k]);
-                if (dirty || seed != old) {
-                    out_bits[k] = flood_word(seed, weak_bits[k]);
-                    strong_bits[k] |= out_bits[k] ^ old;
+        while(count) {
+            const auto row=queue[head];
+            if(++head==rows)head=0;
+            --count;
+            queued[row]=0;
+            for(std::size_t g=0;g<groups;++g) {
+                auto& active=dirty[row*groups+g];
+                while(active) {
+                    const auto word=g*64+std::countr_zero(active);
+                    active &= active-1;
+                    const auto k=row*words+word;
+                    auto& bits=masks[k];
+                    const auto reached=flood_word(bits.strong,bits.weak);
+                    const auto fresh=pending[k] | (reached ^ bits.strong);
+                    bits.strong=reached;
+                    pending[k]=0;
+                    const auto spread=[&](std::size_t dy,std::size_t dx,std::uint64_t seeds) {
+                        const auto target=dy*words+dx;
+                        auto& dest=masks[target];
+                        const auto added=seeds & dest.weak & ~dest.strong;
+                        if(!added)return;
+                        dest.strong |= added;
+                        pending[target] |= added;
+                        dirty[dy*groups+dx/64] |= UINT64_C(1)<<(dx%64);
+                        // This pass will visit later dirty groups of the same row.
+                        if(dy!=row || dx/64<g)enqueue(dy);
+                    };
+                    if(word)spread(row,word-1,fresh<<63);
+                    if(word+1<words)spread(row,word+1,fresh>>63);
+                    if(row)spread(row-1,word,fresh);
+                    if(row+1<rows)spread(row+1,word,fresh);
                 }
-                return out_bits[k];
-            };
-            std::uint64_t carry = 0;
-            for (auto k = begin; k < end; ++k)
-                carry = expand(k, carry, strong_bits[k] != 0) >> 63;
-            carry = 0;
-            // After the forward pass, only new carries can open paths to the left.
-            for (auto k = end; k-- > begin;)
-                carry = expand(k, carry, false) << 63;
-
-            auto propagate = [&](std::size_t neighbor) {
-                bool changed = false;
-                auto adjacent = neighbor * words;
-                for (auto k = begin; k < end; ++k, ++adjacent) {
-                    const auto added = strong_bits[k] & weak_bits[adjacent] & ~out_bits[adjacent];
-                    out_bits[adjacent] |= added;
-                    strong_bits[adjacent] |= added;
-                    changed |= added != 0;
-                }
-                if (changed) enqueue(neighbor);
-            };
-            if (row) propagate(row - 1);
-            if (row + 1 < rows) propagate(row + 1);
-            std::fill_n(strong_bits.data() + begin, words, std::uint64_t(0));
+            }
         }
     }
+    for(std::size_t r=0;r<rows;++r)for(std::size_t w=0;w<words;++w) {
+        const auto word=masks[r*words+w];
+        const auto result=state.needs_flood()
+            ? word.strong | (state.background ? ~word.weak : 0) : state.trivial(word);
+        unpack_mask(output+r*width+w*64,std::min<std::size_t>(64,width-w*64),result);
+    }
+}
 
-    for (std::size_t row = 0; row < rows; ++row) {
-        for (std::size_t word = 0; word < words; ++word) {
-            const auto k = row * words + word;
-            auto bits = all_weak_reached ? weak_bits[k] : out_bits[k];
-            if (background_count) bits |= ~weak_bits[k];
-            unpack_mask(output + row * width + word * 64,
-                        std::min<std::size_t>(64, width - word * 64), bits);
+template<class Index> struct TileRun { Index begin,end,parent; };
+
+template<class Index,class Masks>
+void flood_tiles(const Masks& masks,std::uint8_t* output,const std::vector<std::size_t>& shape,
+                 std::size_t n,std::size_t width,int workers) {
+    const auto rows=n/width, strips=std::min(rows,static_cast<std::size_t>(workers));
+    const int team=static_cast<int>(strips);
+    const auto row_bound=[=](std::size_t strip) {
+        return strip*(rows/strips)+std::min(strip,rows%strips);
+    };
+    const auto words=[&](std::size_t row,auto visit) {
+        for(std::size_t x=0;x<width;x+=64) {
+            const auto length=std::min<std::size_t>(64,width-x);
+            visit(x,length,masks(row*width+x,length));
+        }
+    };
+    std::vector<Index> offsets(strips+1);
+    std::vector<MaskState> statistics(strips);
+    detail::partition(strips,team,[&](auto first,auto last,auto) {
+        for(auto strip=first;strip<last;++strip) {
+            const auto end=row_bound(strip+1);
+            Index count=0;
+            MaskState state;
+            for(auto row=row_bound(strip);row<end;++row) {
+                std::uint64_t carry=0;
+                words(row,[&](auto,auto length,MaskWord bits) {
+                    state.add(bits,length);
+                    count+=static_cast<Index>(std::popcount(bits.weak & ~((bits.weak<<1)|carry)));
+                    carry=bits.weak>>63;
+                });
+            }
+            offsets[strip+1]=count;
+            statistics[strip]=state;
+        }
+    });
+    MaskState state;
+    for(const auto& s:statistics)state.merge(s);
+    if(!state.needs_flood()) {
+        detail::partition(rows,team,[&](auto begin,auto end,auto) {
+            for(auto row=begin;row<end;++row)words(row,[&](auto x,auto length,MaskWord bits) {
+                unpack_mask(output+row*width+x,length,state.trivial(bits));
+            });
+        });
+        return;
+    }
+    for(std::size_t i=1;i<=strips;++i)offsets[i]+=offsets[i-1];
+    const auto run_count=offsets.back();
+    auto runs=std::make_unique_for_overwrite<TileRun<Index>[]>(run_count);
+    auto seeded=std::make_unique_for_overwrite<std::uint8_t[]>(run_count);
+    auto row_starts=std::make_unique_for_overwrite<Index[]>(rows+1);
+    row_starts[rows]=run_count;
+
+    std::vector<std::pair<std::size_t,std::size_t>> axes;
+    std::size_t stride=1;
+    for(auto d=shape.size();d>1;) {
+        --d;
+        const auto length=shape[d-1];
+        if(length>1)axes.emplace_back(stride,length);
+        stride*=length;
+    }
+    const auto root=[&](Index id) {
+        while(runs[id].parent!=id) {
+            runs[id].parent=runs[runs[id].parent].parent;
+            id=runs[id].parent;
+        }
+        return id;
+    };
+    const auto connect=[&](std::size_t row,std::size_t other,Index end) {
+        const auto shift=static_cast<Index>((row-other)*width);
+        auto i=row_starts[row],j=row_starts[other];
+        const auto previous_end=row_starts[other+1];
+        while(i<end && j<previous_end) {
+            const auto stop=runs[j].end+shift;
+            if(stop<=runs[i].begin)++j;
+            else if(runs[i].end<=runs[j].begin+shift)++i;
+            else {
+                const auto a=root(i),b=root(j);
+                runs[std::max(a,b)].parent=std::min(a,b);
+                const auto advance=runs[i].end<=stop;
+                j+=stop<=runs[i].end;
+                i+=advance;
+            }
+        }
+    };
+    detail::partition(strips,team,[&](auto first,auto last,auto) {
+        for(auto strip=first;strip<last;++strip) {
+            auto next=offsets[strip];
+            const auto begin=row_bound(strip),end=row_bound(strip+1);
+            for(auto row=begin;row<end;++row) {
+                row_starts[row]=next;
+                const auto base=row*width;
+                std::size_t start=0;
+                bool carry=false,has_seed=false;
+                const auto finish=[&](std::size_t stop) {
+                    runs[next]={static_cast<Index>(base+start),static_cast<Index>(base+stop),next};
+                    seeded[next++]=has_seed;
+                    carry=false;
+                };
+                words(row,[&](auto x,auto,MaskWord bits) {
+                    if(carry && !(bits.weak&1))finish(x);
+                    while(bits.weak) {
+                        const auto left=std::countr_zero(bits.weak);
+                        const auto right=left+std::countr_one(bits.weak>>left);
+                        if(!carry){start=x+left;has_seed=false;}
+                        const auto interval=low_bits(right) & ~low_bits(left);
+                        has_seed |= (bits.strong & interval)!=0;
+                        if(right==64){carry=true;break;}
+                        finish(x+right);
+                        bits.weak &= ~low_bits(right);
+                    }
+                });
+                if(carry)finish(width);
+                if(next!=row_starts[row])for(const auto& [distance,length]:axes)
+                    if(row/distance%length && row-distance>=begin)connect(row,row-distance,next);
+            }
+        }
+    });
+    for(std::size_t strip=1;strip<strips;++strip) {
+        const auto begin=row_bound(strip),end=row_bound(strip+1);
+        for(const auto& [distance,length]:axes)
+            for(auto row=begin;row<begin+std::min(distance,end-begin);++row)
+                if(row/distance%length)connect(row,row-distance,row_starts[row+1]);
+    }
+    for(Index id=0;id<run_count;++id) {
+        const auto parent=runs[id].parent;
+        if(parent!=id)runs[id].parent=runs[parent].parent;
+        seeded[runs[id].parent] |= seeded[id];
+    }
+    detail::partition(rows,team,[&](auto first,auto last,auto) {
+        auto position=first*width;
+        for(auto id=row_starts[first];id<row_starts[last];++id) {
+            const auto run=runs[id];
+            std::memset(output+position,state.background,run.begin-position);
+            std::memset(output+run.begin,seeded[run.parent],run.end-run.begin);
+            position=run.end;
+        }
+        std::memset(output+position,state.background,last*width-position);
+    });
+}
+
+template<class Masks> void tiled(const Masks& masks,std::uint8_t* output,
+    const std::vector<std::size_t>& shape,std::size_t n,std::size_t width,int workers) {
+    if(n<std::size_t(INT32_MAX))flood_tiles<std::uint32_t>(masks,output,shape,n,width,workers);
+    else flood_tiles<std::size_t>(masks,output,shape,n,width,workers);
+}
+
+template<class T> bool pack_comparisons(const T* input,std::size_t length,T weak,T strong,
+    [[maybe_unused]] PixelType type,[[maybe_unused]] bool reject_signaling,
+    [[maybe_unused]] bool vectorized,MaskWord& out) {
+    out={0,0};
+#ifdef SLIMCV_AVX2
+    if(length==64 && vectorized)
+        return simd::hysteresis_compare64(input,&weak,&strong,type,reject_signaling,out.weak,out.strong);
+#endif
+    if constexpr(std::is_floating_point_v<T>) {
+        if(reject_signaling) {
+            using U=std::conditional_t<sizeof(T)==4,std::uint32_t,std::uint64_t>;
+            constexpr U inf=std::bit_cast<U>(std::numeric_limits<T>::infinity());
+            constexpr U quiet_bit=(inf & (U{}-inf))>>1; // Below the low exponent bit.
+            const bool weak_ordered=!std::isnan(weak),strong_ordered=!std::isnan(strong);
+            for(std::size_t i=0;i<length;++i) {
+                const T x=input[i];
+                const auto magnitude=std::bit_cast<U>(x)&(std::numeric_limits<U>::max()>>1);
+                if(magnitude>inf) {
+                    if(!(magnitude & quiet_bit))return false;
+                    continue;
+                }
+                out.weak |= std::uint64_t(weak_ordered && x>weak)<<i;
+                out.strong |= std::uint64_t(strong_ordered && x>strong)<<i;
+            }
+            return true;
         }
     }
+    for(std::size_t i=0;i<length;++i) {
+        T x=input[i];
+        if constexpr(std::is_same_v<T,std::uint8_t>)if(type==PixelType::boolean)x=T(x!=0);
+        out.weak |= std::uint64_t(x>weak)<<i;
+        out.strong |= std::uint64_t(x>strong)<<i;
+    }
+    return true;
+}
+
+template<class T> bool packed_threshold(const T* image,std::uint8_t* output,PixelType type,
+    const std::vector<std::size_t>& shape,std::size_t n,T weak,T strong,bool reject_signaling) {
+    const auto width=shape.empty() ? n : shape.back();
+    const auto workers=detail::active_workers(n);
+    const bool row_flood=workers==1 && shape.size()==2 && width>=16;
+    const auto row_words=(width+63)/64;
+    const auto total=row_flood ? (n/width)*row_words : (n+63)/64;
+    auto masks=std::make_unique_for_overwrite<MaskWord[]>(total);
+    const bool vectorized=vectorize_masks();
+    std::atomic<bool> rejected{false};
+    detail::partition(total,workers,[&](auto begin,auto end,auto) {
+        for(auto word=begin;word<end;++word) {
+            const auto column=(row_flood ? word%row_words : word)*64;
+            const auto i=row_flood ? word/row_words*width+column : column;
+            const auto length=std::min<std::size_t>(64,(row_flood ? width : n)-column);
+            if(!pack_comparisons(image+i,length,weak,strong,type,reject_signaling,vectorized,masks[word])) {
+                rejected.store(true,std::memory_order_relaxed);
+                return;
+            }
+        }
+    });
+    if(rejected.load(std::memory_order_relaxed))return false;
+    if(row_flood)flood_2d(masks.get(),output,n/width,width);
+    else tiled(PackedMasks{masks.get()},output,shape,n,width,workers);
+    return true;
 }
 
 struct Run { std::uint32_t row_begin, left, right; };
@@ -327,40 +553,29 @@ void hysteresis_connect_into(const std::uint8_t* weak,const std::uint8_t* strong
     const auto n=extent(shape);if(!n)return;
     if(!weak || !strong || !out)throw std::invalid_argument("nonnull hysteresis masks required");
     const auto workers=detail::active_workers(n);
-    if (workers == 1 && shape.size() == 2) {
-        flood_2d(weak, strong, out, shape[0], shape[1]);
+    const auto width=shape.empty() ? n : shape.back();
+    const ByteMasks bytes{weak,strong,vectorize_masks()};
+    if(workers==1 && shape.size()==2 && width>=16) {
+        const auto rows=shape[0],words=(width+63)/64;
+        auto packed=std::make_unique_for_overwrite<MaskWord[]>(rows*words);
+        for(std::size_t row=0;row<rows;++row)for(std::size_t w=0;w<words;++w)
+            packed[row*words+w]=bytes(row*width+w*64,std::min<std::size_t>(64,width-w*64));
+        flood_2d(packed.get(),out,rows,width);
         return;
     }
-    struct Counts{std::size_t weak=0,seeds=0;bool background=false;};
-    std::vector<Counts> totals(std::size_t(workers),Counts{});
-    detail::partition(n,workers,[&](auto begin,auto end,auto worker){Counts c;for(auto i=begin;i<end;++i){c.weak+=weak[i]!=0;c.seeds+=weak[i] && strong[i];c.background|=!weak[i] && strong[i];}totals[worker]=c;});
-    Counts counts;for(auto c:totals){counts.weak+=c.weak;counts.seeds+=c.seeds;counts.background|=c.background;}
-    if(!counts.seeds || counts.seeds==counts.weak || counts.weak==n) {
-        detail::partition(n,workers,[&](auto begin,auto end,auto){for(auto i=begin;i<end;++i)out[i]=weak[i] ? counts.seeds && (counts.seeds==counts.weak || counts.weak==n) : counts.background;});return;
+    if(workers>1) {
+        tiled(bytes,out,shape,n,width,workers);
+        return;
+    }
+    MaskState state;
+    for(std::size_t i=0;i<n;++i)state.add({weak[i]!=0,strong[i]!=0},1);
+    if(!state.needs_flood()) {
+        for(std::size_t i=0;i<n;++i)out[i]=weak[i] ? state.seed : state.background;
+        return;
     }
     const auto pitch=pitches(shape);
-    if(workers==1) {
-        if (n <= std::numeric_limits<std::uint32_t>::max())
-            flood_runs<Run>(weak, strong, out, n, shape, pitch, counts.background);
-        else
-            flood_runs<WideRun>(weak, strong, out, n, shape, pitch, counts.background);
-        return;
-    }
-    std::vector<std::size_t> parents(n);std::vector<std::pair<std::size_t,std::size_t>> segments(std::size_t(workers),{0,0});
-    detail::partition(n,workers,[&](auto begin,auto end,auto worker){segments[worker]={begin,end};
-        for(auto i=begin;i<end;++i)parents[i]=i;
-        if(shape.size()==2){const auto width=shape[1];for(auto i=begin;i<end;++i)if(weak[i]){
-            if(i>=width && i-width>=begin && weak[i-width])unite(parents,i,i-width);
-            if(i%width && i>begin && weak[i-1])unite(parents,i,i-1);
-        }} else if(shape.size()==1){for(auto i=begin;i<end;++i)if(weak[i] && i>begin && weak[i-1])unite(parents,i,i-1);}
-        else for(auto i=begin;i<end;++i)if(weak[i])for(std::size_t d=0;d<shape.size();++d)if((i/pitch[d])%shape[d] && i-pitch[d]>=begin && weak[i-pitch[d]])unite(parents,i,i-pitch[d]);
-    });
-    for(auto segment:segments)for(std::size_t d=0;d<shape.size();++d)if(shape[d]>1){const auto end=segment.first+std::min(pitch[d],segment.second-segment.first);
-        for(auto i=segment.first;i<end;++i)if((i/pitch[d])%shape[d] && weak[i] && weak[i-pitch[d]])unite(parents,i,i-pitch[d]);
-    }
-    std::vector<std::uint8_t> selected(n,0);
-    for(std::size_t i=0;i<n;++i)if(weak[i]){parents[i]=root(parents,i);if(strong[i])selected[parents[i]]=1;}
-    detail::partition(n,workers,[&](auto begin,auto end,auto){for(auto i=begin;i<end;++i)out[i]=weak[i] ? selected[parents[i]] : counts.background;});
+    if(n<std::size_t(INT32_MAX))flood_runs<Run>(weak,strong,out,n,shape,pitch,state.background);
+    else flood_runs<WideRun>(weak,strong,out,n,shape,pitch,state.background);
 }
 void hysteresis_threshold_into(const void* image,const void* low,const void* high,std::uint8_t* out,PixelType type,
     const std::vector<std::size_t>& shape,bool low_scalar,bool high_scalar) {
@@ -369,6 +584,11 @@ void hysteresis_threshold_into(const void* image,const void* low,const void* hig
     const HysteresisView a{image, type, {}}, l{low, type, {}}, h{high, type, {}};
     auto run = [&](auto sample) {
         using T = decltype(sample);
+        if(low_scalar && high_scalar) {
+            const T lo=value<T>(l,0),hi=value<T>(h,0);
+            packed_threshold(static_cast<const T*>(image),out,type,shape,n,minimum_value(lo,hi),hi,false);
+            return;
+        }
         std::vector<std::uint8_t> weak(n), strong(n);
 #ifdef SLIMCV_AVX2
         const bool vectorized = has_avx2();
@@ -411,4 +631,29 @@ void hysteresis_threshold_into(const void* image,const void* low,const void* hig
     }
     throw std::invalid_argument("unsupported hysteresis dtype");
 }
+}
+
+// Binding-local entry, with promotion and the scalar clip already resolved.
+bool slimcv_hysteresis_packed_scalar(const void* image,double weak,double strong,std::uint8_t* output,
+    const std::vector<std::size_t>& shape,char kind,std::size_t bytes) {
+    using namespace slimcv;
+    const auto n=extent(shape);
+    const auto run=[&](auto sample,PixelType type) {
+        using T=decltype(sample);
+        return packed_threshold(static_cast<const T*>(image),output,type,shape,n,
+                                static_cast<T>(weak),static_cast<T>(strong),true);
+    };
+    if(kind=='f')return bytes==4 ? run(float{},PixelType::float32) : run(double{},PixelType::float64);
+    if(kind=='i')switch(bytes) {
+        case 1:return run(std::int8_t{},PixelType::int8);
+        case 2:return run(std::int16_t{},PixelType::int16);
+        case 4:return run(std::int32_t{},PixelType::int32);
+        default:return run(std::int64_t{},PixelType::int64);
+    }
+    switch(bytes) {
+        case 1:return run(std::uint8_t{},PixelType::uint8);
+        case 2:return run(std::uint16_t{},PixelType::uint16);
+        case 4:return run(std::uint32_t{},PixelType::uint32);
+        default:return run(std::uint64_t{},PixelType::uint64);
+    }
 }

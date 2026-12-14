@@ -91,7 +91,7 @@ template<class T>void run_case(const std::vector<T>& input,const std::vector<std
     raw(journal,output,input.size());
 }
 template<class T>void matrix(int workers,std::ofstream& journal){
-    for(auto shape:std::vector<std::vector<std::size_t>>{{1},{2},{7},{8},{9},{31},{32},{33},{7,3},{5,4},{7,5},{3,5,7}}){
+    for(auto shape:std::vector<std::vector<std::size_t>>{{1},{2},{7},{8},{9},{31},{32},{33},{7,3},{5,4},{7,5},{3,5,7},{2,5,3,7}}){
         std::vector<T> input(count(shape));for(std::size_t i=0;i<input.size();++i)input[i]=T(int(i*37%251)-125)/T(256);
         for(std::size_t axis=0;axis<shape.size();++axis)for(std::size_t window:{1u,2u,5u,11u,31u})run_case(input,shape,axis,window,workers,journal);
     }

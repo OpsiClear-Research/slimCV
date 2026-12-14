@@ -67,7 +67,7 @@ std::size_t coloc_intersection_avx2(const unsigned char* first,const unsigned ch
         joint=_mm256_add_epi64(joint,_mm256_sad_epu8(_mm256_andnot_si256(_mm256_cmpeq_epi8(b,zero),selected),zero));
     }
     store_counts(total,joint,counts);
-    counts[2]=!_mm256_testz_si256(invalid,invalid_bits);
+    counts[2]|=!_mm256_testz_si256(invalid,invalid_bits);
     return i;
 }
 
@@ -90,9 +90,11 @@ template<class U> std::size_t intersection_wide(const unsigned char* a,const uns
     auto total=zero,joint=zero,invalid=zero;
     std::size_t i=0;
     for(;n-i>=width;i+=width) {
-        const auto x=_mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(a+i*sizeof(U))),mask);
-        const auto y=_mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(b+i*sizeof(U))),mask);
-        const auto hit0=equal_words<U>(x,one),hit1=equal_words<U>(y,one);
+        const auto raw0=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(a+i*sizeof(U)));
+        const auto raw1=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(b+i*sizeof(U)));
+        const auto x=_mm256_and_si256(raw0,mask);
+        const auto y=_mm256_and_si256(raw1,mask);
+        const auto hit0=equal_words<U>(raw0,one),hit1=equal_words<U>(raw1,one);
         invalid=_mm256_or_si256(invalid,_mm256_or_si256(
             _mm256_andnot_si256(hit0,x),_mm256_andnot_si256(hit1,y)));
         const auto selected=_mm256_and_si256(hit0,unit);
@@ -100,7 +102,7 @@ template<class U> std::size_t intersection_wide(const unsigned char* a,const uns
         joint=_mm256_add_epi64(joint,_mm256_sad_epu8(_mm256_and_si256(selected,hit1),zero));
     }
     store_counts(total,joint,counts);
-    counts[2]=!_mm256_testz_si256(invalid,invalid);
+    counts[2]|=!_mm256_testz_si256(invalid,invalid);
     return i;
 }
 }

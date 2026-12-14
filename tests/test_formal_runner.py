@@ -133,11 +133,19 @@ import sys
 print("clang version 18.1.3-test")
 """)
 
+    from formal.smt.gaussian_checks import GAUSSIAN_CONTROLS, GAUSSIAN_PROOFS
+
+    gaussian_checks = [
+        {"name": name, "kind": kind, "status": status, "detail": "fixture"}
+        for names, kind, status in ((GAUSSIAN_PROOFS, "positive", "PROVED"), (GAUSSIAN_CONTROLS, "negative", "CAUGHT"))
+        for name in sorted(names)
+    ]
     smt_fail = tmp_path / "smt_fail.flag"
     for mod, checks in [
         ("verify_resize_cast.py", '[{"name": "trunc_i64", "status": "PROVED"}, {"name": "mutant", "status": "CAUGHT"}]'),
         ("verify_fft_angle.py", '[{"name": "fft_edge", "status": "PROVED"}]'),
         ("verify_simd_equiv.py", '[{"name": "simd_u64", "status": "PROVED"}, {"name": "mutant_bias", "status": "CAUGHT"}]'),
+        ("verify_gaussian_equiv.py", json.dumps(gaussian_checks)),
     ]:
         (smt_dir / mod).write_text(f"""
 import json, sys
@@ -175,11 +183,11 @@ sys.exit(1 if fail else 0)
     )
     assert ok.returncode == 0, ok.stdout + ok.stderr
     rec = json.loads(receipt.read_text(encoding="utf-8"))
-    assert rec["schema_version"] == 1
+    assert rec["schema_version"] == 2
     assert rec["passed"] is True
     assert rec["source_pins"]["passed"] is True
     assert rec["suites"]["lean"]["status"] == "passed"
-    assert rec["suites"]["smt"]["caught_negative_controls"] >= 2
+    assert rec["suites"]["smt"]["caught_negative_controls"] == 2 + len(GAUSSIAN_CONTROLS)
 
     # 1) sorryAx in AxiomCheck fails even when lake exits 0
     lake_mode_file.write_text("sorry", encoding="utf-8")
@@ -202,6 +210,19 @@ sys.exit(1 if fail else 0)
     )
     assert bad_smt.returncode != 0
     smt_fail.unlink()
+
+    # Other scripts catching mutants cannot compensate for a missing Gaussian control,
+    # even when the child claims success.
+    missing = {"passed": True, "checks": gaussian_checks[:-1]}
+    (smt_dir / "verify_gaussian_equiv.py").write_text(f"print({json.dumps(missing)!r})\n", encoding="utf-8")
+    incomplete = subprocess.run(
+        [sys.executable, str(RUNNER), "--smt", "--require-tools", "--receipt", str(receipt)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert incomplete.returncode != 0
+    assert json.loads(receipt.read_text(encoding="utf-8"))["suites"]["smt"]["passed"] is False
 
     # 3) Source-pin drift in C++ breaks Lean gate
     exec_cpp = fake_repo / "src" / "execution.cpp"

@@ -62,6 +62,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <complex>
 #include <algorithm>
 #include <limits>
+#if defined(__EMSCRIPTEN_PTHREADS__)
+#include "wasm_execution.hpp"
+#endif
 #if defined(__AVX2__) && defined(_MSC_VER) && !defined(__clang__) && !defined(POCKETFFT_NO_VECTORS)
 #define POCKETFFT_MSVC_AVX2
 #endif
@@ -161,6 +164,9 @@ template<> struct VLEN<double> { static constexpr size_t val=2; };
 template<> struct VLEN<float> { static constexpr size_t val=4; };
 template<> struct VLEN<double> { static constexpr size_t val=2; };
 #elif (defined(__ARM_NEON__) || defined(__ARM_NEON))
+template<> struct VLEN<float> { static constexpr size_t val=4; };
+template<> struct VLEN<double> { static constexpr size_t val=2; };
+#elif (defined(__wasm_simd128__))
 template<> struct VLEN<float> { static constexpr size_t val=4; };
 template<> struct VLEN<double> { static constexpr size_t val=2; };
 #else
@@ -607,6 +613,26 @@ inline size_t &num_threads()
 template <typename Func> void thread_map(size_t requested, Func f)
   {
   if (requested<=1) { f(); return; }
+#if defined(__EMSCRIPTEN_PTHREADS__)
+  const int team_size = int(std::min(requested, size_t(4)));
+  struct Context {
+    Func *fn;
+    size_t team;
+  } ctx{&f, size_t(team_size)};
+  auto thunk = +[](void *raw, size_t begin, size_t end, size_t worker_id) {
+    auto *c = static_cast<Context *>(raw);
+    const auto saved_id=thread_id(), saved_count=num_threads();
+    const bool serial_fallback = (end - begin) == c->team;
+    thread_id() = serial_fallback ? size_t(0) : worker_id;
+    num_threads() = serial_fallback ? size_t(1) : c->team;
+    struct Restore {
+      size_t id, count;
+      ~Restore() { thread_id()=id; num_threads()=count; }
+    } restore{saved_id, saved_count};
+    (*c->fn)();
+  };
+  slimcv::detail::wasm_parallel_partition_raw(size_t(team_size), team_size, thunk, &ctx);
+#else
   std::exception_ptr error;
   const int team_size = int(std::min(requested, size_t((std::numeric_limits<int>::max)())));
   #pragma omp parallel num_threads(team_size)
@@ -623,6 +649,7 @@ template <typename Func> void thread_map(size_t requested, Func f)
     thread_id()=saved_id; num_threads()=saved_count;
     }
   if (error) std::rethrow_exception(error);
+#endif
   }
 #else
 
@@ -3233,10 +3260,12 @@ template<> struct VTYPE<double>
   {
   using type = double __attribute__ ((vector_size (VLEN<double>::val*sizeof(double))));
   };
+#if !defined(__wasm_simd128__)
 template<> struct VTYPE<long double>
   {
   using type = long double __attribute__ ((vector_size (VLEN<long double>::val*sizeof(long double))));
   };
+#endif
 #endif
 
 #if defined(POCKETFFT_AVX2_TILES) && !defined(POCKETFFT_NO_VECTORS)

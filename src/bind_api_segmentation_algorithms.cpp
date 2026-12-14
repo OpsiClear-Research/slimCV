@@ -191,14 +191,12 @@ Obj random_walker(Obj image, Obj labels, double beta, Obj mode, double tol, bool
                   double prob_tol, Obj axis) {
     if (!axis.is_none() || !copy || (!mode.is_none() && !mode.equal(nb::str("cg_j"))))
         unsupported("random_walker");
-    std::vector<double> sample =
-        spacing.is_none() ? std::vector<double>(3, 1.) : nb::cast<std::vector<double>>(spacing);
-    if (!spacing.is_none() && sample.size() != shape(image).size())
+    if (spacing.is_none())
+        spacing = nb::tuple();
+    else if (nb::len(spacing) != nb::cast<std::size_t>(image.attr("ndim")))
         throw nb::value_error("Input argument spacing incorrect length");
-    sample.resize(3, 1.);
-    auto result = checked(
-        core().attr("random_walker")(image, labels, beta, tol, prob_tol, nb::tuple(nb::cast(sample)), full),
-        "random_walker");
+    auto result = checked(core().attr("random_walker")(image, labels, beta, tol, prob_tol, spacing, full),
+                          "random_walker");
     if (nb::cast<bool>(result[1]))
         warn(PyExc_UserWarning, "Conjugate gradient convergence to tolerance not achieved. Consider decreasing "
                                 "beta to improve system conditionning.");
@@ -212,20 +210,41 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
     auto n = np();
     auto c = core();
     auto dims = shape(image);
-    int rank = int(dims.size()) - !axis.is_none();
-    if ((rank != 2 && rank != 3) || !mask.is_none() || (!axis.is_none() && nb::cast<int>(axis) != -1) ||
-        !nb::cast<bool>(c.attr("slic_accept_image")(image, rank)))
+    const int rank = int(dims.size()) - !axis.is_none();
+    if (rank < 1 || rank > 4 || !mask.is_none() || !PyArray_CheckExact(image.ptr()))
         unsupported("slic");
+    const auto accepts = [&](const Obj& input) {
+        return nb::cast<bool>(c.attr("slic_accept_image")(input, rank));
+    };
+    const auto channel = b::resolve_channel_axis(axis, Py_ssize_t(dims.size()));
+    bool pack = false;
+    if (channel && *channel != rank) {
+        auto moved = n.attr("moveaxis")(image, *channel, -1);
+        // A view made by moving a packed channel axis is already packed
+        // again here. Otherwise only admit the original contiguous storage.
+        pack = !accepts(moved);
+        if (pack && !accepts(image))
+            unsupported("slic");
+        image = std::move(moved);
+        dims = shape(image);
+    } else if (!accepts(image)) {
+        unsupported("slic");
+    }
     std::vector<double> sample =
         spacing.is_none() ? std::vector<double>(rank, 1.) : nb::cast<std::vector<double>>(spacing);
     if (std::ssize(sample) != rank)
         throw nb::value_error("spacing must have one value per spatial dimension");
-    if (rank == 2)
-        sample.insert(sample.begin(), 1.);
+    for (double s : sample)
+        if (!(s >= 1. / 1024 && s <= 1024.))
+            unsupported("slic");
     std::vector<double> widths;
     if (nb::cast<bool>(n.attr("isscalar")(sigma))) {
+        const double width = nb::cast<double>(sigma);
+        widths.reserve(rank + 2);
+        if (rank == 2)
+            widths.push_back(width);
         for (auto s : sample)
-            widths.push_back(nb::cast<double>(sigma) / s);
+            widths.push_back(width / s);
     } else {
         widths = nb::cast<std::vector<double>>(sigma);
         if (std::ssize(widths) != rank)
@@ -233,6 +252,9 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
         if (rank == 2)
             widths.insert(widths.begin(), 0.);
     }
+    for (double w : widths)
+        if (!std::isfinite(w) || w < 0)
+            throw nb::value_error("sigma values must be finite and nonnegative");
     bool use_lab = !axis.is_none() && dims.back() == 3 && !lab.is(nb::bool_(false));
     if (!use_lab && !axis.is_none() && lab.is(nb::bool_(true)))
         unsupported("slic");
@@ -240,10 +262,14 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
     Obj features = image;
     bool prepared = use_lab || blur, planar = false;
     if (prepared) {
-        if (b::as_array(image).dtype().num() == NPY_UINT8)
-            features = n.attr("multiply")(image, 1. / 255, "dtype"_a = "d");
+        const bool byte = b::as_array(image).dtype().num() == NPY_UINT8;
+        if (byte)
+            features = n.attr("multiply")(image, 1. / 255, "dtype"_a = "d", "order"_a = "C");
         auto lo = features.attr("min")(), hi = features.attr("max")();
-        features = features - lo;
+        if (byte)
+            features -= lo;
+        else
+            features = n.attr("subtract")(features, lo, "order"_a = "C");
         if (!hi.equal(lo))
             features /= hi - lo;
         Shape s = dims;
@@ -263,6 +289,8 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
         if (planar)
             features = n.attr("moveaxis")(features, -1, 0);
         features = n.attr("multiply")(features, 1. / compact, "order"_a = "C");
+    } else if (pack) {
+        features = n.attr("ascontiguousarray")(image);
     }
     return checked(c.attr("slic_grid")(features, rank, segments, compact, iterations,
                                        nb::tuple(nb::cast(sample)), connect, min_size, max_size, zero, start,

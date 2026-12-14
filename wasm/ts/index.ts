@@ -3,6 +3,7 @@ import {
   NDArray,
   NDArrayInput,
   asNDArray,
+  createWasmCaller,
   registerWasmTransposeHook,
   releaseScratchArena,
   translateWasmError,
@@ -26,9 +27,11 @@ import { createRestorationModule } from './modules/restoration.js';
 import { createSegmentationModule } from './modules/segmentation.js';
 import { createTransformModule } from './modules/transform.js';
 import { createUtilModule } from './modules/util.js';
+import { createPipelineModule, type Pipeline } from './pipeline.js';
 
 export { HeapNDArray, NDArray, asNDArray, translateWasmError };
 export type { AnyTypedArray, BorderMode, DTypeName, NDArrayInput, SlimCVWasmModule, WasmDType };
+export type { GaussianPrecision, Pipeline, PipelineNode, PipelinePlan } from './pipeline.js';
 
 export interface InitSlimCVOptions {
   /** Number of worker threads to configure on startup (default: keep 1; set >1 up to 4 for parallel dispatch). */
@@ -48,6 +51,11 @@ export interface SlimCVSDK {
 
   allocHeapArray(shape: number[], dtype?: DTypeName): HeapNDArray;
   toHeapArray(input: NDArrayInput, shape?: number[], dtype?: DTypeName): HeapNDArray;
+  pipeline(): Pipeline;
+  hardwareReport(): string;
+  tuningReport(): string;
+  exportTuning(): string;
+  importTuning(snapshot: string): void;
 
   readonly color: ReturnType<typeof createColorModule>;
   readonly data: ReturnType<typeof createDataModule>;
@@ -102,25 +110,33 @@ export async function initSlimCV(options: InitSlimCVOptions = {}): Promise<SlimC
     mod.setNumThreads(options.numThreads);
   }
 
-  const color = createColorModule(mod);
-  const data = createDataModule(mod);
-  const draw = createDrawModule(mod);
-  const exposure = createExposureModule(mod);
-  const feature = createFeatureModule(mod);
-  const filters = createFiltersModule(mod);
-  const future = createFutureModule(mod);
-  const graph = createGraphModule(mod);
-  const io = createIoModule(mod);
-  const measure = createMeasureModule(mod);
-  const metrics = createMetricsModule(mod);
-  const morphology = createMorphologyModule(mod);
-  const registration = createRegistrationModule(mod);
-  const restoration = createRestorationModule(mod);
-  const segmentation = createSegmentationModule(mod);
-  const transform = createTransformModule(mod);
-  const util = createUtilModule(mod);
+  const modules = {
+    color: createColorModule(mod),
+    data: createDataModule(mod),
+    draw: createDrawModule(mod),
+    exposure: createExposureModule(mod),
+    feature: createFeatureModule(mod),
+    filters: createFiltersModule(mod),
+    future: createFutureModule(mod),
+    graph: createGraphModule(mod),
+    io: createIoModule(mod),
+    measure: createMeasureModule(mod),
+    metrics: createMetricsModule(mod),
+    morphology: createMorphologyModule(mod),
+    registration: createRegistrationModule(mod),
+    restoration: createRestorationModule(mod),
+    segmentation: createSegmentationModule(mod),
+    transform: createTransformModule(mod),
+    util: createUtilModule(mod),
+  };
+  const pipelines = createPipelineModule(mod, modules);
 
   let destroyed = false;
+  const invoke = createWasmCaller(mod);
+  function active<T>(fn: () => T): T {
+    if (destroyed) throw new Error('SlimCV SDK has been destroyed');
+    return invoke(fn);
+  }
   registerWasmTransposeHook(mod);
 
   return {
@@ -135,23 +151,15 @@ export async function initSlimCV(options: InitSlimCVOptions = {}): Promise<SlimC
     toHeapArray(input: NDArrayInput, shape?: number[], dtype?: DTypeName) {
       return HeapNDArray.from(mod, input, shape, dtype);
     },
-    color,
-    data,
-    draw,
-    exposure,
-    feature,
-    filters,
-    future,
-    graph,
-    io,
-    measure,
-    metrics,
-    morphology,
-    registration,
-    restoration,
-    segmentation,
-    transform,
-    util,
+    pipeline: () => active(pipelines.create),
+    hardwareReport: () => active(() => mod.hardwareReport()),
+    tuningReport: () => active(() => mod.tuningReport()),
+    exportTuning: () => active(() => mod.exportTuning()),
+    importTuning(snapshot: string) {
+      if (typeof snapshot !== 'string') throw new TypeError('Tuning snapshot must be a string');
+      active(() => mod.importTuning(snapshot));
+    },
+    ...modules,
 
     setNumThreads(count: number) {
       mod.setNumThreads(count);
@@ -173,6 +181,7 @@ export async function initSlimCV(options: InitSlimCVOptions = {}): Promise<SlimC
     },
     async destroy() {
       if (destroyed) return;
+      pipelines.dispose();
       destroyed = true;
       unregisterWasmTransposeHook(mod);
       try {

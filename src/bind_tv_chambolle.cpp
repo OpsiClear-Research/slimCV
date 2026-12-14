@@ -1,5 +1,5 @@
 #include "slimcv/tv_chambolle.hpp"
-#include "slimcv/tv_denoise.hpp"
+#include "tv_denoise_internal.hpp"
 #include "bind_array_storage.hpp"
 #include "bind_helpers.hpp"
 #include "bind_numpy.hpp"
@@ -14,10 +14,6 @@
 #include <vector>
 
 namespace nb = nanobind;
-namespace slimcv::detail {
-TvDenoiseResult tv_chambolle_run_validated(const TvConstView&, const TvDenoiseWorkspace&,
-    const TvDenoiseParameters&, TvDenoiseTrace*, bool);
-}
 
 namespace {
 slimcv::TvScalarType scalar_type(const slimcv::bindings::array& value) {
@@ -178,7 +174,7 @@ void bind_tv_chambolle(nb::module_& module) {
                 }
                 if (!reason)
                     result = slimcv::detail::tv_chambolle_run_validated(
-                        input, workspace, parameters, trace_data, false);
+                        input, workspace, parameters, trace_data);
             }
             if (reason != nullptr) {
                 PyErr_SetString(PyExc_NotImplementedError, reason);

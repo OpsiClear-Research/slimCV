@@ -29,17 +29,11 @@ bool shares_memory(const nb::module_& numpy,const slimcv::bindings::array& a,con
     check_array_storage_with_buffers(b);
     return spans_overlap(a,b);
 }
-void buffer(const slimcv::bindings::array& a,int rank) {
-    if(a.ndim()!=rank)throw nb::value_error(("Buffer has wrong number of dimensions (expected "+std::to_string(rank)+", got "+std::to_string(a.ndim())+")").c_str());
-    if(!is_c_contiguous(a))throw nb::value_error("ndarray is not C-contiguous");
-    if(!a.writeable())throw nb::value_error("buffer source array is read-only");
-    if(!is_native_byteorder(a.dtype()))throw nb::value_error("Big-endian buffer not supported on little-endian compiler");
-    check_array_storage_with_buffers(a);
-}
 struct ArraySnapshot {
     int ndim = 0;
-    Py_ssize_t shape[4]{};
-    Py_ssize_t strides[4]{};
+    // Four spatial axes and a contiguous pixel-vector axis.
+    Py_ssize_t shape[5]{};
+    Py_ssize_t strides[5]{};
     slimcv::bindings::dtype dtype;
     const void* data = nullptr;
     Py_ssize_t nbytes = 0;
@@ -48,7 +42,8 @@ struct ArraySnapshot {
 ArraySnapshot snapshot_array(const slimcv::bindings::array& a) {
     ArraySnapshot s;
     s.ndim = int(a.ndim());
-    for (int i = 0; i < s.ndim && i < 4; ++i) {
+    if (s.ndim > int(std::size(s.shape))) throw nb::value_error("rank buffer changed");
+    for (int i = 0; i < s.ndim; ++i) {
         s.shape[i] = a.shape(i);
         s.strides[i] = a.strides(i);
     }
@@ -70,7 +65,7 @@ void verify_snapshot(const slimcv::bindings::array& a, const ArraySnapshot& s, b
     }
     if (int(a.ndim()) != s.ndim || !a.dtype().is(s.dtype) || a.nbytes() != s.nbytes || a.itemsize() != s.itemsize)
         throw nb::value_error(msg);
-    for (int i = 0; i < s.ndim && i < 4; ++i) {
+    for (int i = 0; i < s.ndim; ++i) {
         if (a.shape(i) != s.shape[i] || (check_data && a.strides(i) != s.strides[i]))
             throw nb::value_error(msg);
     }
@@ -121,36 +116,41 @@ void copy_staged_output(const array& output, const array& staged) {
     if (output.nbytes()) std::memcpy(output.mutable_data(), staged.data(), std::size_t(output.nbytes()));
 }
 
+enum class RankProtocol { standard, captured, nd };
+
 struct RankBuffers {
     array& image;
     const array& footprint;
     const array& output;
     const int rank;
     const bool allow_dtype_reinterpret;
+    const bool nd;
+    const int output_rank;
     const bool has_mask;
     const dtype output_dtype;
     array mask;
     ArraySnapshot image_snap, footprint_snap, mask_snap, output_snap;
 
     RankBuffers(array& image, const array& footprint, nb::handle mask_object,
-                const array& output, int rank, bool allow_dtype_reinterpret, const char* dtype_error)
+                const array& output, int rank, RankProtocol protocol, const char* dtype_error)
         : image(image), footprint(footprint), output(output), rank(rank),
-          allow_dtype_reinterpret(allow_dtype_reinterpret), has_mask(!mask_object.is_none()),
+          allow_dtype_reinterpret(protocol == RankProtocol::captured), nd(protocol == RankProtocol::nd),
+          output_rank(nd && output.ndim() == rank ? rank : rank + 1), has_mask(!mask_object.is_none()),
           output_dtype(output.dtype()) {
         const auto kind = output_dtype.kind();
         const auto width = output_dtype.itemsize();
-        if (output.ndim() != rank + 1 ||
+        if (output.ndim() != output_rank ||
             !((kind == 'u' && (width == 1 || width == 2)) || kind == 'b' ||
               (kind == 'f' && (width == 4 || width == 8))))
             throw nb::type_error("Function call with ambiguous argument types");
-        buffer(image, rank);
-        buffer(footprint, rank);
-        if (!allow_dtype_reinterpret) mask = image;
+        buffer(image);
+        buffer(footprint);
+        if (!allow_dtype_reinterpret && !nd) mask = image;
         if (has_mask) {
             mask = cast_array(mask_object);
-            buffer(mask, rank);
+            buffer(mask);
         }
-        buffer(output, rank + 1);
+        buffer(output, true);
         if (image.dtype().kind() != 'u' || (image.itemsize() != 1 && image.itemsize() != 2) ||
             footprint.dtype().kind() != 'u' || footprint.itemsize() != 1 ||
             (has_mask && (mask.dtype().kind() != 'u' || mask.itemsize() != 1)))
@@ -177,14 +177,14 @@ struct RankBuffers {
     }
 
     void revalidate(bool image_copied = false, slimcv::RankView* view = nullptr) const {
-        recheck(image, image_snap, rank, image_copied);
+        recheck(image, image_snap, false, image_copied);
         if (image_copied && !is_aligned(image)) throw nb::value_error("rank image unaligned");
-        recheck(footprint, footprint_snap, rank);
+        recheck(footprint, footprint_snap);
         if (has_mask) {
-            recheck(mask, mask_snap, rank);
+            recheck(mask, mask_snap);
             if (view) view->mask = static_cast<const std::uint8_t*>(mask.data());
         }
-        recheck(output, output_snap, rank + 1);
+        recheck(output, output_snap, true);
     }
 
     void set_pointers(slimcv::RankView& view, bool output_staged = false) const {
@@ -213,8 +213,21 @@ struct RankBuffers {
     }
 
 private:
-    void recheck(const array& value, const ArraySnapshot& snapshot, int ndim, bool copied = false) const {
-        if (!allow_dtype_reinterpret) buffer(value, ndim);
+    void buffer(const array& value, bool writing = false) const {
+        const int ndim = writing ? output_rank : rank;
+        if (value.ndim() != ndim)
+            throw nb::value_error(("Buffer has wrong number of dimensions (expected " + std::to_string(ndim) +
+                                   ", got " + std::to_string(value.ndim()) + ")").c_str());
+        // The ND kernel reads const C-order inputs and certifies strided stores.
+        // Preserve the original Cython-style requirements on the legacy paths.
+        if ((!nd || !writing) && !is_c_contiguous(value)) throw nb::value_error("ndarray is not C-contiguous");
+        if ((!nd || writing) && !value.writeable()) throw nb::value_error("buffer source array is read-only");
+        if (!is_native_byteorder(value.dtype())) throw nb::value_error("Big-endian buffer not supported on little-endian compiler");
+        check_array_storage_with_buffers(value);
+    }
+
+    void recheck(const array& value, const ArraySnapshot& snapshot, bool writing = false, bool copied = false) const {
+        if (!allow_dtype_reinterpret) buffer(value, writing);
         verify_snapshot(value, snapshot, allow_dtype_reinterpret || !copied,
                         allow_dtype_reinterpret && !copied);
     }
@@ -272,6 +285,76 @@ int decisions_shift(nb::handle value) {
     if(number<-128 || number>127){PyErr_SetString(PyExc_OverflowError,"value too large to convert to signed char");throw nb::python_error();}
     return int(number);
 }
+
+double percentile_parameter(nb::handle value) {
+    const auto result = PyFloat_AsDouble(value.ptr());
+    if (PyErr_Occurred()) throw nb::python_error();
+    return result;
+}
+
+std::ptrdiff_t bilateral_radius(nb::handle value) {
+    const auto integer = nb::steal<nb::object>(PyNumber_Index(value.ptr()));
+    if (!integer) throw nb::python_error();
+    const auto result = PyLong_AsSsize_t(integer.ptr());
+    if (PyErr_Occurred()) throw nb::python_error();
+    return std::ptrdiff_t(result);
+}
+
+void run_rank_nd(array& image, const array& footprint, nb::handle mask, const array& output,
+                 const std::vector<nb::object>& requested_shifts, std::size_t bins, int operation,
+                 nb::handle lower = {}, nb::handle upper = {}) {
+    const int rank = int(image.ndim());
+    if (rank < 1 || rank > 4 || requested_shifts.size() != std::size_t(rank))
+        throw nb::type_error("Function call with ambiguous argument types");
+    RankBuffers buffers(image, footprint, mask, output, rank, RankProtocol::nd,
+                        "rank requires prepared unsigned buffers");
+
+    std::array<int, 3> shifts{};
+    const int shifted_axes = std::min(rank, operation >= 16 && operation <= 28 ? 2 : 3);
+    for (int i = 0; i < shifted_axes; ++i)
+        shifts[i] = operation >= 29 ? decisions_shift(requested_shifts[i]) : shift(requested_shifts[i]);
+    double p0 = 0., p1 = 1.;
+    std::ptrdiff_t s0 = 0, s1 = 0;
+    if (operation >= 17 && operation <= 25) {
+        p0 = percentile_parameter(lower);
+        p1 = percentile_parameter(upper);
+    } else if (operation >= 26 && operation <= 28) {
+        s0 = bilateral_radius(lower);
+        s1 = bilateral_radius(upper);
+    }
+
+    // Conversion hooks can change any participating array, including the
+    // vector axis of a 4D destination. Check before borrowing any pointers.
+    buffers.revalidate();
+    if (buffers.has_mask && !shapes_equal(buffers.mask, image))
+        throw nb::value_error("rank mask shape must match image");
+    if (!std::equal(image.shape(), image.shape() + rank, output.shape()))
+        throw nb::value_error("rank output shape must match image");
+    const auto depth = output.ndim() == rank ? Py_ssize_t{1} : output.shape(rank);
+    if (depth < 1 || (operation == 16 ? output.ndim() == rank : depth != 1) ||
+        (depth > 1 && output.strides(rank) != output.itemsize()))
+        throw nb::value_error("invalid rank output pixel depth or stride");
+
+    std::array<std::size_t, 4> shape{}, footprint_shape{};
+    std::array<std::ptrdiff_t, 4> strides{};
+    for (int i = 0; i < rank; ++i) {
+        shape[i] = std::size_t(image.shape(i));
+        footprint_shape[i] = std::size_t(footprint.shape(i));
+        strides[i] = output.strides(i);
+    }
+    const auto spatial = [rank](const auto& values) { return std::span(values).first(rank); };
+    const auto op = static_cast<slimcv::RankOperation>(operation);
+    const auto center = slimcv::rank_nd_center(spatial(footprint_shape), op, shifts[0], shifts[1], shifts[2]);
+    const slimcv::RankNDView view{
+        image.data(), buffers.has_mask ? static_cast<const std::uint8_t*>(buffers.mask.data()) : nullptr,
+        static_cast<const std::uint8_t*>(footprint.data()), output.mutable_data(),
+        spatial(shape), spatial(footprint_shape), spatial(center), spatial(strides),
+        pixel_type(buffers.output_snap.dtype), bins, image.itemsize() == 2, std::size_t(depth)
+    };
+    nb::gil_scoped_release release;
+    slimcv::rank_nd_into(view, op, p0, p1, s0, s1);
+}
+
 template<class T> bool signaling(T value) {
     using U=std::conditional_t<sizeof(T)==4,std::uint32_t,std::uint64_t>;U word;std::memcpy(&word,&value,sizeof(T));
     if constexpr(sizeof(T)==4)return (word&0x7f800000)==0x7f800000 && (word&0x007fffff) && !(word&0x00400000);
@@ -437,9 +520,11 @@ void bind_rank(nb::module_& module) {
         if(mode==0 && (operation<0 || operation>12 || !(slimcv::rank_histogram_capabilities() & (std::uint32_t{1}<<operation))))throw nb::value_error("invalid rank operation");
         if(mode==1 && (operation<13 || operation>15))throw nb::value_error("invalid rank statistics operation");
         if(mode==3 && (operation<17 || operation>25))throw nb::value_error("invalid rank percentile operation");
+        if (image.ndim() != 2 && (image.ndim() != 3 || mode >= 2))
+            return run_rank_nd(image, footprint, mask_object, output, requested_shifts, bins, operation, p0, p1);
         const int rank=int(requested_shifts.size());
-        if((rank!=2 && rank!=3) || image.ndim()!=rank)throw nb::type_error("Function call with ambiguous argument types");
-        RankBuffers buffers(image, footprint, mask_object, output, rank, false,
+        if(image.ndim()!=rank)throw nb::type_error("Function call with ambiguous argument types");
+        RankBuffers buffers(image, footprint, mask_object, output, rank, RankProtocol::standard,
                             "rank requires prepared unsigned buffers");
         std::array<int,3> shifts{};
         for(int axis=0;axis<rank;++axis)shifts[axis]=shift(requested_shifts[axis]);
@@ -448,8 +533,8 @@ void bind_rank(nb::module_& module) {
             // Match Cython argument conversion, including NumPy scalar and
             // array __float__ warning/error behavior; do not normalize via
             // Python float(), and finish both before center validation/GIL.
-            lower=PyFloat_AsDouble(p0.ptr());if(PyErr_Occurred())throw nb::python_error();
-            upper=PyFloat_AsDouble(p1.ptr());if(PyErr_Occurred())throw nb::python_error();
+            lower=percentile_parameter(p0);
+            upper=percentile_parameter(p1);
         }
         buffers.revalidate();
         slimcv::RankView view;
@@ -466,8 +551,6 @@ void bind_rank(nb::module_& module) {
         }
         view.serial_alias=shares_memory(numpy,image,output) || (buffers.has_mask && shares_memory(numpy,buffers.mask,output));
         const auto depth=std::size_t(output.shape(rank));
-        if(mode==2 && rank!=2)throw nb::value_error("rank vector requires 2D input");
-        if(mode==3 && rank!=2)throw nb::value_error("rank percentile requires 2D input");
         if(operation>=9 && shares_memory(numpy,footprint,output))throw nb::value_error("overlapping buffers are outside rank-histogram-v3 parity");
         const bool feedback_operation=operation>=5 && operation<=8;
         const auto original_aliases=feedback_operation ? slimcv::rank_aliases(view):slimcv::RankAliases{};
@@ -496,9 +579,11 @@ void bind_rank(nb::module_& module) {
        nb::arg("operation"), nb::arg("p0"), nb::arg("p1"));
     module.def("rank_decisions_run",[](slimcv::bindings::array image,slimcv::bindings::array footprint,nb::object mask_object,slimcv::bindings::array output,std::vector<nb::object> requested_shifts,std::size_t bins,int operation) {
         if(operation!=29 && operation!=30)throw nb::value_error("invalid rank decisions operation");
+        if (image.ndim() != 2 && image.ndim() != 3)
+            return run_rank_nd(image, footprint, mask_object, output, requested_shifts, bins, operation);
         const int rank=int(requested_shifts.size());
-        if((rank!=2 && rank!=3) || image.ndim()!=rank)throw nb::type_error("Function call with ambiguous argument types");
-        RankBuffers buffers(image, footprint, mask_object, output, rank, true,
+        if(image.ndim()!=rank)throw nb::type_error("Function call with ambiguous argument types");
+        RankBuffers buffers(image, footprint, mask_object, output, rank, RankProtocol::captured,
                             "rank decisions requires prepared unsigned buffers");
         const bool tight_output=output.shape(rank)==1 &&
             std::equal(image.shape(),image.shape()+rank,output.shape());
@@ -525,8 +610,10 @@ void bind_rank(nb::module_& module) {
     }, nb::arg("image"), nb::arg("footprint"), nb::arg("mask").none(), nb::arg("output"), nb::arg("shifts"), nb::arg("bins"), nb::arg("operation"));
     module.def("rank_bilateral_run",[](slimcv::bindings::array image,slimcv::bindings::array footprint,nb::object mask_object,slimcv::bindings::array output,std::vector<nb::object> requested_shifts,std::size_t bins,int operation,nb::object s0,nb::object s1) {
         if(operation<26 || operation>28)throw nb::value_error("invalid rank bilateral operation");
-        if(requested_shifts.size()!=2 || image.ndim()!=2)throw nb::type_error("Function call with ambiguous argument types");
-        RankBuffers buffers(image, footprint, mask_object, output, 2, true,
+        if (image.ndim() != 2)
+            return run_rank_nd(image, footprint, mask_object, output, requested_shifts, bins, operation, s0, s1);
+        if(requested_shifts.size()!=2)throw nb::type_error("Function call with ambiguous argument types");
+        RankBuffers buffers(image, footprint, mask_object, output, 2, RankProtocol::captured,
                             "rank bilateral requires prepared unsigned buffers");
         // Image/output and mask/output feedback are supported by the kernel.
         const bool footprint_alias=output.shape(2)==1 &&
@@ -537,13 +624,7 @@ void bind_rank(nb::module_& module) {
         const auto output_rows=output.shape(0),output_cols=output.shape(1),depth=output.shape(2);
         const auto mask_size = buffers.has_mask ? buffers.mask.size() : Py_ssize_t{0};
         const auto sx=shift(requested_shifts[0]),sy=shift(requested_shifts[1]);
-        const auto index=[](nb::handle object){
-            const auto integer=nb::steal<nb::object>(PyNumber_Index(object.ptr()));
-            if(!integer)throw nb::python_error();
-            const auto value=PyLong_AsSsize_t(integer.ptr());if(PyErr_Occurred())throw nb::python_error();
-            return std::ptrdiff_t(value);
-        };
-        const auto lower=index(s0),upper=index(s1);
+        const auto lower=bilateral_radius(s0),upper=bilateral_radius(s1);
         buffers.revalidate();
         set_rank_center(view, 2, {sx, sy, 0});
         // Undefined upstream extents remain safely rejected before writes.

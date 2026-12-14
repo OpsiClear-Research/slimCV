@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <cmath>
 #include <cstring>
@@ -195,9 +196,20 @@ private:
 };
 
 template<class Position, bool TrackSource>
+struct BucketItem {
+    Position index;
+    Position source;
+};
+
+template<class Position>
+struct BucketItem<Position, false> {
+    Position index;
+};
+
+template<class Position, bool TrackSource>
 class FloodBuckets {
 public:
-    using Entry = Item<Position, TrackSource, unsigned>;
+    using Entry = BucketItem<Position, TrackSource>;
 
     bool empty() {
         while (priority_ < buckets_.size() && head_ == buckets_[priority_].size()) {
@@ -208,15 +220,15 @@ public:
         return priority_ == buckets_.size();
     }
 
-    static double value(const Entry& item) { return item.priority; }
+    double value(const Entry&) const { return static_cast<double>(priority_); }
 
-    void push(double value, std::uint32_t age, Position index, Position source) {
+    void push(double value, std::uint32_t, Position index, Position source) {
         const auto priority = static_cast<unsigned>(value);
         priority_ = std::min(priority_, priority);
         if constexpr (TrackSource)
-            buckets_[priority].push_back({priority, age, index, source});
+            buckets_[priority].push_back({index, source});
         else
-            buckets_[priority].push_back({priority, age, index});
+            buckets_[priority].push_back({index});
     }
 
     Entry pop() { return buckets_[priority_][head_++]; }
@@ -225,6 +237,55 @@ private:
     std::array<std::vector<Entry>, 256> buckets_;
     unsigned priority_ = 256;
     std::size_t head_ = 0;
+};
+
+template<class Position, bool TrackSource>
+class FloodRadix16 {
+public:
+    using Entry = BucketItem<Position, TrackSource>;
+
+    bool empty() const { return current_.empty() && !occupied_; }
+    double value(const Entry&) const { return last_; }
+
+    void push(double value, std::uint32_t, Position index, Position source) {
+        const auto priority = static_cast<std::uint16_t>(value);
+        if constexpr (TrackSource) insert(priority, {index, source});
+        else insert(priority, {index});
+    }
+
+    Entry pop() {
+        if (current_.empty()) {
+            const auto level = std::countr_zero(occupied_);
+            occupied_ &= occupied_ - 1;
+            auto& bucket = buckets_[level];
+            last_ = std::numeric_limits<std::uint16_t>::max();
+            for (const auto& pending : bucket) last_ = std::min(last_, pending.priority);
+            // Redistribution only moves down the radix levels. Preserve
+            // arrival order: each priority always occupies a single bucket.
+            for (const auto& pending : bucket) insert(pending.priority, pending.entry);
+            bucket.clear();
+        }
+        const auto result = current_.front();
+        current_.pop_front();
+        return result;
+    }
+
+private:
+    void insert(std::uint16_t priority, Entry entry) {
+        if (priority == last_) {
+            current_.push_back(entry);
+        } else {
+            const auto level = std::bit_width(static_cast<unsigned>(priority ^ last_)) - 1;
+            buckets_[level].push_back({entry, priority});
+            occupied_ |= 1u << level;
+        }
+    }
+
+    struct Pending { Entry entry; std::uint16_t priority; };
+    std::array<std::vector<Pending>, 16> buckets_;
+    std::deque<Entry> current_;
+    unsigned occupied_ = 0;
+    std::uint16_t last_ = 0;
 };
 
 template<class Position>
@@ -263,6 +324,7 @@ struct LabelExpansion {
     const std::vector<Index>& offsets;
     Position axis2_width;
     Position* pending;
+    std::size_t* pending_lanes;
 };
 
 // Return the four lane bits for default 2-D connectivity, or the number of
@@ -325,21 +387,25 @@ std::size_t expand_labels(const LabelExpansion<Position>& expansion, Position in
     }
 
     std::size_t count = 0;
-    for (const auto offset : expansion.offsets) {
-        const auto next = static_cast<Position>(index + offset);
+    for (std::size_t lane = 0; lane < expansion.offsets.size(); ++lane) {
+        const auto next = static_cast<Position>(index + expansion.offsets[lane]);
         if (mask[next] && (Mode != FloodMode::line || !labels[next])) {
             if constexpr (Mode == FloodMode::plain)
                 claim(next);
-            expansion.pending[count++] = next;
+            expansion.pending[count] = next;
+            if constexpr (Mode == FloodMode::compact)
+                expansion.pending_lanes[count] = lane;
+            ++count;
         }
     }
     return count;
 }
 
-template<class Position, FloodMode Mode, class Queue>
-WATERSHED_NOINLINE void flood_queue(const double* image, const LabelExpansion<Position>& expansion,
+template<class Position, FloodMode Mode, bool StopOnAgeWrap = false, class Queue>
+WATERSHED_NOINLINE bool flood_queue(const double* image, const LabelExpansion<Position>& expansion,
                                    ExpandLabels<Position> expand, const std::vector<Index>& strides,
-                                   double compactness, const std::vector<Position>& row_indices,
+                                   const std::vector<Index>& neighbor_deltas, double compactness,
+                                   const std::vector<Position>& row_indices,
                                    const std::vector<Index>& seeds, Queue& queue) {
     for (const auto p : seeds) {
         const auto seed = static_cast<Position>(p);
@@ -350,6 +416,9 @@ WATERSHED_NOINLINE void flood_queue(const double* image, const LabelExpansion<Po
     const Position axis2_offsets[] = {-axis2_width, -1, 1, axis2_width};
     constexpr int row_steps[] = {-1, 0, 0, 1};
     constexpr int column_steps[] = {0, -1, 1, 0};
+    [[maybe_unused]] const std::size_t rank = strides.size();
+    [[maybe_unused]] const bool use_deltas = Mode == FloodMode::compact && !axis2_width && !neighbor_deltas.empty();
+    [[maybe_unused]] std::vector<Index> base_delta(use_deltas ? rank : 0);
     std::uint32_t age = seed_age + 1;
     while (!queue.empty()) {
         const auto item = queue.pop();
@@ -370,9 +439,18 @@ WATERSHED_NOINLINE void flood_queue(const double* image, const LabelExpansion<Po
             if (axis2_width) {
                 row_delta = row_indices[item.index] - row_indices[source];
                 column_delta = item.index - source - row_delta * axis2_width;
+            } else if (use_deltas) {
+                Position a = item.index;
+                Position b = source;
+                for (std::size_t d = 0; d < rank; ++d) {
+                    const auto stride = static_cast<Position>(strides[d]);
+                    base_delta[d] = static_cast<Index>(a / stride - b / stride);
+                    a %= stride;
+                    b %= stride;
+                }
             }
         }
-        const auto visit = [&](Position next, unsigned lane) {
+        const auto visit = [&](Position next, std::size_t lane) {
             double value = image[next];
             if constexpr (Mode == FloodMode::compact) {
                 double separation;
@@ -380,6 +458,14 @@ WATERSHED_NOINLINE void flood_queue(const double* image, const LabelExpansion<Po
                     const double dy = static_cast<double>(row_delta + row_steps[lane]);
                     const double dx = static_cast<double>(column_delta + column_steps[lane]);
                     separation = std::sqrt(dy * dy + dx * dx);
+                } else if (use_deltas) {
+                    double squared = 0;
+                    const Index* nd = neighbor_deltas.data() + lane * rank;
+                    for (std::size_t d = 0; d < rank; ++d) {
+                        const double delta = static_cast<double>(base_delta[d] + nd[d]);
+                        squared += delta * delta;
+                    }
+                    separation = std::sqrt(squared);
                 } else {
                     separation = distance(next, source, strides);
                 }
@@ -387,33 +473,46 @@ WATERSHED_NOINLINE void flood_queue(const double* image, const LabelExpansion<Po
             }
             if (value < current_value)
                 value = current_value;
+            if constexpr (StopOnAgeWrap)
+                if (age == std::numeric_limits<std::uint32_t>::max()) return false;
             queue.push(value, ++age, next, source);
+            return true;
         };
         if (axis2_width) {
             auto bits = static_cast<unsigned>(neighbors);
             while (bits) {
                 const auto lane = first_active_neighbor(bits);
-                visit(item.index + axis2_offsets[lane], lane);
+                if (!visit(item.index + axis2_offsets[lane], lane)) return false;
                 bits &= bits - 1;
             }
         } else {
-            for (std::size_t j = 0; j < neighbors; ++j)
-                visit(expansion.pending[j], 0);
+            for (std::size_t j = 0; j < neighbors; ++j) {
+                if (!visit(expansion.pending[j], Mode == FloodMode::compact ? expansion.pending_lanes[j] : std::size_t{0}))
+                    return false;
+            }
         }
     }
+    return true;
 }
 
 template<class Position, FloodMode Mode>
-WATERSHED_NOINLINE void run_watershed_mode(const double* elevations, void* labels,
+WATERSHED_NOINLINE bool run_watershed_mode(const double* elevations, void* labels,
                                           std::uint8_t* active, const std::vector<Index>& offsets,
-                                          const std::vector<Index>& strides, double compactness,
+                                          const std::vector<Index>& strides,
+                                          const std::vector<Index>& neighbor_deltas, double compactness,
                                           Position axis2_width, std::size_t width, std::size_t count,
                                           std::size_t padded_count, const std::vector<Index>& seeds,
-                                          bool ordered, bool byte_range, ExpandLabels<Position> expand) {
+                                          bool ordered, bool byte_range, bool uint16_image,
+                                          ExpandLabels<Position> expand) {
     std::unique_ptr<Position[]> pending;
-    if (!axis2_width && !offsets.empty())
+    std::unique_ptr<std::size_t[]> pending_lanes;
+    if (!axis2_width && !offsets.empty()) {
         pending = std::make_unique_for_overwrite<Position[]>(offsets.size());
-    const LabelExpansion<Position> expansion{labels, active, offsets, axis2_width, pending.get()};
+        if constexpr (Mode == FloodMode::compact)
+            pending_lanes = std::make_unique_for_overwrite<std::size_t[]>(offsets.size());
+    }
+    const LabelExpansion<Position> expansion{labels, active, offsets, axis2_width,
+                                             pending.get(), pending_lanes.get()};
 
     std::vector<Position> row_indices;
     if constexpr (Mode == FloodMode::compact) {
@@ -429,19 +528,23 @@ WATERSHED_NOINLINE void run_watershed_mode(const double* elevations, void* label
     if constexpr (Mode != FloodMode::compact) {
         if (ordered && byte_range) {
             FloodBuckets<Position, Mode == FloodMode::line> buckets;
-            flood_queue<Position, Mode>(elevations, expansion, expand, strides, compactness,
-                                        row_indices, seeds, buckets);
-            return;
+            return flood_queue<Position, Mode>(elevations, expansion, expand, strides, neighbor_deltas,
+                                               compactness, row_indices, seeds, buckets);
+        }
+        if (ordered && uint16_image) {
+            FloodRadix16<Position, Mode == FloodMode::line> radix;
+            return flood_queue<Position, Mode, Mode == FloodMode::line>(
+                elevations, expansion, expand, strides, neighbor_deltas, compactness, row_indices, seeds, radix);
         }
     }
     if (ordered) {
         FloodHeap<Position, Mode != FloodMode::plain, true> heap(capacity);
-        flood_queue<Position, Mode>(elevations, expansion, expand, strides, compactness,
-                                    row_indices, seeds, heap);
+        return flood_queue<Position, Mode>(elevations, expansion, expand, strides, neighbor_deltas,
+                                           compactness, row_indices, seeds, heap);
     } else {
         FloodHeap<Position, Mode != FloodMode::plain, false> heap(capacity);
-        flood_queue<Position, Mode>(elevations, expansion, expand, strides, compactness,
-                                    row_indices, seeds, heap);
+        return flood_queue<Position, Mode>(elevations, expansion, expand, strides, neighbor_deltas,
+                                           compactness, row_indices, seeds, heap);
     }
 }
 
@@ -451,10 +554,11 @@ WATERSHED_NOINLINE void run_watershed_mode(const double* elevations, void* label
 }  // namespace
 
 template<class T>
-static void watershed_unsigned_into(const double* image, const unsigned char* markers, const std::uint8_t* mask,
+static void watershed_unsigned_into(const void* image, const unsigned char* markers, const std::uint8_t* mask,
                                     std::size_t count, const std::size_t* shape, std::size_t rank,
                                     double compactness, bool watershed_line, unsigned char* output,
-                                    const WatershedNeighborhood* neighborhood, bool boolean_markers) {
+                                    const WatershedNeighborhood* neighborhood, bool boolean_markers,
+                                    bool uint16_image) {
     static_assert(std::is_unsigned_v<T>);
     if (std::find(shape, shape + rank, 0) != shape + rank) {
         if (count)
@@ -520,24 +624,28 @@ static void watershed_unsigned_into(const double* image, const unsigned char* ma
     bool finite = true;
     bool byte_range = compactness == 0;
     std::vector<Index> seeds;
-    visit_rows([&](std::size_t start, Index row) {
-        for (std::size_t column = 0; column < width; ++column) {
-            const auto i = start + column;
-            const auto p = row + static_cast<Index>(column);
-            const double value = image[i];
-            elevations[p] = value;
-            finite &= std::isfinite(value);
-            if (byte_range && !(value >= 0 && value <= 255 && value == static_cast<unsigned>(value)))
-                byte_range = false;
-            const bool included = !mask || mask[i];
-            T marker;
-            std::memcpy(&marker, markers + i * sizeof(T), sizeof(T));
-            active[p] = included && ((watershed_line && !(compactness > 0)) || !marker);
-            labels[p] = included ? (boolean_markers ? T(marker != 0) : marker) : T(0);
-            if (included && marker)
-                seeds.push_back(p);
-        }
-    });
+    const auto prepare = [&](const auto* values) {
+        visit_rows([&](std::size_t start, Index row) {
+            for (std::size_t column = 0; column < width; ++column) {
+                const auto i = start + column;
+                const auto p = row + static_cast<Index>(column);
+                const double value = values[i];
+                elevations[p] = value;
+                finite &= std::isfinite(value);
+                if (byte_range && !(value >= 0 && value <= 255 && value == static_cast<unsigned>(value)))
+                    byte_range = false;
+                const bool included = !mask || mask[i];
+                T marker;
+                std::memcpy(&marker, markers + i * sizeof(T), sizeof(T));
+                active[p] = included && ((watershed_line && !(compactness > 0)) || !marker);
+                labels[p] = included ? (boolean_markers ? T(marker != 0) : marker) : T(0);
+                if (included && marker)
+                    seeds.push_back(p);
+            }
+        });
+    };
+    if (uint16_image) prepare(static_cast<const std::uint16_t*>(image));
+    else prepare(static_cast<const double*>(image));
     // All seeds have the same age. The stock binary heap's layout breaks
     // equal seed priorities, and NaNs are unordered under its comparator.
     // Later entries have a total order until the signed insertion age wraps.
@@ -567,26 +675,53 @@ static void watershed_unsigned_into(const double* image, const unsigned char* ma
         }
     }
 
+    std::vector<Index> neighbor_deltas;
+    if (compactness > 0 && (neighborhood || rank != 2) && !offsets.empty()) {
+        neighbor_deltas.resize(offsets.size() * rank);
+        bool valid_deltas = true;
+        for (std::size_t k = 0; k < offsets.size() && valid_deltas; ++k) {
+            Index u = first + offsets[k];
+            for (std::size_t d = 0; d < rank; ++d) {
+                const auto pad = static_cast<Index>(neighborhood ? neighborhood->padding[d] : 1);
+                const auto coord = u / strides[d];
+                u %= strides[d];
+                if (coord < 0 || coord > 2 * pad) {
+                    valid_deltas = false;
+                    break;
+                }
+                neighbor_deltas[k * rank + d] = coord - pad;
+            }
+        }
+        if (!valid_deltas) neighbor_deltas.clear();
+    }
+
     const auto dispatch = [&](auto position) {
         using Position = decltype(position);
         const auto axis2_width = static_cast<Position>(!neighborhood && rank == 2 ? strides[0] : 0);
         const auto run = [&]<FloodMode Mode>() {
-            run_watershed_mode<Position, Mode>(
-                elevations.get(), labels.get(), active.data(), offsets, strides, compactness,
-                axis2_width, width, count, padded_count, seeds, ordered, byte_range,
+            return run_watershed_mode<Position, Mode>(
+                elevations.get(), labels.get(), active.data(), offsets, strides, neighbor_deltas,
+                compactness, axis2_width, width, count, padded_count, seeds, ordered, byte_range, uint16_image,
                 expand_labels<T, Position, Mode>);
         };
-        if (compactness > 0)
-            run.template operator()<FloodMode::compact>();
-        else if (watershed_line)
-            run.template operator()<FloodMode::line>();
-        else
-            run.template operator()<FloodMode::plain>();
+        if (compactness > 0) return run.template operator()<FloodMode::compact>();
+        if (watershed_line) return run.template operator()<FloodMode::line>();
+        return run.template operator()<FloodMode::plain>();
     };
-    if (padded_count <= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
-        dispatch(std::int32_t{});
-    else
-        dispatch(Index{});
+    const auto flood = [&] {
+        return padded_count <= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())
+            ? dispatch(std::int32_t{}) : dispatch(Index{});
+    };
+    if (!flood()) {
+        // A line pixel can forward duplicate queue entries even after being
+        // excluded. If that exceeds the FIFO age range, replay from the
+        // original markers using the reference heap.
+        ordered = false;
+        seeds.clear();
+        std::fill(coordinates.begin(), coordinates.end(), 0);
+        prepare(static_cast<const std::uint16_t*>(image));
+        flood();
+    }
 
     std::fill(coordinates.begin(), coordinates.end(), 0);
     visit_rows([&](std::size_t start, Index row) {
@@ -608,7 +743,27 @@ void watershed_into(const double* image, const T* markers, const std::uint8_t* m
     using U = std::make_unsigned_t<T>;
     watershed_unsigned_into<U>(image, reinterpret_cast<const unsigned char*>(markers), mask,
                                count, shape, rank, compactness, watershed_line,
-                               reinterpret_cast<unsigned char*>(output), neighborhood, boolean_markers);
+                               reinterpret_cast<unsigned char*>(output), neighborhood, boolean_markers, false);
+}
+
+// Binding-only entry: widen uint16 samples as they are copied into the padded image.
+void watershed_u16_into(const std::uint16_t* image, const void* markers, const std::uint8_t* mask,
+                        std::size_t count, const std::size_t* shape, std::size_t rank,
+                        double compactness, bool line, void* output, const WatershedNeighborhood* neighborhood,
+                        bool boolean_markers, std::size_t marker_bytes) {
+    if (!rank || !shape || (neighborhood && neighborhood->padding.size() != rank))
+        throw std::invalid_argument("invalid watershed dimensions or marker type");
+    const auto run = [&](auto marker) {
+        watershed_unsigned_into<decltype(marker)>(image, static_cast<const unsigned char*>(markers), mask,
+            count, shape, rank, compactness, line, static_cast<unsigned char*>(output),
+            neighborhood, boolean_markers, true);
+    };
+    switch (marker_bytes) {
+    case 1: run(std::uint8_t{}); break;
+    case 2: run(std::uint16_t{}); break;
+    case 4: run(std::uint32_t{}); break;
+    case 8: run(std::uint64_t{}); break;
+    }
 }
 
 #define INSTANTIATE(T) \

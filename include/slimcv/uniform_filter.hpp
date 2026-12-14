@@ -4,7 +4,7 @@
 #include <vector>
 
 namespace slimcv::detail {
-// Prepared native aligned C float32/64, positive rank1..3, disjoint same-type
+// Prepared native aligned C float32/64, positive rank1..4, disjoint same-type
 // output. Reflect, origin0; even windows use left=window/2. Size1 still runs
 // the source recurrence. DP accumulation, division and per-output typed cast.
 // False means discard the private output and use the source primitive:

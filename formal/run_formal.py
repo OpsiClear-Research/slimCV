@@ -15,6 +15,11 @@ import tempfile
 import time
 from typing import Any
 
+if __package__:
+    from .smt.gaussian_checks import valid_gaussian_checks
+else:
+    from smt.gaussian_checks import valid_gaussian_checks
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
@@ -195,6 +200,7 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
         smt_dir / "verify_resize_cast.py",
         smt_dir / "verify_fft_angle.py",
         smt_dir / "verify_simd_equiv.py",
+        smt_dir / "verify_gaussian_equiv.py",
     ]
     missing = [str(s) for s in scripts if not s.is_file()]
     if missing:
@@ -208,6 +214,7 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
     results = []
     all_ok = True
     caught_negatives = 0
+    caught_gaussian = 0
     child_env = dict(env)
     child_env["SLIMCV_FORMAL_CLANG"] = clang
     for script in scripts:
@@ -221,7 +228,14 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
         payload = _parse_json_stdout(proc.stdout or "")
         checks = payload.get("checks", []) if isinstance(payload, dict) else []
         script_ok = proc.returncode == 0 and isinstance(payload, dict) and payload.get("passed") is True
-        caught_negatives += sum(1 for c in checks if c.get("status") == "CAUGHT")
+        if not isinstance(checks, list) or not all(isinstance(row, dict) for row in checks):
+            checks = []
+            script_ok = False
+        caught = sum(1 for c in checks if c.get("status") == "CAUGHT")
+        if script.name == "verify_gaussian_equiv.py":
+            script_ok = script_ok and valid_gaussian_checks(checks)
+            caught_gaussian = caught
+        caught_negatives += caught
         if not script_ok:
             all_ok = False
         results.append({
@@ -232,7 +246,7 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
             "stderr_tail": (proc.stderr or "").strip()[-600:],
         })
 
-    if caught_negatives == 0:
+    if caught_negatives == caught_gaussian:  # Retain the original suite's independent control gate.
         all_ok = False
     return {
         "status": "passed" if all_ok else "failed",
@@ -295,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         z3_version = None
 
     receipt: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "framework": "Basis",
         "git_head": git_head,
         "platform": platform.platform(),

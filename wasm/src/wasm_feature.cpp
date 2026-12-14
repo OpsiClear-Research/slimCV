@@ -2820,31 +2820,38 @@ WasmArray feature_local_binary_pattern(std::uintptr_t img_ptr, int img_dtype, co
 
 WasmArray feature_match_template(std::uintptr_t img_ptr, int img_dtype, const std::vector<double>& img_shape,
                                  std::uintptr_t tmpl_ptr, int tmpl_dtype, const std::vector<double>& tmpl_shape,
-                                 bool pad_input, double constant_values) {
-    auto iv = WasmInputView::from_wasm_heap(img_ptr, img_dtype, img_shape);
-    auto tv = WasmInputView::from_wasm_heap(tmpl_ptr, tmpl_dtype, tmpl_shape);
-    if (iv.shape.size() != 2 || tv.shape.size() != 2) throw std::invalid_argument("match_template expects 2D image and template");
-    const TemplateMatchOptions opts{
-        static_cast<int>(iv.shape[0]), static_cast<int>(iv.shape[1]),
-        static_cast<int>(tv.shape[0]), static_cast<int>(tv.shape[1]),
-        pad_input, constant_values
-    };
-    const std::size_t out_r = pad_input ? iv.shape[0] : iv.shape[0] - tv.shape[0] + 1;
-    const std::size_t out_c = pad_input ? iv.shape[1] : iv.shape[1] - tv.shape[1] + 1;
-    if (iv.dtype == WasmDType::Float32 && tv.dtype == WasmDType::Float32) {
-        WasmArray out = WasmArray::create<float>({out_r, out_c});
-        if (!match_template_into(iv.as_typed<float>(), tv.as_typed<float>(), opts, out.mut_ptr<float>())) {
-            throw std::runtime_error("match_template failed for nonfinite or poorly conditioned input");
+                                 bool pad_input, int mode, double constant_values) {
+    const auto iv = WasmInputView::from_wasm_heap(img_ptr, img_dtype, img_shape);
+    const auto tv = WasmInputView::from_wasm_heap(tmpl_ptr, tmpl_dtype, tmpl_shape);
+    const auto rank = iv.shape.size();
+    if (rank < 1 || rank > 4 || tv.shape.size() != rank)
+        throw std::invalid_argument("match_template expects image and template of equal rank from 1 to 4");
+    if (!iv.n || !tv.n) throw std::invalid_argument("Image and template must not be empty");
+    std::vector<std::size_t> shape(rank);
+    for (std::size_t d = 0; d < rank; ++d) {
+        if (tv.shape[d] > iv.shape[d]) throw std::invalid_argument("Template is larger than image");
+        shape[d] = pad_input ? iv.shape[d] : iv.shape[d] - tv.shape[d] + 1;
+    }
+    const auto border = static_cast<TemplatePadding>(mode);
+    const auto match = [&]<class T>() {
+        const auto image = view_as_const<T>(iv), pattern = view_as_const<T>(tv);
+        auto out = WasmArray::create<T>(std::move(shape));
+        auto* output = out.template mut_ptr<T>();
+        bool ok;
+        if (rank == 2 && border == TemplatePadding::constant) {
+            const TemplateMatchOptions opts{int(iv.shape[0]), int(iv.shape[1]), int(tv.shape[0]), int(tv.shape[1]),
+                                            pad_input, constant_values};
+            ok = match_template_into(image.data(), pattern.data(), opts, output);
+        } else {
+            ok = match_template_into(image.data(), pattern.data(), iv.shape, tv.shape, pad_input,
+                                     border, constant_values, output);
         }
+        if (!ok) throw std::runtime_error("match_template failed for nonfinite or poorly conditioned input");
         return out;
-    }
-    auto img_d = view_as_const<double>(iv);
-    auto tmpl_d = view_as_const<double>(tv);
-    WasmArray out = WasmArray::create<double>({out_r, out_c});
-    if (!match_template_into(img_d.data(), tmpl_d.data(), opts, out.mut_ptr<double>())) {
-        throw std::runtime_error("match_template failed for nonfinite or poorly conditioned input");
-    }
-    return out;
+    };
+    if (iv.dtype == WasmDType::Float32 && tv.dtype == WasmDType::Float32)
+        return match.template operator()<float>();
+    return match.template operator()<double>();
 }
 
 int feature_multiblock_lbp(std::uintptr_t img_ptr, int img_dtype, const std::vector<double>& img_shape,

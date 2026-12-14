@@ -105,11 +105,15 @@ def test_api_spec_callable_schema_and_provider_consistency():
 
 
 def test_numerical_and_dispatch_source_contracts():
-    cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-    for line in cmake_text.splitlines():
-        if "-mfma" in line:
-            assert "set_source_files_properties(" in line, f"Unexpected global -mfma line: {line}"
-    assert "add_compile_options" not in cmake_text or "-mfma" not in cmake_text.split("add_compile_options")[1].splitlines()[0]
+    cmake_files = [ROOT / "CMakeLists.txt", *sorted((ROOT / "cmake").glob("*.cmake"))]
+    for cmake_path in cmake_files:
+        cmake_text = cmake_path.read_text(encoding="utf-8")
+        rel = cmake_path.relative_to(ROOT).as_posix()
+        for line in cmake_text.splitlines():
+            if "-mfma" in line:
+                assert "set_source_files_properties(" in line, f"Unexpected global -mfma line in {rel}: {line}"
+        for part in cmake_text.split("add_compile_options")[1:]:
+            assert "-mfma" not in part.splitlines()[0], f"Forbidden -mfma in add_compile_options in {rel}"
 
     fft_impl = (ROOT / "src" / "fft_impl.hpp").read_text(encoding="utf-8")
     pocketfft_omp = (ROOT / "third_party" / "pocketfft" / "pocketfft_openmp.h").read_text(encoding="utf-8")
@@ -328,3 +332,77 @@ def test_api_spec_minimal_tree_and_locators():
         text = src_path.read_text(encoding="utf-8", errors="replace")
         m = heavy_re.search(text)
         assert m is None, f"Forbidden heavy Python import {m.group(0)!r} in {src_path.name}"
+
+
+def test_project_version_synchronized():
+    cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    m_cmake = re.search(r"\bproject\(\s*slimcv\s+VERSION\s+([^\s)]+)", cmake_text)
+    assert m_cmake is not None, "Missing project(slimcv VERSION ...) in CMakeLists.txt"
+    cmake_ver = m_cmake.group(1)
+
+    pyproject_ver = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+    init_text = (ROOT / "python" / "slimcv" / "__init__.py").read_text(encoding="utf-8")
+    m_init = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', init_text, re.MULTILINE)
+    assert m_init is not None, "Missing __version__ in python/slimcv/__init__.py"
+    init_ver = m_init.group(1)
+
+    wasm_ver = json.loads((ROOT / "wasm" / "package.json").read_text(encoding="utf-8"))["version"]
+
+    assert cmake_ver == pyproject_ver == init_ver == wasm_ver, (
+        f"Version mismatch: CMakeLists.txt={cmake_ver!r}, pyproject.toml={pyproject_ver!r}, "
+        f"__init__.py={init_ver!r}, wasm/package.json={wasm_ver!r}"
+    )
+
+
+def test_gitattributes_has_no_dead_exact_rules():
+    attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    for raw_line in attributes.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        pattern = line.split()[0].lstrip("/")
+        if any(ch in pattern for ch in "*?["):
+            continue
+        assert (ROOT / pattern).exists(), f"Dead exact .gitattributes rule: {pattern}"
+
+
+def test_cmake_source_lists_match_src_tree():
+    sources_cmake = ROOT / "cmake" / "SlimCVSources.cmake"
+    assert sources_cmake.is_file(), "Missing cmake/SlimCVSources.cmake"
+    stripped = "\n".join(line.split("#", 1)[0] for line in sources_cmake.read_text(encoding="utf-8").splitlines())
+    lists: dict[str, list[str]] = {}
+    for match in re.finditer(r"\bset\s*\(\s*(SLIMCV_[A-Z0-9_]+)\b([^)]*)\)", stripped):
+        var = match.group(1)
+        tokens = [tok.strip('"') for tok in match.group(2).split() if tok.strip('"')]
+        lists[var] = tokens
+
+    leaf_vars = [
+        "SLIMCV_SHARED_CORE_SOURCES",
+        "SLIMCV_NATIVE_ONLY_CORE_SOURCES",
+        *sorted(v for v in lists if v.startswith("SLIMCV_AVX2_") and v != "SLIMCV_AVX2_SOURCES"),
+        "SLIMCV_AVX512_SOURCES",
+        "SLIMCV_NEON_SOURCES",
+        "SLIMCV_PYTHON_SOURCES",
+    ]
+    assert "SLIMCV_AVX2_BASE_SOURCES" in leaf_vars
+    all_entries: list[str] = []
+    for var in leaf_vars:
+        assert var in lists and lists[var], f"Missing or empty source list {var}"
+        entries = [tok for tok in lists[var] if not tok.startswith("${")]
+        assert len(entries) == len(lists[var]), f"Unexpected variable reference in leaf list {var}"
+        assert len(entries) == len(set(entries)), f"Duplicate entries in {var}"
+        all_entries.extend(entries)
+
+    assert len(all_entries) == len(set(all_entries)), "Duplicate source across SlimCVSources.cmake lists"
+
+    if (ROOT / ".git").exists():
+        # Include new translation units before staging, just as in a source archive.
+        expected = set(subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "src/*.cpp"],
+            cwd=ROOT, text=True,
+        ).splitlines())
+    else:
+        expected = {p.relative_to(ROOT).as_posix() for p in (ROOT / "src").glob("*.cpp")}
+
+    assert set(all_entries) == expected

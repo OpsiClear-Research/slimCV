@@ -10,7 +10,7 @@ void level_set_checker_row(const std::int8_t* pattern,std::int8_t* output,
         const auto value=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(pattern+i));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(output+i),_mm256_xor_si256(value,bit));
     }
-    for(;i<count;++i)output[i]=std::int8_t(pattern[i]^invert);
+    for(;i<count;++i)output[i]=std::int8_t(pattern[i]^std::int8_t(invert));
 }
 std::size_t level_set_disk_row(const double* last_axis,std::int8_t* output,
                                std::size_t count,double prefix,double radius) {

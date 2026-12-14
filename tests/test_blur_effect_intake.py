@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 
-@pytest.mark.parametrize('shape', [(0,), (0, 7), (7, 0), (5, 7, 0)])
+@pytest.mark.parametrize('shape', [(0,), (0, 7), (7, 0), (5, 7, 0), (5, 0, 7, 9)])
 def test_blur_zero_spatial_axes_refuse_before_filtering(shape, monkeypatch):
     import slimcv as xx
     def forbidden(*args, **kwargs):

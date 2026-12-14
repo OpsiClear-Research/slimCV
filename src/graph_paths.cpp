@@ -1967,6 +1967,48 @@ CsIdx count_pixel_edges(const Grid& grid, const Shape& ids, Index count, CsIdx* 
     return total;
 }
 
+template<class T>
+T pixel_difference(T a, T b) {
+    if constexpr (std::is_integral_v<T>) {
+        // NumPy subtracts and takes the absolute value *in the image dtype*.
+        // In particular unsigned differences wrap, and abs(INT_MIN) is INT_MIN.
+        using U = std::make_unsigned_t<T>;
+        U delta = static_cast<U>(static_cast<U>(a) - static_cast<U>(b));
+        if constexpr (std::is_signed_v<T>) {
+            if (std::bit_cast<T>(delta) < 0) delta = static_cast<U>(U{0} - delta);
+            return std::bit_cast<T>(delta);
+        }
+        return static_cast<T>(delta);
+    } else {
+        return std::abs(T(a - b));
+    }
+}
+
+// NumPy can produce long-double or complex lengths from spacing. Do not
+// narrow them or a 64-bit difference through the Grid's double length field.
+// Exceptional products take the ordinary fenv replay path.
+struct TypedLengths {
+    const void* lengths;
+    void* output;
+    void (*store)(const TypedLengths&, std::size_t, std::size_t, std::uint64_t);
+};
+
+template<class Real, bool Complex, bool Signed>
+void store_typed_length(const TypedLengths& buffer, std::size_t edge, std::size_t move,
+                        std::uint64_t difference) {
+    const Real value = Signed ? static_cast<Real>(std::bit_cast<std::int64_t>(difference))
+                              : static_cast<Real>(difference);
+    const auto* lengths = static_cast<const Real*>(buffer.lengths);
+    auto* output = static_cast<Real*>(buffer.output);
+    if constexpr (Complex) {
+        const Real re = lengths[2 * move], im = lengths[2 * move + 1];
+        output[2 * edge] = value * re - Real{0} * im;
+        output[2 * edge + 1] = value * im + Real{0} * re;
+    } else {
+        output[edge] = value * lengths[move];
+    }
+}
+
 template<class T, class CsIdx>
 SLIMCV_FORCEINLINE void write_masked_step_weighted(
     CsIdx& output, CsIdx* SLIMCV_RESTRICT indices, double* SLIMCV_RESTRICT data,
@@ -1992,7 +2034,7 @@ SLIMCV_FORCEINLINE void write_masked_step_unweighted(
 template<class T, class CsIdx>
 bool fill_pixel_edges(const Grid& grid, const Shape& ids, const CsIdx* indptr,
                       void* nodes, bool ptrdiff_nodes, CsIdx* indices, double* data,
-                      const T* image) {
+                      const T* image, const TypedLengths* typed = nullptr) {
     std::atomic<bool> supported{true};
     const auto rows = pixel_rows(grid);
     const auto est_edges = static_cast<std::size_t>(grid.size()) * grid.offsets().size();
@@ -2024,7 +2066,7 @@ bool fill_pixel_edges(const Grid& grid, const Shape& ids, const CsIdx* indptr,
     }
 
 #ifdef SLIMCV_AVX2
-    const bool has_avx2_isa = slimcv::has_avx2();
+    const bool has_avx2_isa = !std::is_integral_v<T> && slimcv::has_avx2();
     const bool use_avx2 = !std::is_void_v<T> && has_avx2_isa;
     const bool use_masked_8_avx2 = ids_ptr && move_count == 8 && has_avx2_isa;
     bool canonical_3x3 = false;
@@ -2063,7 +2105,7 @@ bool fill_pixel_edges(const Grid& grid, const Shape& ids, const CsIdx* indptr,
             const T* SLIMCV_RESTRICT image_r = image;
 
             CsIdx chunk_end = 0;
-            if (ids_r) {
+            if (ids_r && !std::is_integral_v<T>) {
                 const std::size_t first_node = begin * row_stride;
                 const std::size_t last_node = end * row_stride;
                 for (std::size_t k = last_node; k > first_node;) {
@@ -2075,7 +2117,38 @@ bool fill_pixel_edges(const Grid& grid, const Shape& ids, const CsIdx* indptr,
                     }
                 }
             }
-            visit_pixel_rows(grid, ids_r, begin, end,
+            auto scalar_span = [&](const PixelRowSpan& span, Index* point) {
+                auto node = span.node;
+                for (auto x = span.x_begin; x < span.x_end; ++x, ++node) {
+                    const Index id = ids_r ? ids_r[node] : node;
+                    if (id < 0) continue;
+                    write_node(id, node);
+                    auto output = indptr_r[id];
+                    const auto emit = [&](std::size_t m) {
+                        const auto next = node + deltas_r[m];
+                        const auto neighbor = ids_r ? ids_r[next] : next;
+                        if (neighbor < 0) return;
+                        indices_r[output] = static_cast<CsIdx>(neighbor);
+                        if constexpr (std::is_void_v<T>) data_r[output] = lengths_r[m];
+                        else if constexpr (std::is_integral_v<T>) {
+                            const T difference = pixel_difference(image_r[node], image_r[next]);
+                            if (typed) typed->store(*typed, static_cast<std::size_t>(output), m,
+                                                   static_cast<std::uint64_t>(difference));
+                            else data_r[output] = static_cast<double>(difference) * lengths_r[m];
+                        } else data_r[output] = static_cast<double>(pixel_difference(image_r[node], image_r[next])) * lengths_r[m];
+                        ++output;
+                    };
+                    if (span.interior) {
+                        for (std::size_t m = 0; m < move_count; ++m) emit(m);
+                    } else {
+                        point[x_axis] = x;
+                        visit_moves(grid, point, emit);
+                    }
+                }
+            };
+            if constexpr (std::is_integral_v<T>) {
+                visit_pixel_rows(grid, ids_r, begin, end, scalar_span);
+            } else visit_pixel_rows(grid, ids_r, begin, end,
                 [&](const PixelRowSpan& span, Index* point) {
                     Index node = span.node;
                     const Index x_begin = span.x_begin;
@@ -2330,42 +2403,7 @@ bool fill_pixel_edges(const Grid& grid, const Shape& ids, const CsIdx* indptr,
                         return;
                     }
 
-                    for (Index x = x_begin; x < x_end; ++x, ++node) {
-                        const Index id = ids_r ? ids_r[node] : node;
-                        if (id < 0) continue;
-                        write_node(id, node);
-                        auto output = indptr_r[id];
-                        if (span.interior) {
-                            for (std::size_t m = 0; m < move_count; ++m) {
-                                const Index next = node + deltas_r[m];
-                                const Index neighbor = ids_r[next];
-                                if (neighbor >= 0) {
-                                    indices_r[output] = static_cast<CsIdx>(neighbor);
-                                    if constexpr (!std::is_void_v<T>) {
-                                        data_r[output] = static_cast<double>(std::abs(T(image_r[node] - image_r[next]))) * lengths_r[m];
-                                    } else {
-                                        data_r[output] = lengths_r[m];
-                                    }
-                                    ++output;
-                                }
-                            }
-                        } else {
-                            point[x_axis] = x;
-                            visit_moves(grid, point, [&](std::size_t m) {
-                                const Index next = node + deltas_r[m];
-                                const Index neighbor = ids_r ? ids_r[next] : next;
-                                if (!ids_r || neighbor >= 0) {
-                                    indices_r[output] = static_cast<CsIdx>(neighbor);
-                                    if constexpr (!std::is_void_v<T>) {
-                                        data_r[output] = static_cast<double>(std::abs(T(image_r[node] - image_r[next]))) * lengths_r[m];
-                                    } else {
-                                        data_r[output] = lengths_r[m];
-                                    }
-                                    ++output;
-                                }
-                            });
-                        }
-                    }
+                    scalar_span(span, point);
                 });
             if constexpr (!std::is_void_v<T>) {
                 const auto flags = std::fetestexcept(FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW);
@@ -2420,6 +2458,42 @@ void check_pixel_fill_args(const Grid& grid, const Shape& ids, const CsIdx* indp
 }
 
 } // namespace
+
+namespace detail {
+// Binding-only entry: the installed float/geometry SDK symbols remain unchanged.
+bool pixel_fill_integer(const Grid& grid, const Shape& ids, const void* indptr,
+                        std::ptrdiff_t* nodes, void* indices, void* data, const void* image,
+                        bool wide_indices, unsigned bytes, bool signed_values, const void* lengths,
+                        bool complex_lengths, bool long_precision) {
+    const auto writer = [&]<class Real, bool Complex>() {
+        return signed_values ? &store_typed_length<Real, Complex, true> : &store_typed_length<Real, Complex, false>;
+    };
+    const TypedLengths typed{lengths, data, !lengths ? nullptr : complex_lengths
+        ? (long_precision ? writer.template operator()<long double, true>() : writer.template operator()<double, true>())
+        : writer.template operator()<long double, false>()};
+    auto* const doubles = static_cast<double*>(data);
+    const auto dispatch = [&]<class CsIdx>() {
+        const auto* offsets = static_cast<const CsIdx*>(indptr);
+        auto* columns = static_cast<CsIdx*>(indices);
+        check_pixel_fill_args(grid, ids, offsets, nodes, columns, doubles, true, image);
+        const auto fill = [&]<class U>() {
+            if (signed_values)
+                return fill_pixel_edges(grid, ids, offsets, nodes, true, columns, doubles,
+                                        static_cast<const std::make_signed_t<U>*>(image), lengths ? &typed : nullptr);
+            return fill_pixel_edges(grid, ids, offsets, nodes, true, columns, doubles,
+                                    static_cast<const U*>(image), lengths ? &typed : nullptr);
+        };
+        switch (bytes) {
+            case 1: return fill.template operator()<std::uint8_t>();
+            case 2: return fill.template operator()<std::uint16_t>();
+            case 4: return fill.template operator()<std::uint32_t>();
+            case 8: return fill.template operator()<std::uint64_t>();
+            default: throw std::invalid_argument("invalid pixel integer width");
+        }
+    };
+    return wide_indices ? dispatch.template operator()<std::int64_t>() : dispatch.template operator()<Index>();
+}
+} // namespace detail
 
 Shape pixel_ids(const Grid& grid, const std::uint8_t* mask, Index& count) {
     Shape ids;

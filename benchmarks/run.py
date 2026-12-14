@@ -38,19 +38,43 @@ def batch(fn, loops):
     return (time.perf_counter_ns()-start)/loops/1e6
 
 
-def measure(reference, native, repeat, target_ms, baseline=None):
+def _calibrate(sample, fn, target_ms, max_loops):
+    # The first call after cooldown can cost much more than subsequent calls.
+    # Amortize that cost in at most two larger pilots. Stop once a pilot
+    # covers a quarter of the target or the caller's cap prevents more work.
+    count = 1
+    for _ in range(3):
+        call_ms = sample(fn, count)
+        estimate = max(1, round(min(max_loops, target_ms / max(call_ms, 1e-6))))
+        if estimate == max_loops or count * call_ms >= target_ms / 4:
+            break
+        count = min(estimate, 256 * count)
+    return estimate
+
+
+def measure(reference, native, repeat, target_ms, baseline=None, *, batch_context=None, max_loops=1000):
+    """A batch context surrounds every warmup, calibration and sample, never the timer loop."""
     functions = [reference, native] + ([baseline] if baseline else [])
-    for fn in functions:
-        fn()  # warm imports, caches, SIMD dispatch, and thread pool
-    first = [batch(fn, 1) for fn in functions]
-    loops = [max(1, min(1000, int(target_ms/max(t, 0.001)))) for t in first]
+    if batch_context is None:
+        sample = batch
+        for fn in functions:
+            fn()  # warm imports, caches, SIMD dispatch, and thread pool
+    else:
+        def sample(fn, count):
+            with batch_context(fn, count):
+                return batch(fn, count)
+
+        for fn in functions:
+            with batch_context(fn, 1):
+                fn()
+    loops = [_calibrate(sample, fn, target_ms, max_loops) for fn in functions]
     samples = [[] for _ in functions]
     rng = random.Random(81)
     for _ in range(repeat):
         order = list(range(len(functions)))
         rng.shuffle(order)
         for index in order:
-            samples[index].append(batch(functions[index], loops[index]))
+            samples[index].append(sample(functions[index], loops[index]))
     medians = [statistics.median(v) for v in samples]
     result = {"reference_ms": medians[0], "cpp_ms": medians[1],
               "speedup": medians[0]/medians[1], "samples_ms": samples, "loops": loops,

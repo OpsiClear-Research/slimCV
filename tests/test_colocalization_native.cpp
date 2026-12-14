@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+namespace slimcv {
+std::array<std::uint64_t, 3> coloc_intersection_dense(const void*, const void*, std::size_t, ColocType, ColocType);
+}
 
 namespace {
 using namespace slimcv;
@@ -347,6 +350,49 @@ void reject_before_write() {
     input.length=1;
     unsigned flags=99;coloc_square_into(input.value,order,{&untouched,sizeof(untouched)},flags);require(untouched==1 && flags==0);
 }
+void intersection_dense_regressions() {
+    // Signed -1.0f / -1.0 / -1.0h and high-bit-set integer 0x80000001 must be
+    // rejected as non-binary (not masked to +1), while +0.0/-0.0/+1.0 are valid.
+    std::vector<std::uint16_t> h0(71, 0x0000), h1(71, 0x8000);
+    for(std::size_t i=0;i<h0.size();i+=2)h0[i]=0x3c00;
+    for(std::size_t i=0;i<h1.size();i+=3)h1[i]=0x3c00;
+    auto c=coloc_intersection_dense(h0.data(),h1.data(),h0.size(),ColocType::float16,ColocType::float16);
+    require(c[2]==0 && c[0]==36 && c[1]==12);
+    h0[0]=0xbc00; // -1.0 in float16
+    c=coloc_intersection_dense(h0.data(),h1.data(),h0.size(),ColocType::float16,ColocType::float16);
+    require(c[2]!=0);
+    h0[0]=0x0001; // non-binary subnormal in float16
+    c=coloc_intersection_dense(h0.data(),h1.data(),h0.size(),ColocType::float16,ColocType::float16);
+    require(c[2]!=0);
+
+    std::vector<float> f0(73, -0.0f), f1(73, 0.0f);
+    for(std::size_t i=0;i<f0.size();i+=2)f0[i]=1.0f;
+    for(std::size_t i=0;i<f1.size();i+=3)f1[i]=1.0f;
+    c=coloc_intersection_dense(f0.data(),f1.data(),f0.size(),ColocType::float32,ColocType::float32);
+    require(c[2]==0 && c[0]==37 && c[1]==13);
+    f0[3]=-1.0f;
+    c=coloc_intersection_dense(f0.data(),f1.data(),f0.size(),ColocType::float32,ColocType::float32);
+    require(c[2]!=0);
+
+    std::vector<double> d0(73, -0.0), d1(73, 0.0);
+    for(std::size_t i=0;i<d0.size();i+=2)d0[i]=1.0;
+    for(std::size_t i=0;i<d1.size();i+=3)d1[i]=1.0;
+    c=coloc_intersection_dense(d0.data(),d1.data(),d0.size(),ColocType::float64,ColocType::float64);
+    require(c[2]==0 && c[0]==37 && c[1]==13);
+    d1[5]=-1.0;
+    c=coloc_intersection_dense(d0.data(),d1.data(),d0.size(),ColocType::float64,ColocType::float64);
+    require(c[2]!=0);
+
+    // High-bit-set uint32 (0x80000001) and earlier-chunk invalid flag must persist.
+    std::vector<std::uint32_t> u0(512, 0), u1(512, 1);
+    u0[0]=0x80000001u;
+    c=coloc_intersection_dense(u0.data(),u1.data(),u0.size(),ColocType::uint32,ColocType::uint32);
+    require(c[2]!=0);
+    std::vector<std::uint8_t> b0(512, 0), b1(512, 1);
+    b0[0]=2;
+    c=coloc_intersection_dense(b0.data(),b1.data(),b0.size(),ColocType::uint8,ColocType::uint8);
+    require(c[2]!=0);
+}
 }
 int main() {
     using namespace slimcv;
@@ -355,7 +401,7 @@ int main() {
 #ifdef SLIMCV_COLOC_PORTABLE
         if(workers==4){bool refused=false;try{set_num_threads(4);}catch(const std::invalid_argument&){refused=true;}require(refused);continue;}
 #endif
-        set_num_threads(workers);bool_counts();byte_binary_conversion();finite_float32_bits();integer_products();swapped_signed_boolean_products();gather_and_orders();floating_association();multidimensional_addresses();affine_reduction_edges();reject_before_write();
+        set_num_threads(workers);bool_counts();byte_binary_conversion();finite_float32_bits();integer_products();swapped_signed_boolean_products();gather_and_orders();floating_association();multidimensional_addresses();affine_reduction_edges();reject_before_write();intersection_dense_regressions();
     }
     set_num_threads(1);
     std::cout<<"colocalization native controls="<<checks<<"; default worker=1; AVX2 available="<<has_avx2()<<'\n';

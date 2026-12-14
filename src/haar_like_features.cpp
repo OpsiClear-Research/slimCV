@@ -86,21 +86,35 @@ struct HaarImage {
 
 template <typename T, bool Strided>
 T rectangle_sum(HaarImage<T, Strided> image, const HaarLikeRectangle& box) {
-    T sum = image(box.bottom, box.right);
     if constexpr (std::is_floating_point_v<T>) {
         // The first addition to zero is observable with negative zero.
-        sum = T{0} + sum;
-    }
-    if (box.top) {
-        if (box.left) {
-            sum = static_cast<T>(sum + image(box.top - 1, box.left - 1));
+        T sum = T{0} + image(box.bottom, box.right);
+        if (box.top) {
+            if (box.left) {
+                sum = static_cast<T>(sum + image(box.top - 1, box.left - 1));
+            }
+            sum = static_cast<T>(sum - image(box.top - 1, box.right));
         }
-        sum = static_cast<T>(sum - image(box.top - 1, box.right));
+        if (box.left) {
+            sum = static_cast<T>(sum - image(box.bottom, box.left - 1));
+        }
+        return sum;
+    } else {
+        using U = std::make_unsigned_t<T>;
+        U sum = static_cast<U>(image(box.bottom, box.right));
+        if (box.top) {
+            if (box.left) {
+                sum = static_cast<U>(sum + static_cast<U>(image(box.top - 1, box.left - 1)));
+            }
+            sum = static_cast<U>(sum - static_cast<U>(image(box.top - 1, box.right)));
+        }
+        if (box.left) {
+            sum = static_cast<U>(sum - static_cast<U>(image(box.bottom, box.left - 1)));
+        }
+        T result;
+        std::memcpy(&result, &sum, sizeof(result));
+        return result;
     }
-    if (box.left) {
-        sum = static_cast<T>(sum - image(box.bottom, box.left - 1));
-    }
-    return sum;
 }
 
 template <typename T, bool Strided>

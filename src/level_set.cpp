@@ -64,7 +64,7 @@ void checkerboard_level_set_into(LevelSetShape shape,std::int64_t square_size,
             if(vectorized)simd::level_set_checker_row(pattern.data()+column,output+begin,n,invert);
             else
 #endif
-                for(std::size_t i=0;i<n;++i)output[begin+i]=std::int8_t(pattern[column+i]^invert);
+                for(std::size_t i=0;i<n;++i)output[begin+i]=std::int8_t(pattern[column+i]^std::int8_t(invert));
             begin+=n;
         }
     });

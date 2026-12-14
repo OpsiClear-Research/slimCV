@@ -16,6 +16,19 @@ struct MeshAreaInput {
 // propagate. Refuse nonfinite/subnormal arithmetic and raised NumPy FP flags;
 // restore each participating thread's complete floating environment.
 ColocScalar mesh_surface_area(const MeshAreaInput&,ColocReductionPlan,int workers);
+
+// Vertices are native contiguous triples. The index view may be strided;
+// its caller pins and validates the entire readable allocation. All K indices
+// are checked, even though only the first three participate in the norm.
+struct IndexedMeshAreaInput {
+    const void* vertices;
+    const void* indices;
+    ColocType type;
+    std::size_t vertex_count, faces, vertices_per_face, index_bytes;
+    std::ptrdiff_t face_stride, index_stride; // bytes
+    bool signed_indices, swapped_indices;
+};
+ColocScalar mesh_surface_area_indexed(const IndexedMeshAreaInput&, ColocReductionPlan, int workers);
 }
 
 namespace slimcv::simd {

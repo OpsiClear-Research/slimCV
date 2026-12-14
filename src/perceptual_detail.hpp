@@ -34,9 +34,9 @@ template<class T> void luv_to_xyz(T* v,const PerceptualSpec& spec) {
     y=T(y*T(spec.white[1]));
     const T denominator=T(T(T(13)*light)+epsilon);
     const T a=T(T(spec.uv[0])+T(v[1]/denominator)),b=T(T(spec.uv[1])+T(v[2]/denominator));
-    const T c=T(T(T(3)*y)*T(T(T(5)*b)-T(3)));
-    const T z=T(T(T(T(a-T(4))*c)-T(T(T(T(15)*a)*b)*y))/T(T(12)*b));
-    const T x=T(-T(T(c/b)+T(T(3)*z)));
+    const T s=T(T(T(0.25)*y)/b);
+    const T x=T(T(T(9)*a)*s);
+    const T z=T(T(T(T(12)-T(T(3)*a))-T(T(20)*b))*s);
     v[0]=x; v[1]=y; v[2]=z;
 }
 template<class T> void xyz_to_lab(T* v, const std::array<double,3>& white) {

@@ -23,24 +23,40 @@ struct Point {
 // An ascending exact-dyadic grid with NumPy's exclusive arange stop and
 // right-inclusive last histogram bin. Return the first maximum bin.
 std::optional<std::pair<int, double>> histogram(const double* values, std::size_t size, double step,
-    std::array<double, edge_limit>& edges, std::array<int, edge_limit>& counts) {
+    double inv_step, const std::array<double, edge_limit>& edges,
+    std::array<int, edge_limit>& counts, std::array<std::size_t, point_limit>& touched) {
     const auto end = *std::max_element(values, values + size);
     const auto bins = std::size_t(std::ceil((end + step) / step));
     if (bins < 2 || bins > edges.size())
         return std::nullopt;
-    for (std::size_t i = 0; i < bins; ++i)
-        edges[i] = double(i) * step;
-    std::fill_n(counts.begin(), bins - 1, 0);
+    const double last_edge = edges[bins - 1];
+    const std::size_t last_bin = bins - 2;
+    std::size_t touched_count = 0;
     for (std::size_t i = 0; i < size; ++i) {
         const double value = values[i];
-        if (value >= 0.0 && value <= edges[bins - 1]) {
-            const auto top = std::upper_bound(edges.begin(), edges.begin() + bins, value);
-            const auto index = std::size_t(top - edges.begin() - 1);
-            ++counts[std::min(index, bins - 2)];
+        if (value >= 0.0 && value <= last_edge) {
+            std::size_t index = static_cast<std::size_t>(value * inv_step);
+            if (index > last_bin) index = last_bin;
+            while (index + 1 < bins && value >= edges[index + 1]) ++index;
+            while (index > 0 && value < edges[index]) --index;
+            if (index > last_bin) index = last_bin;
+            if (counts[index] == 0)
+                touched[touched_count++] = index;
+            ++counts[index];
         }
     }
-    const auto peak = std::max_element(counts.begin(), counts.begin() + bins - 1);
-    return std::pair<int, double>{*peak, edges[std::size_t(peak - counts.begin())]};
+    int best_count = 0;
+    std::size_t best_bin = 0;
+    for (std::size_t i = 0; i < touched_count; ++i) {
+        const std::size_t idx = touched[i];
+        const int c = counts[idx];
+        if (c > best_count || (c == best_count && idx < best_bin)) {
+            best_count = c;
+            best_bin = idx;
+        }
+        counts[idx] = 0;
+    }
+    return std::pair<int, double>{best_count, edges[best_bin]};
 }
 
 }  // namespace
@@ -78,18 +94,25 @@ std::optional<HoughEllipseResult> hough_ellipse_bounded(const std::uint8_t* imag
     const double minor_limit = max_size.value_or(half + (extent % 2 && half % 2));
     const double max_minor_squared = minor_limit * minor_limit;
     const double step = accuracy * accuracy;
+    const double inv_step = 1.0 / step;
+    const double min_size_squared = double(min_size) * double(min_size);
     std::array<double, point_limit> minor_squares;
     std::array<double, edge_limit> edges;
-    std::array<int, edge_limit> counts;
+    for (std::size_t i = 0; i < edges.size(); ++i)
+        edges[i] = double(i) * step;
+    std::array<int, edge_limit> counts{};
+    std::array<std::size_t, point_limit> touched;
     for (std::size_t i = 0; i < foreground; ++i) {
         const auto p1 = points[i];
         for (std::size_t j = 0; j < i; ++j) {
             const auto p2 = points[j];
             const double pair_dx = p1.column - p2.column;
             const double pair_dy = p1.row - p2.row;
-            double a = 0.5 * std::sqrt(pair_dx * pair_dx + pair_dy * pair_dy);
-            if (a <= 0.5 * min_size)
+            const double pair_sq = pair_dx * pair_dx + pair_dy * pair_dy;
+            if (pair_sq <= min_size_squared)
                 continue;
+            double a = 0.5 * std::sqrt(pair_sq);
+            const double a_sq = a * a;
             const double xc = 0.5 * (p1.column + p2.column);
             const double yc = 0.5 * (p1.row + p2.row);
             std::size_t accepted = 0;
@@ -97,23 +120,24 @@ std::optional<HoughEllipseResult> hough_ellipse_bounded(const std::uint8_t* imag
                 const auto p3 = points[k];
                 const double center_dx = p3.column - xc;
                 const double center_dy = p3.row - yc;
-                const double d = std::sqrt(center_dx * center_dx + center_dy * center_dy);
-                if (d <= min_size)
+                const double d_sq = center_dx * center_dx + center_dy * center_dy;
+                if (d_sq <= min_size_squared)
                     continue;
+                const double d = std::sqrt(d_sq);
                 const double dx = p3.column - p1.column;
                 const double dy = p3.row - p1.row;
-                double cosine_squared = (a * a + d * d - dx * dx - dy * dy) / (2 * a * d);
+                double cosine_squared = (a_sq + d * d - dx * dx - dy * dy) / (2 * a * d);
                 cosine_squared *= cosine_squared;
-                const double divisor = a * a - d * d * cosine_squared;
+                const double divisor = a_sq - d * d * cosine_squared;
                 if (divisor > 0 && cosine_squared < 1) {
-                    const double b_squared = a * a * d * d * (1 - cosine_squared) / divisor;
+                    const double b_squared = a_sq * d * d * (1 - cosine_squared) / divisor;
                     if (b_squared <= max_minor_squared)
                         minor_squares[accepted++] = b_squared;
                 }
             }
             if (!accepted)
                 continue;
-            const auto peak = histogram(minor_squares.data(), accepted, step, edges, counts);
+            const auto peak = histogram(minor_squares.data(), accepted, step, inv_step, edges, counts, touched);
             if (!peak)
                 return std::nullopt;
             if (peak->first <= threshold)

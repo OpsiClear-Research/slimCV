@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -231,15 +232,15 @@ void nonlocal_means(const T* image, T* out, int depth, int rows, int cols, int c
     const Index count = plane * pz;
     if constexpr (FixedChannels != 0) channels = FixedChannels;
     std::vector<double> padded(count * channels);
-    // Each shift overwrites the prefix needed by its patch corners before use.
-    std::unique_ptr<double[]> sums(new double[count]);
-    std::vector<double> weights(count);
-    std::vector<double> accum(count * channels);
+    const int max_workers = get_num_threads();
     std::vector<int> reflected_x(px);
     for (int x = 0; x < px; ++x) reflected_x[x] = int(detail::map_border_index(x - pad, cols, GaussianBorder::mirror));
-    for (int z = 0; z < pz; ++z) {
-        const int iz = Volume ? int(detail::map_border_index(z - pad, depth, GaussianBorder::mirror)) : 0;
-        for (int y = 0; y < py; ++y) {
+    detail::partition(std::size_t(pz * py), detail::active_workers(std::size_t(count) * channels),
+                      [&](std::size_t begin, std::size_t end, std::size_t) {
+        for (std::size_t row_id = begin; row_id < end; ++row_id) {
+            const int z = int(row_id / std::size_t(py));
+            const int y = int(row_id % std::size_t(py));
+            const int iz = Volume ? int(detail::map_border_index(z - pad, depth, GaussianBorder::mirror)) : 0;
             const int iy = int(detail::map_border_index(y - pad, rows, GaussianBorder::mirror));
             for (int x = 0; x < px; ++x) {
                 const auto src = ((static_cast<Index>(iz) * rows + iy) * cols + reflected_x[x]) * channels;
@@ -248,7 +249,7 @@ void nonlocal_means(const T* image, T* out, int depth, int rows, int cols, int c
                     padded[c * count + dst] = image[src + c];
             }
         }
-    }
+    });
     double scale = channels * h * h * patch * patch;
     if constexpr (Volume) scale *= patch;
     const double inv_scale = 1.0 / scale;
@@ -264,118 +265,164 @@ void nonlocal_means(const T* image, T* out, int depth, int rows, int cols, int c
     const int prefix_x_last = query_x_last + radius;
     // Small padded planes already fit in cache and use a single query sweep.
     constexpr Index band_threshold = 32768;
-    for (int dz = Volume ? -search : 0; dz <= (Volume ? search : 0); ++dz) {
-        for (int dy = -search; dy <= search; ++dy) {
-            const int y_first = std::max(0, -dy);
-            for (int dx = 0; dx <= search; ++dx) {
-                const Index shift = dz * plane + static_cast<Index>(dy) * px + dx;
-                const double multiplicity = dx == 0 ? 0.5 : 1.0;
-                if (shift == 0 && noise == 0) {
-                    // Every prefix term would be zero. Keep both contributions
-                    // and their original addition order at the current shift.
-                    const double w = multiplicity * nl_weight(0.0);
-                    const int first_z = Volume ? pad : 0;
-                    for (int z = first_z; z < first_z + depth; ++z) {
-                        for (int y = pad; y < pad + rows; ++y) {
-                            const Index first = z * plane + static_cast<Index>(y) * px + pad;
-                            for (Index p = first; p < first + cols; ++p) {
-                                weights[p] = (weights[p] + w) + w;
-                                for (int c = 0; c < channels; ++c) {
-                                    const auto i = c * count + p;
-                                    const double value = w * padded[i];
-                                    accum[i] = (accum[i] + value) + value;
-                                }
-                            }
-                        }
-                    }
-                    continue;
-                }
 
-                // Inclusive prefix sums cancel the lower corner, so the
-                // reference integrates 2*radius samples per axis.
-                const auto patch_sum = [&](Index p) {
-                    return (sums[p + ry + radius] - sums[p + ry - radius]) -
-                           (sums[p - ry + radius] - sums[p - ry - radius]);
-                };
-                const auto query_rows = [&](int z, int begin, int end) {
-                    for (int y = begin; y < end; ++y) {
-                        const Index row = z * plane + static_cast<Index>(y) * px;
-                        int x = pad - dx;
-#ifdef SLIMCV_NLM_AVX2
-                        if (vectorized)
-                            x = nl_patches_avx2<Volume, FixedChannels>(sums.get(), padded.data(), weights.data(),
-                                accum.data(), count, channels, row, x, query_x_last, shift,
-                                rz, ry, radius, inv_scale, multiplicity);
-#endif
-                        for (; x < query_x_last; ++x) {
-                            const Index p = row + x;
-                            const Index q = p + shift;
-                            double squared;
-                            if constexpr (Volume) squared = patch_sum(p + rz) - patch_sum(p - rz);
-                            else squared = patch_sum(p);
-                            const double distance = std::max(0.0, squared) * inv_scale;
-                            if (distance > 5) continue;
-                            const double w = multiplicity * nl_weight(distance);
-                            weights[p] += w;
-                            weights[q] += w;
-                            for (int c = 0; c < channels; ++c) {
-                                const auto channel = c * count;
-                                accum[channel + p] += w * padded[channel + q];
-                                accum[channel + q] += w * padded[channel + p];
-                            }
+    struct Shift { int dz, dy, dx; };
+    std::vector<Shift> shifts;
+    const int dz_lo = Volume ? -search : 0, dz_hi = Volume ? search : 0;
+    shifts.reserve(std::size_t(dz_hi - dz_lo + 1) * std::size_t(2 * search + 1) * std::size_t(search + 1));
+    for (int dz = dz_lo; dz <= dz_hi; ++dz)
+        for (int dy = -search; dy <= search; ++dy)
+            for (int dx = 0; dx <= search; ++dx)
+                shifts.push_back({dz, dy, dx});
+
+    auto run_shift = [&](const Shift& s, double* sums_ptr, double* weights_ptr, double* accum_ptr) {
+        const int dz = s.dz, dy = s.dy, dx = s.dx;
+        const int y_first = std::max(0, -dy);
+        const Index shift = dz * plane + static_cast<Index>(dy) * px + dx;
+        const double multiplicity = dx == 0 ? 0.5 : 1.0;
+        if (shift == 0 && noise == 0) {
+            const double w = multiplicity * nl_weight(0.0);
+            const int first_z = Volume ? pad : 0;
+            for (int z = first_z; z < first_z + depth; ++z) {
+                for (int y = pad; y < pad + rows; ++y) {
+                    const Index first = z * plane + static_cast<Index>(y) * px + pad;
+                    for (Index p = first; p < first + cols; ++p) {
+                        weights_ptr[p] = (weights_ptr[p] + w) + w;
+                        for (int c = 0; c < channels; ++c) {
+                            const auto i = c * count + p;
+                            const double value = w * padded[i];
+                            accum_ptr[i] = (accum_ptr[i] + value) + value;
                         }
                     }
-                };
-                const int query_first = pad - std::max(0, dy);
-                const int query_last = pad + rows - std::min(0, dy);
-                const int prefix_y_last = query_last + radius;
-                if constexpr (Volume) {
-                    const int z_first = std::max(0, -dz);
-                    const int query_z_last = pad + depth - std::min(0, dz);
-                    const int prefix_z_last = query_z_last + radius;
-                    nlm_prefix_plane_loop<FixedChannels, true>(
-                        padded.data(), sums.get(), z_first, y_first, prefix_y_last,
-                        px, plane, shift, prefix_x_last, channels, count, noise, vectorized);
-                    for (int z = z_first + 1; z < prefix_z_last; ++z)
-                        nlm_prefix_plane_loop<FixedChannels, false>(
-                            padded.data(), sums.get(), z, y_first, prefix_y_last,
-                            px, plane, shift, prefix_x_last, channels, count, noise, vectorized);
-                    for (int z = pad - std::max(0, dz); z < query_z_last; ++z)
-                        query_rows(z, query_first, query_last);
-                } else if (count > band_threshold) {
-                    // Produce the prefix rows needed by each band just before its
-                    // patch queries, retaining the prefix and update order.
-                    nlm_prefix_row_loop<FixedChannels, true, true>(
-                        padded.data(), sums.get(), 0, y_first, px, plane, shift, prefix_x_last,
-                        channels, count, noise, vectorized);
-                    int next_prefix = y_first + 1;
-                    constexpr int band_rows = 16;
-                    for (int begin = query_first; begin < query_last; begin += band_rows) {
-                        const int end = std::min(begin + band_rows, query_last);
-                        for (; next_prefix < end + radius; ++next_prefix)
-                            nlm_prefix_row_loop<FixedChannels, true, false>(
-                                padded.data(), sums.get(), 0, next_prefix, px, plane, shift,
-                                prefix_x_last, channels, count, noise, vectorized);
-                        query_rows(0, begin, end);
-                    }
-                } else {
-                    nlm_prefix_plane_loop<FixedChannels, true>(
-                        padded.data(), sums.get(), 0, y_first, prefix_y_last,
-                        px, plane, shift, prefix_x_last, channels, count, noise, vectorized);
-                    query_rows(0, query_first, query_last);
                 }
             }
+            return;
         }
+        const auto patch_sum = [&](Index p) {
+            return (sums_ptr[p + ry + radius] - sums_ptr[p + ry - radius]) -
+                   (sums_ptr[p - ry + radius] - sums_ptr[p - ry - radius]);
+        };
+        const auto query_rows = [&](int z, int begin_y, int end_y) {
+            for (int y = begin_y; y < end_y; ++y) {
+                const Index row = z * plane + static_cast<Index>(y) * px;
+                int x = pad - dx;
+#ifdef SLIMCV_NLM_AVX2
+                if (vectorized)
+                    x = nl_patches_avx2<Volume, FixedChannels>(sums_ptr, padded.data(), weights_ptr,
+                        accum_ptr, count, channels, row, x, query_x_last, shift,
+                        rz, ry, radius, inv_scale, multiplicity);
+#endif
+                for (; x < query_x_last; ++x) {
+                    const Index p = row + x;
+                    const Index q = p + shift;
+                    double squared;
+                    if constexpr (Volume) squared = patch_sum(p + rz) - patch_sum(p - rz);
+                    else squared = patch_sum(p);
+                    const double distance = std::max(0.0, squared) * inv_scale;
+                    if (distance > 5) continue;
+                    const double w = multiplicity * nl_weight(distance);
+                    weights_ptr[p] += w;
+                    weights_ptr[q] += w;
+                    for (int c = 0; c < channels; ++c) {
+                        const auto channel = c * count;
+                        accum_ptr[channel + p] += w * padded[channel + q];
+                        accum_ptr[channel + q] += w * padded[channel + p];
+                    }
+                }
+            }
+        };
+        const int query_first = pad - std::max(0, dy);
+        const int query_last = pad + rows - std::min(0, dy);
+        const int prefix_y_last = query_last + radius;
+        if constexpr (Volume) {
+            const int z_first = std::max(0, -dz);
+            const int query_z_last = pad + depth - std::min(0, dz);
+            const int prefix_z_last = query_z_last + radius;
+            nlm_prefix_plane_loop<FixedChannels, true>(
+                padded.data(), sums_ptr, z_first, y_first, prefix_y_last,
+                px, plane, shift, prefix_x_last, channels, count, noise, vectorized);
+            for (int z = z_first + 1; z < prefix_z_last; ++z)
+                nlm_prefix_plane_loop<FixedChannels, false>(
+                    padded.data(), sums_ptr, z, y_first, prefix_y_last,
+                    px, plane, shift, prefix_x_last, channels, count, noise, vectorized);
+            for (int z = pad - std::max(0, dz); z < query_z_last; ++z)
+                query_rows(z, query_first, query_last);
+        } else if (count > band_threshold) {
+            nlm_prefix_row_loop<FixedChannels, true, true>(
+                padded.data(), sums_ptr, 0, y_first, px, plane, shift, prefix_x_last,
+                channels, count, noise, vectorized);
+            int next_prefix = y_first + 1;
+            constexpr int band_rows = 16;
+            for (int begin_y = query_first; begin_y < query_last; begin_y += band_rows) {
+                const int end_y = std::min(begin_y + band_rows, query_last);
+                for (; next_prefix < end_y + radius; ++next_prefix)
+                    nlm_prefix_row_loop<FixedChannels, true, false>(
+                        padded.data(), sums_ptr, 0, next_prefix, px, plane, shift,
+                        prefix_x_last, channels, count, noise, vectorized);
+                query_rows(0, begin_y, end_y);
+            }
+        } else {
+            nlm_prefix_plane_loop<FixedChannels, true>(
+                padded.data(), sums_ptr, 0, y_first, prefix_y_last,
+                px, plane, shift, prefix_x_last, channels, count, noise, vectorized);
+            query_rows(0, query_first, query_last);
+        }
+    };
+
+    std::vector<double> weights(count);
+    std::vector<double> accum(count * channels);
+    const std::size_t per_worker_doubles = std::size_t(count) * std::size_t(channels + 2);
+    int shift_workers = 1;
+    if (max_workers > 1 && shifts.size() >= 4 &&
+        std::uint64_t(count) * std::uint64_t(shifts.size()) >= detail::parallel_min &&
+        per_worker_doubles > 0) {
+        const auto mem_cap = std::size_t(64 * 1024 * 1024) / per_worker_doubles;
+        shift_workers = int(std::min<std::size_t>({std::size_t(max_workers), shifts.size(), std::max<std::size_t>(1, mem_cap)}));
     }
-    for (int z = 0; z < depth; ++z) {
-        for (int y = 0; y < rows; ++y) {
+    if (shift_workers <= 1) {
+        std::unique_ptr<double[]> sums(new double[count]);
+        for (const auto& s : shifts) run_shift(s, sums.get(), weights.data(), accum.data());
+    } else {
+        std::vector<std::vector<double>> partial_weights(static_cast<std::size_t>(shift_workers));
+        std::vector<std::vector<double>> partial_accum(static_cast<std::size_t>(shift_workers));
+        detail::partition(shifts.size(), shift_workers, [&](std::size_t begin, std::size_t end, std::size_t id) {
+            if (begin == end) return;
+            std::unique_ptr<double[]> sums(new double[count]);
+            auto& w_local = partial_weights[id];
+            auto& a_local = partial_accum[id];
+            w_local.assign(std::size_t(count), 0.0);
+            a_local.assign(std::size_t(count * channels), 0.0);
+            for (std::size_t idx = begin; idx < end; ++idx)
+                run_shift(shifts[idx], sums.get(), w_local.data(), a_local.data());
+        });
+        detail::partition(std::size_t(count), shift_workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+            for (int id = 0; id < shift_workers; ++id) {
+                if (partial_weights[id].empty()) continue;
+                const auto* w_src = partial_weights[id].data();
+                for (std::size_t p = begin; p < end; ++p) weights[p] += w_src[p];
+                for (int c = 0; c < channels; ++c) {
+                    const auto off = std::size_t(c) * std::size_t(count);
+                    const auto* a_src = partial_accum[id].data() + off;
+                    auto* a_dst = accum.data() + off;
+                    for (std::size_t p = begin; p < end; ++p) a_dst[p] += a_src[p];
+                }
+            }
+        });
+    }
+    const auto total_rows = std::size_t(depth) * std::size_t(rows);
+    detail::partition(total_rows, detail::active_workers(total_rows * std::size_t(cols) * std::size_t(channels)),
+                      [&](std::size_t begin, std::size_t end, std::size_t) {
+        for (std::size_t row_id = begin; row_id < end; ++row_id) {
+            const int z = int(row_id / std::size_t(rows));
+            const int y = int(row_id % std::size_t(rows));
             Index p = (Volume ? (z + pad) * plane : 0) + static_cast<Index>(y + pad) * px + pad;
+            auto* dst = out + row_id * std::size_t(cols) * std::size_t(channels);
             for (int x = 0; x < cols; ++x, ++p) {
                 for (int c = 0; c < channels; ++c)
-                    *out++ = static_cast<T>(accum[c * count + p] / weights[p]);
+                    *dst++ = static_cast<T>(accum[c * count + p] / weights[p]);
             }
         }
-    }
+    });
 }
 
 constexpr double root_half = 0.7071067811865476;
@@ -412,34 +459,38 @@ std::pair<T, T> analysis_pair(const T* line, int extent, int stride, int index, 
 }
 
 template<class T>
-WaveletBands<T> analyze(const T* input, int rows, int cols, int pitch, bool plane, int length) {
+WaveletBands<T> analyze(const T* input, int rows, int cols, int pitch, bool plane, int length, int workers = 1) {
     const int r = plane ? (rows + length - 1) / 2 : 1;
     const int c = (cols + length - 1) / 2;
     WaveletBands<T> bands{{}, r, c};
     for (int band = 0; band < (plane ? 4 : 2); ++band)
         bands.data[band].resize(static_cast<std::size_t>(r) * c);
-    std::vector<T> low(plane ? cols : 0);
-    std::vector<T> high(plane ? cols : 0);
-    for (int y = 0; y < r; ++y) {
-        if (plane) {
-            for (int x = 0; x < cols; ++x) {
-                const auto pair = analysis_pair(input + x * pitch, rows, cols * pitch, y, length);
-                low[x] = pair.first;
-                high[x] = pair.second;
-            }
-        }
-        for (int x = 0; x < c; ++x) {
-            const auto p = static_cast<std::size_t>(y) * c + x;
-            const auto upper = analysis_pair(plane ? low.data() : input, cols, plane ? 1 : pitch, x, length);
-            bands.data[0][p] = upper.first;
-            bands.data[1][p] = upper.second;
+    const int row_workers = (plane && workers > 1 && std::size_t(r) * std::size_t(cols) >= 16384)
+        ? std::min(workers, r) : 1;
+    detail::partition(std::size_t(r), row_workers, [&](std::size_t y_begin, std::size_t y_end, std::size_t) {
+        std::vector<T> low(plane ? cols : 0);
+        std::vector<T> high(plane ? cols : 0);
+        for (auto y = int(y_begin); y < int(y_end); ++y) {
             if (plane) {
-                const auto lower = analysis_pair(high.data(), cols, 1, x, length);
-                bands.data[2][p] = lower.first;
-                bands.data[3][p] = lower.second;
+                for (int x = 0; x < cols; ++x) {
+                    const auto pair = analysis_pair(input + x * pitch, rows, cols * pitch, y, length);
+                    low[x] = pair.first;
+                    high[x] = pair.second;
+                }
+            }
+            for (int x = 0; x < c; ++x) {
+                const auto p = static_cast<std::size_t>(y) * c + x;
+                const auto upper = analysis_pair(plane ? low.data() : input, cols, plane ? 1 : pitch, x, length);
+                bands.data[0][p] = upper.first;
+                bands.data[1][p] = upper.second;
+                if (plane) {
+                    const auto lower = analysis_pair(high.data(), cols, 1, x, length);
+                    bands.data[2][p] = lower.first;
+                    bands.data[3][p] = lower.second;
+                }
             }
         }
-    }
+    });
     return bands;
 }
 
@@ -485,7 +536,7 @@ void synthesis_line(const T* lo, const T* hi, int count, int stride,
 }
 
 template<class T>
-std::vector<T> synthesize(const WaveletBands<T>& bands, int rows, int cols, bool plane, int length) {
+std::vector<T> synthesize(const WaveletBands<T>& bands, int rows, int cols, bool plane, int length, int workers = 1) {
     std::vector<T> result(static_cast<std::size_t>(rows) * cols);
     if (!plane) {
         synthesis_line(bands.data[0].data(), bands.data[1].data(), bands.cols, 1,
@@ -494,17 +545,25 @@ std::vector<T> synthesize(const WaveletBands<T>& bands, int rows, int cols, bool
     }
     std::vector<T> lo(static_cast<std::size_t>(rows) * bands.cols);
     std::vector<T> hi(lo.size());
-    for (int x = 0; x < bands.cols; ++x) {
-        synthesis_line(bands.data[0].data() + x, bands.data[2].data() + x, bands.rows,
-                       bands.cols, lo.data() + x, rows, bands.cols, length);
-        synthesis_line(bands.data[1].data() + x, bands.data[3].data() + x, bands.rows,
-                       bands.cols, hi.data() + x, rows, bands.cols, length);
-    }
-    for (int y = 0; y < rows; ++y) {
-        const auto row = static_cast<std::size_t>(y);
-        synthesis_line(lo.data() + row * bands.cols, hi.data() + row * bands.cols,
-                       bands.cols, 1, result.data() + row * cols, cols, 1, length);
-    }
+    const int col_workers = (workers > 1 && std::size_t(rows) * std::size_t(bands.cols) >= 16384)
+        ? std::min(workers, bands.cols) : 1;
+    detail::partition(std::size_t(bands.cols), col_workers, [&](std::size_t x_begin, std::size_t x_end, std::size_t) {
+        for (auto x = int(x_begin); x < int(x_end); ++x) {
+            synthesis_line(bands.data[0].data() + x, bands.data[2].data() + x, bands.rows,
+                           bands.cols, lo.data() + x, rows, bands.cols, length);
+            synthesis_line(bands.data[1].data() + x, bands.data[3].data() + x, bands.rows,
+                           bands.cols, hi.data() + x, rows, bands.cols, length);
+        }
+    });
+    const int row_workers = (workers > 1 && std::size_t(rows) * std::size_t(cols) >= 16384)
+        ? std::min(workers, rows) : 1;
+    detail::partition(std::size_t(rows), row_workers, [&](std::size_t y_begin, std::size_t y_end, std::size_t) {
+        for (auto y = int(y_begin); y < int(y_end); ++y) {
+            const auto row = static_cast<std::size_t>(y);
+            synthesis_line(lo.data() + row * bands.cols, hi.data() + row * bands.cols,
+                           bands.cols, 1, result.data() + row * cols, cols, 1, length);
+        }
+    });
     return result;
 }
 
@@ -673,29 +732,39 @@ bool denoise_wavelet(const T* image, T* out, std::size_t rows, std::size_t cols,
         std::copy_n(image, rows * cols * channels, out);
         return true;
     }
-    for (std::size_t ch = 0; ch < channels; ++ch) {
-        std::vector<WaveletBands<T>> stack;
-        for (const auto& shape : shapes) {
-            const T* input = stack.empty() ? image + ch : stack.back().data[0].data();
-            const int stride = stack.empty() ? static_cast<int>(channels) : 1;
-            stack.push_back(analyze(input, shape.first, shape.second, stride, plane, length));
+    const int total_workers = get_num_threads();
+    const int ch_workers = (channels > 1 && total_workers > 1) ? std::min(total_workers, int(channels)) : 1;
+    const int inner_workers = (ch_workers == 1) ? total_workers : 1;
+    std::atomic<bool> ok{true};
+    detail::partition(channels, ch_workers, [&](std::size_t ch_begin, std::size_t ch_end, std::size_t) {
+        for (std::size_t ch = ch_begin; ch < ch_end; ++ch) {
+            if (!ok.load(std::memory_order_relaxed)) return;
+            std::vector<WaveletBands<T>> stack;
+            for (const auto& shape : shapes) {
+                const T* input = stack.empty() ? image + ch : stack.back().data[0].data();
+                const int stride = stack.empty() ? static_cast<int>(channels) : 1;
+                stack.push_back(analyze(input, shape.first, shape.second, stride, plane, length, inner_workers));
+            }
+            const int size = plane ? 4 : 2;
+            const double noise = automatic_sigma ? noise_median(stack.front().data[size - 1]) : sigma;
+            if (!std::isfinite(noise) || (soft && noise == 0)) {
+                ok.store(false, std::memory_order_relaxed);
+                return;
+            }
+            const double universal = noise * std::sqrt(2 * std::log(static_cast<double>(rows * cols)));
+            std::vector<T> result;
+            for (std::size_t level = stack.size(); level-- > 0;) {
+                auto& bands = stack[level];
+                if (!result.empty()) bands.data[0] = std::move(result);
+                for (int band = 1; band < size; ++band)
+                    threshold(bands.data[band], noise, universal, soft, bayes);
+                result = synthesize(bands, shapes[level].first, shapes[level].second, plane, length, inner_workers);
+            }
+            for (std::size_t pixel = 0; pixel < result.size(); ++pixel)
+                out[pixel * channels + ch] = result[pixel];
         }
-        const int size = plane ? 4 : 2;
-        const double noise = automatic_sigma ? noise_median(stack.front().data[size - 1]) : sigma;
-        if (!std::isfinite(noise) || (soft && noise == 0)) return false;
-        const double universal = noise * std::sqrt(2 * std::log(static_cast<double>(rows * cols)));
-        std::vector<T> result;
-        for (std::size_t level = stack.size(); level-- > 0;) {
-            auto& bands = stack[level];
-            if (!result.empty()) bands.data[0] = std::move(result);
-            for (int band = 1; band < size; ++band)
-                threshold(bands.data[band], noise, universal, soft, bayes);
-            result = synthesize(bands, shapes[level].first, shapes[level].second, plane, length);
-        }
-        for (std::size_t pixel = 0; pixel < result.size(); ++pixel)
-            out[pixel * channels + ch] = result[pixel];
-    }
-    return true;
+    });
+    return ok.load(std::memory_order_relaxed);
 }
 
 template<class T>
@@ -858,8 +927,8 @@ bool inpaint_biharmonic(const T* image, const std::uint8_t* mask, T* out,
                 bandwidth = std::max(bandwidth, i - static_cast<std::size_t>(labels[p]));
         });
     }
-    if (size * (bandwidth + 1) * (bandwidth + 1) > 32000000) return false;
     const auto pitch = bandwidth + 1;
+    if (std::uint64_t(size) > 32000000ULL / pitch / pitch) return false;
     std::vector<double> lower(size * pitch);
     std::vector<double> right(size * channels);
     std::vector<T> minimum(channels, std::numeric_limits<T>::infinity());
@@ -894,24 +963,29 @@ bool inpaint_biharmonic(const T* image, const std::uint8_t* mask, T* out,
             if (i == j && !(value > 0)) return false;
             lower[i * pitch + i - j] = i == j ? std::sqrt(value) : value / lower[j * pitch];
         }
-        for (std::size_t c = 0; c < channels; ++c) {
-            for (auto j = begin; j < i; ++j)
-                right[i * channels + c] -= lower[i * pitch + i - j] * right[j * channels + c];
-            right[i * channels + c] /= lower[i * pitch];
-        }
     }
-    for (std::size_t i = size; i-- > 0;) {
-        const auto end = std::min(size, i + pitch);
-        for (std::size_t c = 0; c < channels; ++c) {
-            double result = right[i * channels + c];
-            for (std::size_t j = i + 1; j < end; ++j)
-                result -= lower[j * pitch + j - i] * right[j * channels + c];
-            result /= lower[i * pitch];
-            right[i * channels + c] = result;
-            out[unknown[i] * channels + c] =
-                std::clamp(static_cast<T>(result), minimum[c], maximum[c]);
+    const int ch_workers = (channels > 1 && size >= 64) ? std::min(get_num_threads(), int(channels)) : 1;
+    detail::partition(channels, ch_workers, [&](std::size_t c_begin, std::size_t c_end, std::size_t) {
+        for (std::size_t c = c_begin; c < c_end; ++c) {
+            for (std::size_t i = 0; i < size; ++i) {
+                const auto begin = i > bandwidth ? i - bandwidth : 0;
+                double rhs = right[i * channels + c];
+                for (auto j = begin; j < i; ++j)
+                    rhs -= lower[i * pitch + i - j] * right[j * channels + c];
+                right[i * channels + c] = rhs / lower[i * pitch];
+            }
+            for (std::size_t i = size; i-- > 0;) {
+                const auto end = std::min(size, i + pitch);
+                double result = right[i * channels + c];
+                for (std::size_t j = i + 1; j < end; ++j)
+                    result -= lower[j * pitch + j - i] * right[j * channels + c];
+                result /= lower[i * pitch];
+                right[i * channels + c] = result;
+                out[unknown[i] * channels + c] =
+                    std::clamp(static_cast<T>(result), minimum[c], maximum[c]);
+            }
         }
-    }
+    });
     return true;
 }
 

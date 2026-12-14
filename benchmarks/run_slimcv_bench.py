@@ -2,7 +2,8 @@
 
 import argparse
 from datetime import datetime, timezone
-import importlib
+import hashlib
+from importlib import metadata
 import json
 import math
 import os
@@ -10,6 +11,8 @@ from pathlib import Path
 import platform
 import statistics
 import sys
+import time
+import traceback
 import warnings
 
 
@@ -23,6 +26,10 @@ THREAD_LIMITS = {
     "OMP_WAIT_POLICY": "PASSIVE",
 }
 CASE_FIELDS = ("api", "size", "dtype", "threads", "reference_ms", "cpp_ms", "speedup")
+INPUT_SEED = 2026
+NEAR_TIE = 0.05
+NOISY_MAD = 0.10
+COPY_DRIFT = 0.15
 
 
 def positive_int(value):
@@ -39,7 +46,22 @@ def positive_float(value):
     return number
 
 
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def collect_environment(numpy, scipy, skimage, slimcv):
+    packages = {}
+    for name in ("matplotlib", "scikit-learn", "PyWavelets", "networkx", "imageio", "Pillow"):
+        try:
+            packages[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            packages[name] = None
+    clock = time.get_clock_info("perf_counter")
     return {
         "python": platform.python_version(),
         "numpy": numpy.__version__,
@@ -52,7 +74,78 @@ def collect_environment(numpy, scipy, skimage, slimcv):
         "cpu": platform.processor(),
         "cpu_identifier": os.environ.get("PROCESSOR_IDENTIFIER", ""),
         "logical_cpus": os.cpu_count(),
-        "reference_thread_limits": THREAD_LIMITS,
+        "reference_thread_limits": {key: os.environ[key] for key in THREAD_LIMITS},
+        "openmp": slimcv._core.has_openmp,
+        "binary_sha256": _sha256(slimcv._core.__file__),
+        "optional_packages": packages,
+        "matplotlib_backend": os.environ["MPLBACKEND"],
+        "timer": {"implementation": clock.implementation, "resolution_ns": clock.resolution * 1e9},
+    }
+
+
+def _relative_mad(values, median):
+    return statistics.median(abs(value - median) for value in values) / median
+
+
+def _host_sample(np):
+    """Single-thread copy probe. Count bytes read and written, not peak DRAM bandwidth."""
+    available = (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity")
+                 else getattr(os, "process_cpu_count", os.cpu_count)())
+    src = np.full(16 << 20, 137, dtype=np.uint8)
+    dst = np.empty_like(src)
+    np.copyto(dst, src)
+    samples = []
+    for _ in range(7):
+        start = time.perf_counter_ns()
+        np.copyto(dst, src)
+        samples.append(time.perf_counter_ns() - start)
+    median = statistics.median(samples)
+    return {
+        "available_cpus": available,
+        "load_average_1m": os.getloadavg()[0] if hasattr(os, "getloadavg") else None,
+        "copy_bytes": 2 * src.nbytes,
+        "copy_samples_ns": samples,
+        "copy_gbps": 2 * src.nbytes / median,
+        "copy_relative_mad": _relative_mad(samples, median),
+    }
+
+
+def _reliability(before, after, repeat, worker_counts):
+    ratio = after["copy_gbps"] / before["copy_gbps"]
+    flags = []
+    if abs(ratio - 1) > COPY_DRIFT:
+        flags.append("copy_rate_drift")
+    if max(before["copy_relative_mad"], after["copy_relative_mad"]) > NOISY_MAD:
+        flags.append("unstable_copy_samples")
+    if before["available_cpus"] != after["available_cpus"]:
+        flags.append("cpu_availability_changed")
+    if any(sample["available_cpus"] and max(worker_counts) > sample["available_cpus"]
+           for sample in (before, after)):
+        flags.append("worker_cap_exceeds_available_cpus")
+    if repeat < 3:
+        flags.append("fewer_than_three_samples")
+    return {
+        "status": "caution" if flags else "no_flags",
+        "flags": flags,
+        "before": before,
+        "after": after,
+        "copy_after_before": ratio,
+        "copy_drift_threshold": COPY_DRIFT,
+        "relative_mad_threshold": NOISY_MAD,
+        "scope": "Warmed one-thread NumPy copy (read + write). No process isolation or hardware baseline.",
+    }
+
+
+def _timing_quality(timing):
+    reference, current = timing["samples_ms"]
+    ref_mad = _relative_mad(reference, timing["reference_ms"])
+    cpp_mad = _relative_mad(current, timing["cpp_ms"])
+    return {
+        "reference_relative_mad": ref_mad,
+        "cpp_relative_mad": cpp_mad,
+        "noisy": max(ref_mad, cpp_mad) > NOISY_MAD,
+        "near_tie": abs(timing["speedup"] - 1) <= NEAR_TIE,
+        "faster_rounds": sum(c < r for r, c in zip(reference, current, strict=True)),
     }
 
 
@@ -65,6 +158,11 @@ def summarize(total_native, total_selected, results, fallbacks, errors):
         "total_native": total_native,
         "total_selected": total_selected,
         "measured_count": len(results),
+        "verified_count": sum(row["verification"]["status"] == "passed" for row in results),
+        "partial_check_count": sum(row["verification"]["status"] == "partial" for row in results),
+        "timing_only_count": sum(row["verification"]["status"] == "not_checked" for row in results),
+        "near_tie_count": sum(row["timing_quality"]["near_tie"] for row in results),
+        "noisy_count": sum(row["timing_quality"]["noisy"] for row in results),
         "faster_count": len(results) - len(slowest),
         "slower_count": len(slowest),
         "fallback_count": len(fallbacks),
@@ -86,6 +184,11 @@ def print_summary(summary, output):
         ("total_native", "Native APIs"),
         ("total_selected", "Selected APIs"),
         ("measured_count", "Measured"),
+        ("verified_count", "Fixture checks passed"),
+        ("partial_check_count", "Partial observations"),
+        ("timing_only_count", "Timing only"),
+        ("near_tie_count", f"Within {NEAR_TIE:.0%} of 1x"),
+        ("noisy_count", f"Relative MAD above {NOISY_MAD:.0%}"),
         ("faster_count", "At least as fast (>= 1x)"),
         ("slower_count", "Slower (< 1x)"),
         ("fallback_count", "Fallback"),
@@ -99,6 +202,8 @@ def print_summary(summary, output):
         if key.endswith("_speedup"):
             value = "-" if value is None else f"{value:.3f}x"
         print(f"| {label} | {value} |")
+    if summary["partial_check_count"] or summary["timing_only_count"]:
+        print("\nSpeed summaries include rows without full fixture checks; see each row's verification scope.")
     print(f"\nFull report with all slower cases written to {output}")
 
 
@@ -126,6 +231,7 @@ def main():
         parser.error(f"Refusing to overwrite existing output without --overwrite: {output_path}")
 
     os.environ.update(THREAD_LIMITS)
+    os.environ["MPLBACKEND"] = "Agg"
     benchmark_path = str(BENCHMARK_DIR)
     if sys.path[0] != benchmark_path:
         if benchmark_path in sys.path:
@@ -145,18 +251,14 @@ def main():
     if _tests_dir not in sys.path:
         sys.path.insert(0, _tests_dir)
     import slimcv
-    from coverage import BOUNDED_DEFAULT_SIZES, select_apis
+    from coverage import BOUNDED_DEFAULT_SIZES, NativeUnsupported, measure_catalog_case, select_apis
     from provenance import source_fingerprint
-    from run import measure
     from _coverage_catalog import (
         PYRAMID_FUNCTIONS,
         PYRAMID_GENERATOR_FUNCTIONS,
-        default_call,
-        execution_kind,
         native_dtypes,
         native_functions,
         needs_color_input,
-        set_color_default_result,
     )
 
     all_apis = native_functions()
@@ -174,12 +276,12 @@ def main():
         "util.random_noise": (1, 724),
         **BOUNDED_DEFAULT_SIZES,
     }
-    rng = np.random.default_rng(2026)
-    inputs = {}
     results = []
     fallbacks = []
     errors = []
+    before = _host_sample(np)
     for size in args.size:
+        inputs = {}
         for api in apis:
             dtypes = native_dtypes(api)
             dtype_name = next((dtype for dtype in ("float64", "uint8") if dtype in dtypes), dtypes[0])
@@ -189,14 +291,15 @@ def main():
             key = (eff_size, dtype_name, is_color)
             if key not in inputs:
                 shape = (eff_size, eff_size, 3) if is_color else (eff_size, eff_size)
-                base = rng.integers(0, 256, shape, dtype=np.uint8)
+                # A narrow rerun must see the same pixels as the complete catalog.
+                base = np.random.default_rng(INPUT_SEED).integers(0, 256, shape, dtype=np.uint8)
                 dtype = np.dtype(dtype_name)
                 if dtype_name == "uint8":
                     inputs[key] = base
                 elif dtype_name == "bool":
                     inputs[key] = base >= 128
                 elif np.issubdtype(dtype, np.floating):
-                    inputs[key] = (base / 255.0).astype(dtype)
+                    inputs[key] = (base / 255.0).astype(dtype, copy=False)
                 else:
                     inputs[key] = base.astype(dtype)
             data = inputs[key]
@@ -206,36 +309,19 @@ def main():
                 label = f"{api} [{eff_size}, {dtype_name}, {threads} workers]"
                 try:
                     slimcv.set_num_threads(threads)
-                    module, name = api.rsplit(".", 1)
-                    native = getattr(importlib.import_module("slimcv." + module), name)
-                    reference = getattr(importlib.import_module("skimage." + module), name)
-                    call_args, options = default_call(api, data)
-                    if api == "draw.set_color":
-                        ref_fn = lambda: set_color_default_result(reference, call_args, options)
-                        nat_fn = lambda: set_color_default_result(native, call_args, options)
-                    elif api in PYRAMID_GENERATOR_FUNCTIONS or api == "transform.order_angles_golden_ratio":
-                        ref_fn = lambda: list(reference(*call_args, **options))
-                        nat_fn = lambda: list(native(*call_args, **options))
-                    else:
-                        ref_fn = lambda: reference(*call_args, **options)
-                        nat_fn = lambda: native(*call_args, **options)
-
-                    ref_fn()
-                    nat_fn()
-                    assert slimcv.get_num_threads() == threads
-                    timing = measure(ref_fn, nat_fn, args.repeats, args.target_ms)
-                    assert slimcv.get_num_threads() == threads
-                    results.append({**case, "backend": execution_kind(api), **timing})
-                except NotImplementedError as exc:
+                    timing = measure_catalog_case(api, data, threads, args.repeats, args.target_ms)
+                    results.append({**case, "timing_quality": _timing_quality(timing), **timing})
+                except NativeUnsupported as exc:
                     fallbacks.append({**case, "reason": str(exc)})
                     print(f"{label} fallback: {exc}", file=sys.stderr)
                 except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"
-                    errors.append({**case, "error": error})
+                    errors.append({**case, "error": error, "traceback": traceback.format_exc()})
                     print(f"{label} error: {error}", file=sys.stderr)
                 else:
                     print(f"{label} {timing['speedup']:.3f}x", file=sys.stderr)
 
+    reliability = _reliability(before, _host_sample(np), args.repeats, worker_counts)
     summary = summarize(len(all_apis), len(apis), results, fallbacks, errors)
     report = {
         "metadata": {
@@ -247,18 +333,35 @@ def main():
             "sizes": args.size,
             "repeat": args.repeats,
             "target_ms": args.target_ms,
-            "timing": "Allocation-inclusive, warmed Python calls",
+            "input_seed": INPUT_SEED,
+            "case_inputs": "Size and dtype describe the carrier. Some APIs use prepared, fixed or file-backed inputs.",
+            "explicit_api_workers": {"feature.multiscale_basic_features": 1, "restoration.cycle_spin": 1},
+            "timing": "Warmed allocation-inclusive Python calls. Setup, stack maintenance and figure cleanup excluded.",
+            "verification": ("Checks compare the declared fixture outputs before timing. "
+                             "See each row for exact or numerical criteria and scope; "
+                             "not_checked rows provide timing only."),
+            "near_tie_threshold": NEAR_TIE,
+            "fixture_sha256": {
+                name: _sha256(BENCHMARK_DIR.parent / name) for name in (
+                    "benchmarks/run_slimcv_bench.py", "benchmarks/run.py", "benchmarks/coverage.py",
+                    "tests/_coverage_catalog.py",
+                )
+            },
         },
         "source_fingerprint": source_fingerprint(BENCHMARK_DIR.parent, package="slimcv"),
-        "environment": collect_environment(np, scipy, skimage, slimcv),
+        "environment": {**collect_environment(np, scipy, skimage, slimcv), "reliability": reliability},
         "summary": summary,
         "results": results,
         "fallbacks": fallbacks,
         "errors": errors,
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    output_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if reliability["flags"]:
+        print("Timing caution: " + ", ".join(reliability["flags"]), file=sys.stderr)
     print_summary(summary, output_path)
+    if errors or fallbacks:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

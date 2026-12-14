@@ -2,8 +2,13 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
-if(@SLIMCV_OPENMP@)
+set(_slimcv_openmp "@SLIMCV_OPENMP@")
+if(_slimcv_openmp)
     find_dependency(OpenMP COMPONENTS CXX)
+endif()
+set(_slimcv_cuda "@SLIMCV_CUDA@")
+if(_slimcv_cuda)
+    find_dependency(CUDAToolkit 11.2)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/slimcvTargets.cmake")

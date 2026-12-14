@@ -183,6 +183,54 @@ def test_parallel_images_and_skinny_shapes(dtype,shape):
     check(sample(dtype,shape),sigma=.75,mode='reflect')
 
 
+@pytest.mark.parametrize("sigma", [.5, 1., 1.5, 2.])
+@pytest.mark.parametrize("mode,pad", [("nearest", "edge"), ("reflect", "symmetric")])
+def test_precise_gaussian_cancellation_and_signed_tails(monkeypatch, sigma, mode, pad):
+    monkeypatch.setenv("SLIMCV_PIPELINE_BACKEND", "cpu")
+    image = sample(np.float32, (33, 287))
+    # Opposite neighbors expose changes in accumulation order in full vectors,
+    # eight-pixel remainders and ordered borders. A thin column rounds to -0.
+    centers = np.array([1, 11, 265, 277, 285])
+    image[:, centers-1] = 2.**96
+    image[:, centers+1] = -2.**96
+    image[10, 120:] = 2.**96
+    image[12, 120:] = -2.**96
+    image[:, 32:64] = 0
+    image[:, 48] = -2.**-149
+
+    # A NaN beyond the full boundary halo forces the independent row replay
+    # without changing any sample in the original output's support.
+    radius = int(4*sigma)
+    extended = np.pad(image, ((0, radius+1), (0, 0)), mode=pad)
+    extended[-1, -1] = np.nan
+    expected = xx._core.gaussian(extended, sigma=sigma, mode=mode)[:len(image)]
+    p = xx.Pipeline()
+    actual = p.compile(p.gaussian(p.input(), sigma, mode)).run(image)
+    np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
+
+
+@pytest.mark.parametrize("shape,dtype,sigma,mode", [
+    ((17, 123, 131), np.float32, 1., "wrap"),
+    ((17, 133, 131), np.float32, 1., "constant"),
+    ((11, 109, 129), np.float64, 1.25, "mirror"),
+    ((3, 23, 1253), np.float64, 1., "wrap"),
+    ((5, 3, 17), np.float32, 2.25, "reflect"),
+    ((3, 5003, 1), np.float32, 1.25, "wrap"),
+    ((9, 67, 141), np.uint8, .75, "constant"),
+])
+def test_volume_streaming_edges(monkeypatch, shape, dtype, sigma, mode):
+    monkeypatch.setenv("SLIMCV_PIPELINE_BACKEND", "cpu")
+    image = sample(dtype, shape)
+    if image.dtype.kind == "f":
+        image[0, -1, -1] = np.nan
+    options = dict(mode=mode, cval=-.123456789)
+    # A sequence uses the independent full-axis passes, even for equal sigmas.
+    expected = xx.filters.gaussian(image, sigma=(sigma,)*3, **options)
+    p = xx.Pipeline()
+    plan = p.compile(p.call(xx.filters.gaussian, p.input(), sigma=sigma, **options))
+    np.testing.assert_array_equal(plan.run(image), expected, strict=True)
+
+
 @pytest.mark.parametrize('sigma',[0,.5,np.float32(.75),(0,1.25)])
 def test_dtype_metadata(sigma):
     tagged=np.dtype('float32',metadata={'units':'linear'})

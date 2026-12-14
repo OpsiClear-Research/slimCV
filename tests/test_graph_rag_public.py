@@ -169,6 +169,39 @@ def test_central_pixel(original, constructor, weighted):
     assert a.indices.dtype == np.int64 and a.indptr.dtype == np.int64
 
 
+@pytest.mark.parametrize('workers', [1, 4])
+def test_central_pixel_repeated_frontiers(workers):
+    sparse = pytest.importorskip("scipy.sparse")
+    previous = _core.get_num_threads()
+    try:
+        _core.set_num_threads(workers)
+    except ValueError as exc:
+        assert workers == 4 and "OpenMP" in str(exc)
+        return
+    try:
+        # Cross both batch widths, a one-source tail, and the retention limit.
+        for size, dtype, index in [(1025, 'f4', 'i4'), (63, 'i2', 'i8'),
+                                   (8193, 'f8', 'i4'), (32769, 'f4', 'i8'),
+                                   (1025, 'f8', 'i8')]:
+            graph = sparse.csr_array((np.ones(size, dtype), np.zeros(size, index),
+                                      np.arange(size + 1, dtype=index)), shape=(size, size))
+            # A star with one extra link between leaves: every other leaf is
+            # two steps away. Mutate the same CSR buffers between searches.
+            for hub, other, unit in [(0, 2, 1), (size - 1, 3, 1), (size - 1, 3, 5)]:
+                graph.indices.fill(hub)
+                graph.indices[hub] = 1
+                graph.indices[1] = other
+                graph.data.fill(unit)
+                expected = np.full(size, 2 * size - 3, dtype=np.float64)
+                expected[hub] = size - 1
+                expected[[1, other]] -= 1
+                center, totals = native.central_pixel(graph)
+                assert center == hub
+                assert_array_equal(totals, expected * unit)
+    finally:
+        _core.set_num_threads(previous)
+
+
 @pytest.mark.parametrize('in_place', [False, True])
 def test_cut_threshold(original, in_place):
     labels, image = block_image()

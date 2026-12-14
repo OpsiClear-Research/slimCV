@@ -158,6 +158,58 @@ def test_mirror_view_metadata_scalar_and_protocols(shape,layout):
         assert np.shares_memory(actual,image)==np.shares_memory(expected,image)
 
 
+def test_mirror_mixed_strides_retains_owner_and_dtype():
+    dtype = np.dtype(">i4", metadata={"unit": "pixel"})
+    owner = np.zeros((4, 6, 8), dtype=dtype)
+    image = owner[::-2, None, 1::2, 6::-3].transpose(3, 0, 1, 2)
+    actual = xx.morphology.mirror_footprint(image)
+    expected = image[::-1, ::-1, ::-1, ::-1]
+    assert actual.base is expected.base is owner
+    assert actual.strides == expected.strides and actual.dtype is dtype
+    actual[0, 0, 0, 0] = 37
+    assert owner[1, 5, 0] == 37
+
+
+def test_mirror_mixed_sequence_freezes_pairs_before_conversion():
+    image = np.arange(8)
+    count = np.int64(-2)
+    mutable = [image[::2], count]
+
+    class Provider:
+        @property
+        def __array_interface__(self):
+            mutable[:] = [image, 5]
+            return image.__array_interface__
+
+    result = xx.morphology.mirror_footprint(((image, 1), mutable, (Provider(), 3)))
+    assert result[1][1] is count
+    for (view, _), expected in zip(result, (image[::-1], image[6::-2], image[::-1]), strict=True):
+        np.testing.assert_array_equal(view, expected)
+        assert np.shares_memory(view, image)
+
+
+def test_mirror_rejects_invalid_sequence_before_conversion():
+    image = np.arange(4)
+    events = []
+
+    class Provider:
+        @property
+        def __array_interface__(self):
+            events.append("interface")
+            return image.__array_interface__
+
+    with pytest.raises(ValueError, match="All elements"):
+        xx.morphology.mirror_footprint(((Provider(), 1), (image, 1.5)))
+    assert events == ["interface"]
+    with pytest.raises(TypeError, match="ndarray or Sequence"):
+        xx.morphology.mirror_footprint(object())
+
+
+def test_mirror_zero_rank_object_extracts_original_value():
+    value = object()
+    assert xx.morphology.mirror_footprint(np.array(value, dtype=object)) is value
+
+
 def test_mirror_sequence_count_identity_and_array_conversion_sideeffects():
     image=np.arange(6,dtype=np.int16).reshape(2,3);count=np.int64(2)
     sequence=((image,count),(image[::-1],3))

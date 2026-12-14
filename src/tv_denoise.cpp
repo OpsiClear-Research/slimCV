@@ -14,11 +14,6 @@
 #endif
 
 namespace slimcv {
-namespace detail {
-TvDenoiseResult tv_chambolle_run_validated(const TvConstView& input,
-    const TvDenoiseWorkspace& workspace,const TvDenoiseParameters& parameters,
-    TvDenoiseTrace* trace,bool reset);
-}
 namespace {
 struct Interval { std::uintptr_t low, high; };
 struct InputLayout {
@@ -185,11 +180,7 @@ template void tv_finite_scale_norm(double*, double, std::size_t);
 } // namespace detail
 
 namespace {
-const char* ineligibility(const TvConstView& input,const TvDenoiseWorkspace& w,
-    const TvDenoiseParameters& parameters,TvDenoiseTrace* trace,std::size_t capacity,
-    bool require_zero) noexcept {
-    InputLayout layout;std::array<Interval,8> spans{};
-    if(!input_layout(input,layout,spans[0]))return "TV finite input requires rank1..4, valid strides and 1..2^30 elements";
+const char* parameter_error(const TvDenoiseParameters& parameters) noexcept {
     const auto weight=bits(parameters.weight),epsilon=bits(parameters.eps);
     if(weight<0x3eb0000000000000ull || weight>0x4130000000000000ull)return "TV finite weight requires positive [2^-20,2^20]";
     const auto eps_abs=epsilon&0x7fffffffffffffffull;
@@ -202,6 +193,16 @@ const char* ineligibility(const TvConstView& input,const TvDenoiseWorkspace& w,
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
     if(_mm_getcsr()&((1u<<15)|(1u<<6)))return "TV finite requires gradual underflow";
 #endif
+    return nullptr;
+}
+
+} // namespace
+
+const char* tv_denoise_ineligibility(const TvConstView& input,const TvDenoiseWorkspace& w,
+    const TvDenoiseParameters& parameters,TvDenoiseTrace* trace,std::size_t capacity) noexcept {
+    InputLayout layout;std::array<Interval,8> spans{};
+    if(!input_layout(input,layout,spans[0]))return "TV finite input requires rank1..4, valid strides and 1..2^30 elements";
+    if(const char* reason=parameter_error(parameters))return reason;
     if(!planes(w.p,input,layout,spans[1]) || !planes(w.g,input,layout,spans[2]) ||
        !spatial(w.d,input,layout,spans[3]) || !spatial(w.out,input,layout,spans[4]) ||
        !spatial(w.squared,input,layout,spans[5]) || !spatial(w.norm,input,layout,spans[6]))return "TV finite requires matching aligned C workspaces";
@@ -215,35 +216,26 @@ const char* ineligibility(const TvConstView& input,const TvDenoiseWorkspace& w,
     for(std::size_t a=0;a<count;++a)for(std::size_t b=0;b<a;++b)
         if(intersects(spans[a],spans[b]))return "TV finite buffers and input must be disjoint";
     if(input.type==TvScalarType::float32?!bounded_input<float>(input,layout):!bounded_input<double>(input,layout))return "TV finite input must be finite with abs<=2^20";
-    if(require_zero && (!zero_bytes(w.p.data,layout.n*layout.rank*layout.width) ||
-       !zero_bytes(w.g.data,layout.n*layout.rank*layout.width) || !zero_bytes(w.d.data,layout.n*layout.width)))return "TV finite p/g/d must start positive zero";
+    if(!zero_bytes(w.p.data,layout.n*layout.rank*layout.width) ||
+       !zero_bytes(w.g.data,layout.n*layout.rank*layout.width) || !zero_bytes(w.d.data,layout.n*layout.width))return "TV finite p/g/d must start positive zero";
     return nullptr;
 }
 
-} // namespace
-
-const char* tv_denoise_ineligibility(const TvConstView& input,const TvDenoiseWorkspace& workspace,
-    const TvDenoiseParameters& parameters,TvDenoiseTrace* trace,std::size_t capacity) noexcept {
-    return ineligibility(input,workspace,parameters,trace,capacity,true);
+bool detail::tv_batch_eligible(const TvConstView& input,const TvDenoiseParameters& parameters) noexcept {
+    InputLayout layout;
+    Interval span{};
+    if(!input_layout(input,layout,span) || layout.rank!=2 || !layout.contiguous ||
+       parameter_error(parameters))return false;
+    return input.type==TvScalarType::float32?bounded_input<float>(input,layout):bounded_input<double>(input,layout);
 }
 
 const char* detail::tv_denoise_try_finite_into(const TvConstView& input,
     const TvDenoiseWorkspace& workspace,const TvDenoiseParameters& parameters,
     TvDenoiseResult& result,TvDenoiseTrace* trace,std::size_t capacity) {
     if(const char* reason=tv_denoise_ineligibility(input,workspace,parameters,trace,capacity))return reason;
-    result=tv_chambolle_run_validated(input,workspace,parameters,trace,false);
+    result=tv_chambolle_run_validated(input,workspace,parameters,trace);
     return nullptr;
 }
-
-namespace detail {
-const char* tv_denoise_try_finite_reuse_into(const TvConstView& input,
-    const TvDenoiseWorkspace& workspace,const TvDenoiseParameters& parameters,
-    TvDenoiseResult& result) {
-    if(const char* reason=ineligibility(input,workspace,parameters,nullptr,0,false))return reason;
-    result=tv_chambolle_run_validated(input,workspace,parameters,nullptr,true);
-    return nullptr;
-}
-} // namespace detail
 
 TvDenoiseResult tv_denoise_finite_into(const TvConstView& input,const TvDenoiseWorkspace& workspace,
     const TvDenoiseParameters& parameters,TvDenoiseTrace* trace,std::size_t capacity) {

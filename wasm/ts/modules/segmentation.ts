@@ -8,6 +8,7 @@ import {
   withInputBuffer,
   withOptionalInputBuffer,
   withWasmInput,
+  dtypeItemSize,
 } from '../ndarray.js';
 import { AnyTypedArray, SlimCVWasmModule } from '../types.js';
 
@@ -220,9 +221,13 @@ export function createSegmentationModule(mod: SlimCVWasmModule) {
     spacing: number | readonly number[] = 1,
   ): NDArray {
     const arr = asNDArray(label_image);
+    if (arr.shape.some(n => !Number.isInteger(n)) || arr.size * dtypeItemSize(arr.dtype) !== arr.data.byteLength) {
+      throw new Error('label_image shape and dtype must match the input buffer');
+    }
     const sp = typeof spacing === 'number'
       ? new Array<number>(arr.ndim).fill(spacing)
-      : [...spacing];
+      : spacing;
+    if (sp.length !== arr.ndim) throw new Error('spacing length must match label_image ndim');
     return callWasm(() =>
       withInputBuffer(mod, arr, (ptr, dt, sh) => {
         const spVec = toVecDouble(mod, sp);
@@ -608,8 +613,7 @@ export function createSegmentationModule(mod: SlimCVWasmModule) {
       throw new Error('random_walker multichannel channel_axis is not supported in WASM core');
     }
     const prob_tol = options?.prob_tol ?? 0.001;
-    const sp = spacing ? [...spacing] : new Array<number>(arr.ndim).fill(1.0);
-    while (sp.length < 3) sp.push(1.0);
+    const sp = spacing ?? new Array<number>(arr.ndim).fill(1.0);
 
     return callWasm(() =>
       withInputBuffer(mod, arr, (dptr, ddt, dsh) =>
@@ -647,41 +651,48 @@ export function createSegmentationModule(mod: SlimCVWasmModule) {
   ): NDArray {
     let arr = asNDArray(image);
     const channel_axis = options?.channel_axis === undefined ? -1 : options.channel_axis;
-    const spatial_rank = arr.ndim - (channel_axis !== null && channel_axis !== undefined ? 1 : 0);
-    if (spatial_rank !== 2 && spatial_rank !== 3) {
-      throw new Error(`slic expects 2D or 3D spatial image, got rank ${spatial_rank}`);
+    const spatial_rank = arr.ndim - (channel_axis === null ? 0 : 1);
+    if (spatial_rank < 1 || spatial_rank > 4) {
+      throw new Error(`slic expects 1 to 4 spatial axes, got rank ${spatial_rank}`);
     }
-    if (channel_axis !== null && channel_axis !== undefined) {
+    if (mask != null && (spatial_rank === 1 || spatial_rank === 4)) {
+      throw new Error('slic does not support masks for 1D or 4D images');
+    }
+    if (start_label !== 0 && start_label !== 1) throw new Error('slic start_label must be 0 or 1');
+    if (!Number.isInteger(n_segments) || n_segments < 1 || n_segments > 2 ** 26 ||
+        !Number.isInteger(max_num_iter) || max_num_iter < 0 || max_num_iter > 0xffffffff) {
+      throw new Error('slic requires valid segment and iteration counts');
+    }
+    const sp = spacing ?? new Array<number>(spatial_rank).fill(1);
+    if (sp.length !== spatial_rank || sp.some(s => !(s >= 1 / 1024 && s <= 1024))) {
+      throw new Error('slic spacing must have one finite value in [1/1024, 1024] per spatial axis');
+    }
+    const sig = typeof sigma === 'number' ? Array.from(sp, s => sigma / s) : sigma;
+    if (sig.length !== spatial_rank || sig.some(s => !Number.isFinite(s) || s < 0)) {
+      throw new Error('slic sigma must have one finite nonnegative value per spatial axis');
+    }
+    if (channel_axis !== null) {
       const ax = channel_axis < 0 ? arr.ndim + channel_axis : channel_axis;
+      if (!Number.isInteger(ax) || ax < 0 || ax >= arr.ndim) {
+        throw new Error('slic channel_axis is out of bounds');
+      }
       if (ax !== arr.ndim - 1) arr = arr.moveaxis(ax, -1);
     }
-
-    const sp3 = spacing === null || spacing === undefined
-      ? [1.0, 1.0, 1.0]
-      : (spatial_rank === 2 ? [1.0, spacing[0], spacing[1]] : [spacing[0], spacing[1], spacing[2]]);
-
-    let sig3: number[];
-    if (typeof sigma === 'number') {
-      sig3 = [sigma / sp3[0], sigma / sp3[1], sigma / sp3[2]];
-      if (spatial_rank === 2) sig3[0] = 0.0;
-    } else {
-      sig3 = spatial_rank === 2 ? [0.0, sigma[0], sigma[1]] : [sigma[0], sigma[1], sigma[2]];
-    }
-
-    const isRgb = channel_axis !== null && channel_axis !== undefined && arr.shape[arr.ndim - 1] === 3;
-    const lab = convert2lab === null || convert2lab === undefined ? isRgb : Boolean(convert2lab);
+    const isRgb = channel_axis !== null && arr.shape[spatial_rank] === 3;
+    const lab = convert2lab ?? isRgb;
+    if (lab && channel_axis !== null && !isRgb) throw new Error('slic convert2lab requires RGB channels');
 
     const out = callWasm(() =>
       withInputBuffer(mod, arr, (ptr, dt, sh) => {
-        const sigVec = toVecDouble(mod, sig3);
-        const spVec = toVecDouble(mod, sp3);
+        const sigVec = toVecDouble(mod, sig);
+        const spVec = toVecDouble(mod, sp);
         try {
           return readOutputArray(
             mod,
             mod.segmentation_slic(
-              ptr, dt, sh, spatial_rank, Math.trunc(n_segments), Number(compactness),
-              Math.trunc(max_num_iter), sigVec, spVec, lab, Boolean(enforce_connectivity),
-              Number(min_size_factor), Number(max_size_factor), Boolean(slic_zero), start_label | 0,
+              ptr, dt, sh, spatial_rank, n_segments, Number(compactness),
+              max_num_iter, sigVec, spVec, lab, Boolean(enforce_connectivity),
+              Number(min_size_factor), Number(max_size_factor), Boolean(slic_zero), start_label,
             ),
           );
         } finally {

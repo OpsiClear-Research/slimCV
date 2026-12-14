@@ -9,6 +9,12 @@ void sobel_2d_into(const std::uint8_t* image, double* output, std::size_t h, std
 } // namespace slimcv::detail
 
 #ifdef SLIMCV_AVX2
+namespace slimcv { enum class EdgeFilter; }
+namespace slimcv::detail {
+// Validated, disjoint reflect-border plane. A refusal leaves result untouched.
+bool dense_gradient_2d(const float* src, float* result, std::size_t h, std::size_t w, EdgeFilter filter);
+} // namespace slimcv::detail
+
 namespace slimcv::simd {
 void sobel_2d_avx2(const float* image, float* output,
                    std::size_t h, std::size_t w,

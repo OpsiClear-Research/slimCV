@@ -80,13 +80,38 @@ bool boolean_rectangle_into(const std::uint8_t* source,std::uint8_t* output,std:
         invalid[id]=static_cast<unsigned char>(!valid);
     });
     if (std::any_of(invalid.begin(),invalid.end(),[](auto v){return v!=0;})) return false;
-    vhgw_blocks(image.get(),prefix.get(),suffix.get(),extended,vertical,words,
-        [words](const std::uint64_t* input,std::uint64_t* output) {
-            std::memcpy(output,input,words*sizeof(std::uint64_t));
-        },
-        [words,erode](const std::uint64_t* a,const std::uint64_t* b,std::uint64_t* output) {
-            combine(a,b,output,words,erode);
+    const auto block_count = (extended + vertical - 1) / vertical;
+    if (block_count > 1 || workers <= 1 || words < 16) {
+        partition(block_count, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+            if (begin >= end) return;
+            const auto row_begin = begin * vertical;
+            const auto row_end = std::min(extended, end * vertical);
+            vhgw_blocks(image.get() + row_begin * words, prefix.get() + row_begin * words,
+                        suffix.get() + row_begin * words, row_end - row_begin, vertical, words,
+                        [words](const std::uint64_t* input, std::uint64_t* output) {
+                            std::memcpy(output, input, words * sizeof(std::uint64_t));
+                        },
+                        [words, erode](const std::uint64_t* a, const std::uint64_t* b, std::uint64_t* output) {
+                            combine(a, b, output, words, erode);
+                        });
         });
+    } else {
+        constexpr std::size_t chunk_words = 8;
+        const auto chunk_count = (words + chunk_words - 1) / chunk_words;
+        partition(chunk_count, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+            if (begin >= end) return;
+            const auto w_begin = begin * chunk_words;
+            const auto w_count = std::min(words, end * chunk_words) - w_begin;
+            vhgw_blocks(image.get() + w_begin, prefix.get() + w_begin, suffix.get() + w_begin,
+                        extended, vertical, words,
+                        [w_count](const std::uint64_t* input, std::uint64_t* output) {
+                            std::memcpy(output, input, w_count * sizeof(std::uint64_t));
+                        },
+                        [w_count, erode](const std::uint64_t* a, const std::uint64_t* b, std::uint64_t* output) {
+                            combine(a, b, output, w_count, erode);
+                        });
+        });
+    }
     partition(height,workers,[&](auto begin,auto end,auto) {
         std::unique_ptr<std::uint64_t[]> line(new std::uint64_t[words]);
         for (auto y=begin;y<end;++y) {

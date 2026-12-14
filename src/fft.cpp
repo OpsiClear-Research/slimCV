@@ -3,7 +3,7 @@
 #include <cstdlib>
 
 namespace slimcv::detail {
-static bool fft_baseline_simd_enabled() {
+[[maybe_unused]] static bool fft_baseline_simd_enabled() {
     static const bool enabled = [] {
 #ifdef _MSC_VER
         char* value = nullptr;

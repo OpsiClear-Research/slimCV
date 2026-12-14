@@ -55,51 +55,87 @@ function normalizeSpacing(spacing: readonly number[] | null | undefined, ndim: n
   return [...spacing];
 }
 
-function sliceNDArray(arr: NDArray, slices: Array<[number, number]>): NDArray {
+function sliceNDArray(arr: NDArray, slices: Array<[number, number]>, mask: NDArray): NDArray {
   const spatialRank = slices.length;
-  const extraShape = arr.shape.slice(spatialRank);
-  const outSpatial = slices.map(([a, b]) => Math.max(0, b - a));
-  const outShape = [...outSpatial, ...extraShape];
-  const outSize = outShape.reduce((a, b) => a * b, 1);
-  const outBuf = allocTypedArray(arr.dtype, outSize);
-  const trailing = extraShape.reduce((a, b) => a * b, 1);
-  const dst = outBuf as any;
-  const src = arr.data as any;
+  const channels = arr.shape[spatialRank] ?? 1;
+  const outShape = arr.ndim === spatialRank ? mask.shape : [...mask.shape, channels];
+  const out = NDArray.zeros(outShape, arr.dtype);
+  const dst = out.data;
+  const src = arr.data;
+  const width = mask.shape[spatialRank - 1];
+  let pixel = 0;
+  const copyRow = (base: number) => {
+    for (let x = 0; x < width; ++x, ++pixel, base += channels) {
+      if (!mask.data[pixel]) continue;
+      for (let k = 0; k < channels; ++k) dst[pixel * channels + k] = src[base + k];
+    }
+  };
 
   if (spatialRank === 2) {
-    const [r0, r1] = slices[0];
-    const [c0, c1] = slices[1];
-    const srcW = arr.shape[1];
-    let idx = 0;
-    for (let r = r0; r < r1; ++r) {
-      for (let c = c0; c < c1; ++c) {
-        const base = (r * srcW + c) * trailing;
-        for (let k = 0; k < trailing; ++k) {
-          dst[idx++] = src[base + k];
-        }
-      }
-    }
+    for (let r = slices[0][0]; r < slices[0][1]; ++r)
+      copyRow((r * arr.shape[1] + slices[1][0]) * channels);
   } else if (spatialRank === 3) {
-    const [z0, z1] = slices[0];
-    const [r0, r1] = slices[1];
-    const [c0, c1] = slices[2];
-    const srcH = arr.shape[1];
-    const srcW = arr.shape[2];
-    let idx = 0;
-    for (let z = z0; z < z1; ++z) {
-      for (let r = r0; r < r1; ++r) {
-        for (let c = c0; c < c1; ++c) {
-          const base = ((z * srcH + r) * srcW + c) * trailing;
-          for (let k = 0; k < trailing; ++k) {
-            dst[idx++] = src[base + k];
-          }
-        }
-      }
-    }
+    for (let z = slices[0][0]; z < slices[0][1]; ++z)
+      for (let r = slices[1][0]; r < slices[1][1]; ++r)
+        copyRow(((z * arr.shape[1] + r) * arr.shape[2] + slices[2][0]) * channels);
   } else {
-    throw new Error(`Unsupported spatial rank ${spatialRank}`);
+    const rows = mask.size / width;
+    for (let row = 0; row < rows; ++row) {
+      let base = slices[spatialRank - 1][0] * channels;
+      let rem = row;
+      for (let d = spatialRank - 2; d >= 0; --d) {
+        base += (slices[d][0] + rem % mask.shape[d]) * arr.strides[d];
+        rem = Math.floor(rem / mask.shape[d]);
+      }
+      copyRow(base);
+    }
   }
-  return new NDArray(outBuf, outShape, arr.dtype);
+  return out;
+}
+
+// Only the optional last intensity axis is a channel. The spatial axes of
+// every input (including moment tensors) stay together in each projection.
+function regionChannels<T extends number | ArrayInput>(
+  input: NDArray, rank: number, apply: (plane: NDArray, channel: number) => T,
+): T | NDArray {
+  if (input.ndim === rank) return apply(input, 0);
+  const channels = input.shape[rank];
+  const shape = input.shape.slice(0, rank);
+  const plane = channels === 1 ? input.reshape(...shape) : NDArray.zeros(shape, input.dtype);
+  let result: NDArray | undefined;
+  for (let c = 0; c < channels; ++c) {
+    if (channels > 1) {
+      const dst = plane.data;
+      for (let i = 0; i < dst.length; ++i) dst[i] = input.data[i * channels + c];
+    }
+    const value = apply(plane, c);
+    if (typeof value === 'number') {
+      result ??= NDArray.zeros([channels], 'float64');
+      if (result.ndim !== 1) throw new Error('Inconsistent extra property channel shapes');
+      (result.data as Float64Array)[c] = value;
+    } else {
+      const part = asNDArray(value);
+      result ??= NDArray.zeros([...part.shape, channels], part.dtype);
+      const target = result;
+      if (target.ndim !== part.ndim + 1 || part.shape.some((n, d) => target.shape[d] !== n))
+        throw new Error('Inconsistent extra property channel shapes');
+      const dst = target.data;
+      for (let i = 0; i < part.data.length; ++i) dst[i * channels + c] = part.data[i];
+    }
+  }
+  return result!;
+}
+
+function regionVector(value: unknown): value is ArrayLike<number> {
+  return (Array.isArray(value) || ArrayBuffer.isView(value)) && 0 in value && typeof value[0] === 'number';
+}
+
+function lineHull(mask: NDArray): NDArray {
+  const out = mask.copy();
+  const data = out.data as Uint8Array;
+  const first = data.indexOf(1);
+  if (first >= 0) data.fill(1, first, data.lastIndexOf(1) + 1);
+  return out;
 }
 
 function getNDIndex(arr: NDArray, coords: readonly number[]): number {
@@ -660,8 +696,11 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     let arr = asNDArray(image);
     if (channel_axis !== null && channel_axis !== undefined) {
       const ax = channel_axis < 0 ? arr.ndim + channel_axis : channel_axis;
-      if (ax < 0 || ax >= arr.ndim) {
+      if (!Number.isInteger(ax) || ax < 0 || ax >= arr.ndim) {
         throw new Error('channel_axis must be one of the image array dimensions');
+      }
+      if (arr.ndim < 2 || arr.ndim > 5) {
+        throw new Error('blur_effect expects 1 to 4 spatial dimensions and a channel axis');
       }
       if (ax !== arr.ndim - 1) arr = arr.moveaxis(ax, -1);
       arr = callWasm(() =>
@@ -1234,17 +1273,19 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     connectivity: number | null = null,
   ): NDArray | [NDArray, number] {
     const arr = asNDArray(label_image);
+    const conn = connectivity ?? arr.ndim;
+    if (!Number.isInteger(conn) || conn < 1 || conn > arr.ndim) {
+      throw new RangeError('Connectivity must be between 1 and image.ndim');
+    }
     const hasBg = background !== null && background !== undefined;
     const rawLabel = mod._slimcv_label_bool_2d_raw;
     if (
       typeof rawLabel === 'function' &&
       arr.dtype === 'bool' &&
       arr.ndim === 2 &&
-      (!hasBg || background === 0 || background === 1) &&
-      (connectivity === null || connectivity === undefined || connectivity === 1 || connectivity === 2)
+      (!hasBg || background === 0 || background === 1)
     ) {
       const bgVal = hasBg && background === 1 ? 1 : 0;
-      const conn = connectivity === null || connectivity === undefined ? 2 : (connectivity | 0);
       let numLabels = 0;
       const labels = callRawArrayOp(mod, arr, 'int32', arr.shape, null, (inPtr, _inDt, outPtr, _outDt, metaPtr) => {
         const rc = rawLabel.call(mod, inPtr, arr.shape[0], arr.shape[1], bgVal, conn, outPtr, metaPtr);
@@ -1259,10 +1300,7 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     }
     const res = callWasm(() =>
       withInputBuffer(mod, arr, (ptr, dt, sh) => {
-        const out = mod.measure_label(
-          ptr, dt, sh, hasBg, hasBg ? Number(background) : 0.0,
-          connectivity === null ? -1 : (connectivity | 0),
-        );
+        const out = mod.measure_label(ptr, dt, sh, hasBg, hasBg ? Number(background) : 0.0, conn);
         return [readOutputArray(mod, out.labels), out.numLabels] as [NDArray, number];
       })
     );
@@ -1390,11 +1428,32 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     return [bestModel, new NDArray(bestInliers, [samples], 'bool')];
   }
 
-  const DEFAULT_SPACING_2D = [1.0, 1.0];
-  const DEFAULT_SPACING_3D = [1.0, 1.0, 1.0];
-  const DEFAULT_OFFSET_2D = [0, 0];
-  const DEFAULT_OFFSET_3D = [0, 0, 0];
   const EMPTY_EXTRA_PROPS: Array<(mask: NDArray, intensity?: NDArray | null) => any> = [];
+
+  function fillRegion(mask: NDArray): NDArray {
+    if (mask.ndim === 1) return lineHull(mask);
+    if (mask.ndim === 2) return binaryFillHoles2D(mask);
+    if (mask.ndim === 3) return binaryFillHoles3D(mask);
+    // A full-connectivity background component is exterior iff it touches
+    // either boundary of at least one spatial axis.
+    const [components, count] = label(mask, 1, true, mask.ndim) as [NDArray, number];
+    const ids = components.data as Int32Array;
+    const exterior = new Uint8Array(count + 1);
+    for (let d = 0; d < mask.ndim; ++d) {
+      const step = mask.strides[d];
+      const block = step * mask.shape[d];
+      for (let base = 0; base < ids.length; base += block) {
+        for (let i = base; i < base + step; ++i) {
+          exterior[ids[i]] = 1;
+          exterior[ids[i + block - step]] = 1;
+        }
+      }
+    }
+    exterior[0] = 0;
+    const filled = new Uint8Array(ids.length);
+    for (let i = 0; i < ids.length; ++i) filled[i] = 1 - exterior[ids[i]];
+    return new NDArray(filled, mask.shape, 'bool');
+  }
 
   class RegionProperties {
     readonly label: number;
@@ -1424,6 +1483,7 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     ) {
       this._stateHolder = stateHolder;
       this._index = index;
+      if (!Number.isSafeInteger(labelVal)) throw new RangeError('Region label exceeds the safe integer range');
       this.label = labelVal;
       this._ndim = slice.length;
       this.slice = slice;
@@ -1436,12 +1496,18 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
         const extras: Record<string, (mask: NDArray, intensity?: NDArray | null) => any> = {};
         for (const fn of extraProps) {
           const name = fn.name || 'extra';
+          if (name in this) continue;
           extras[name] = fn;
           Object.defineProperty(this, name, {
             enumerable: true,
-            get: () => this.cached(name, () =>
-              this._intensityImage ? fn(this.image, this.image_intensity) : fn(this.image)
-            ),
+            get: () => this.cached(name, () => {
+              const mask = this.image;
+              if (fn.length <= 1) return fn(mask);
+              const intensity = this.image_intensity;
+              if (!intensity || fn.length !== 2)
+                throw new Error(`Extra property ${name} requires a mask and optionally an intensity image`);
+              return regionChannels(intensity, this._ndim, (channel) => fn(mask, channel));
+            }),
           });
         }
         this._extraProps = extras;
@@ -1468,12 +1534,15 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
 
     get image_intensity(): NDArray | null {
       return this.cached('image_intensity', () =>
-        this._intensityImage ? sliceNDArray(this._intensityImage, this.slice) : null
+        this._intensityImage ? sliceNDArray(this._intensityImage, this.slice, this.image) : null
       );
     }
 
     get num_pixels(): number {
       return this.cached('num_pixels', () => {
+        // Labels are an immutable WASM snapshot. Avoid allocating a mask for
+        // scalar-only tables, but respect edits to an exposed cached mask.
+        if (!this._cache?.has('image')) return this._stateHolder.handle.regionPopulation(this._index);
         const data = this.image.data as Uint8Array;
         let cnt = 0;
         for (let i = 0; i < data.length; ++i) if (data[i]) ++cnt;
@@ -1491,7 +1560,8 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     get area_bbox(): number {
       return this.cached('area_bbox', () => {
         const pixelArea = this._spacing.reduce((a, b) => a * b, 1.0);
-        return this._stateHolder.handle.regionScaledCount(this.image.size, pixelArea);
+        const size = this.slice.reduce((n, [lo, hi]) => n * (hi - lo), 1);
+        return this._stateHolder.handle.regionScaledCount(size, pixelArea);
       });
     }
 
@@ -1506,31 +1576,28 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     get coords(): NDArray {
       return this.cached('coords', () => {
         const raw = callWasm(() => readOutputArray(mod, this._stateHolder.handle.regionCoords(this._index)));
-        if (this._offset.some((v) => v !== 0)) {
-          const data = raw.data as Int32Array;
-          const n = raw.shape[0];
-          for (let i = 0; i < n; ++i) {
-            for (let d = 0; d < this._ndim; ++d) {
-              data[i * this._ndim + d] += Math.trunc(this._offset[d]);
-            }
-          }
-        }
-        return raw;
+        if (this._offset.every((v) => v === 0)) return raw;
+        const wide = this._offset.some((v, d) => !Number.isInteger(v)
+          || this.slice[d][0] + v < -2147483648 || this.slice[d][1] - 1 + v > 2147483647);
+        const shifted = wide ? raw.astype('float64') : raw;
+        const data = shifted.data as Int32Array | Float64Array;
+        for (let i = 0; i < data.length; i += this._ndim)
+          for (let d = 0; d < this._ndim; ++d) data[i + d] += this._offset[d];
+        return shifted;
       });
     }
 
     get coords_scaled(): NDArray {
       return this.cached('coords_scaled', () => {
-        const c = this.coords;
-        const n = c.shape[0];
-        const out = new Float64Array(n * this._ndim);
+        // Scale the unshifted index, then add the offset exactly once.
+        const c = this._offset.every((v) => v === 0) ? this.coords
+          : callWasm(() => readOutputArray(mod, this._stateHolder.handle.regionCoords(this._index)));
         const src = c.data as Int32Array;
-        for (let i = 0; i < n; ++i) {
-          for (let d = 0; d < this._ndim; ++d) {
-            out[i * this._ndim + d] = src[i * this._ndim + d] * this._spacing[d] + this._offset[d];
-          }
-        }
-        return new NDArray(out, [n, this._ndim], 'float64');
+        const out = new Float64Array(src.length);
+        for (let i = 0; i < src.length; i += this._ndim)
+          for (let d = 0; d < this._ndim; ++d)
+            out[i + d] = src[i + d] * this._spacing[d] + this._offset[d];
+        return new NDArray(out, c.shape, 'float64');
       });
     }
 
@@ -1560,7 +1627,6 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     }
 
     get moments_normalized(): NDArray {
-      if (this._ndim !== 2) throw new Error('moments_normalized in regionprops is only implemented for 2D');
       return this.cached('moments_normalized', () =>
         moments_normalized(this.moments_central, 3, this._spacing)
       );
@@ -1584,14 +1650,26 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     }
 
     get equivalent_diameter_area(): number {
+      if (this._ndim === 1) return this.area;
       if (this._ndim === 2) return 2 * Math.sqrt(this.area / Math.PI);
       if (this._ndim === 3) return Math.cbrt((6 * this.area) / Math.PI);
-      throw new Error('equivalent_diameter_area supports 2D and 3D');
+      return (32 * this.area / (Math.PI * Math.PI)) ** 0.25;
+    }
+
+    axisLength(major: boolean): number {
+      if (this._ndim === 1) {
+        const mu = this.moments_central.data;
+        return 2 * Math.sqrt(3 * Number(mu[2]) / Number(mu[0]));
+      }
+      const eigs = this.inertia_tensor_eigvals;
+      if (this._ndim === 2) return 4 * Math.sqrt(eigs[major ? 0 : 1]);
+      const trace = eigs.reduce((s, e) => s + e, 0) / (this._ndim - 1);
+      const variance = trace - eigs[major ? this._ndim - 1 : 0];
+      return 2 * Math.sqrt((this._ndim + 2) * Math.max(0, variance));
     }
 
     get axis_major_length(): number {
-      const l1 = this.inertia_tensor_eigvals[0];
-      return 4 * Math.sqrt(l1);
+      return this.axisLength(true);
     }
 
     get major_axis_length(): number {
@@ -1599,9 +1677,7 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     }
 
     get axis_minor_length(): number {
-      const eigs = this.inertia_tensor_eigvals;
-      const l2 = eigs[eigs.length - 1];
-      return 4 * Math.sqrt(l2);
+      return this.axisLength(false);
     }
 
     get minor_axis_length(): number {
@@ -1638,13 +1714,16 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     }
 
     get euler_number(): number {
-      return this.cached('euler_number', () => euler_number(this.image));
+      return this.cached('euler_number', () => {
+        if (this._ndim === 2 || this._ndim === 3) return euler_number(this.image);
+        return callWasm(() => withInputBuffer(mod, this.image, (ptr, dt, sh) =>
+          mod.measure_regionprops_euler(ptr, dt, sh)
+        ));
+      });
     }
 
     get image_filled(): NDArray {
-      return this.cached('image_filled', () =>
-        this._ndim === 2 ? binaryFillHoles2D(this.image) : binaryFillHoles3D(this.image)
-      );
+      return this.cached('image_filled', () => fillRegion(this.image));
     }
 
     get area_filled(): number {
@@ -1659,9 +1738,10 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     }
 
     get image_convex(): NDArray {
-      if (this._ndim !== 2) throw new Error('image_convex is implemented for 2D');
+      if (this._ndim > 2) throw new Error('image_convex is implemented for 1D and 2D only');
       return this.cached('image_convex', () => {
         const mask = this.image;
+        if (this._ndim === 1) return lineHull(mask);
         const [h, w] = mask.shape;
         const pts: Array<[number, number]> = [];
         const d = mask.data as Uint8Array;
@@ -1701,6 +1781,8 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     }
 
     get feret_diameter_max(): number {
+      if (this._ndim === 1) return Math.abs(this.area_convex);
+      if (this._ndim > 3) throw new Error('feret_diameter_max is implemented for 1D, 2D and 3D only');
       return this.cached('feret_diameter_max', () => {
         const cs = this.coords_scaled;
         const n = cs.shape[0];
@@ -1748,7 +1830,7 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
       let count = 0;
       for (let i = 0; i < spatialN; ++i) if (mask[i]) ++count;
       const vals = new Float64Array(count * channels);
-      const src = inten.data as any;
+      const src = inten.data;
       let pos = 0;
       for (let i = 0; i < spatialN; ++i) {
         if (!mask[i]) continue;
@@ -1760,144 +1842,127 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
       return { vals, channels, count };
     }
 
+    intensityStatistic(kind: 'mean' | 'min' | 'max' | 'std'): number | NDArray {
+      const image = this.image_intensity;
+      if (!image) throw new Error('intensity_image was not provided to regionprops');
+      const mask = this.image.data;
+      const channels = image.shape[this._ndim] ?? 1;
+      const result = new Float64Array(channels);
+      if (kind === 'min') result.fill(Infinity);
+      if (kind === 'max') result.fill(-Infinity);
+      const mean = kind === 'std' ? this.intensity_mean : null;
+      let count = 0;
+      for (let i = 0; i < mask.length; ++i) {
+        if (!mask[i]) continue;
+        ++count;
+        for (let c = 0; c < channels; ++c) {
+          const v = Number(image.data[i * channels + c]);
+          if (kind === 'min') result[c] = Math.min(result[c], v);
+          else if (kind === 'max') result[c] = Math.max(result[c], v);
+          else if (mean === null) result[c] += v;
+          else {
+            const delta = v - (typeof mean === 'number' ? mean : Number(mean.data[c]));
+            result[c] += delta * delta;
+          }
+        }
+      }
+      if (kind === 'mean' || kind === 'std') {
+        for (let c = 0; c < channels; ++c)
+          result[c] = kind === 'mean' ? result[c] / count : Math.sqrt(result[c] / count);
+      }
+      return image.ndim === this._ndim ? result[0] : new NDArray(result, [channels], 'float64');
+    }
+
     get intensity_mean(): number | NDArray {
-      return this.cached('intensity_mean', () => {
-        const { vals, channels, count } = this.intensityMaskedValues();
-        if (channels === 1) {
-          let s = 0;
-          for (let i = 0; i < count; ++i) s += vals[i];
-          return s / count;
-        }
-        const out = new Float64Array(channels);
-        for (let i = 0; i < count; ++i) {
-          for (let ch = 0; ch < channels; ++ch) out[ch] += vals[i * channels + ch];
-        }
-        for (let ch = 0; ch < channels; ++ch) out[ch] /= count;
-        return new NDArray(out, [channels], 'float64');
-      });
+      return this.cached('intensity_mean', () => this.intensityStatistic('mean'));
     }
 
     get intensity_min(): number | NDArray {
-      return this.cached('intensity_min', () => {
-        const { vals, channels, count } = this.intensityMaskedValues();
-        if (channels === 1) {
-          let m = Infinity;
-          for (let i = 0; i < count; ++i) if (vals[i] < m) m = vals[i];
-          return m;
-        }
-        const out = new Float64Array(channels).fill(Infinity);
-        for (let i = 0; i < count; ++i) {
-          for (let ch = 0; ch < channels; ++ch) {
-            const v = vals[i * channels + ch];
-            if (v < out[ch]) out[ch] = v;
-          }
-        }
-        return new NDArray(out, [channels], 'float64');
-      });
+      return this.cached('intensity_min', () => this.intensityStatistic('min'));
     }
 
     get intensity_max(): number | NDArray {
-      return this.cached('intensity_max', () => {
-        const { vals, channels, count } = this.intensityMaskedValues();
-        if (channels === 1) {
-          let m = -Infinity;
-          for (let i = 0; i < count; ++i) if (vals[i] > m) m = vals[i];
-          return m;
-        }
-        const out = new Float64Array(channels).fill(-Infinity);
-        for (let i = 0; i < count; ++i) {
-          for (let ch = 0; ch < channels; ++ch) {
-            const v = vals[i * channels + ch];
-            if (v > out[ch]) out[ch] = v;
-          }
-        }
-        return new NDArray(out, [channels], 'float64');
-      });
+      return this.cached('intensity_max', () => this.intensityStatistic('max'));
     }
 
     get intensity_std(): number | NDArray {
-      return this.cached('intensity_std', () => {
+      return this.cached('intensity_std', () => this.intensityStatistic('std'));
+    }
+
+    get intensity_median(): number | NDArray {
+      return this.cached('intensity_median', () => {
         const { vals, channels, count } = this.intensityMaskedValues();
-        const mean = this.intensity_mean;
-        if (channels === 1) {
-          const m = mean as number;
-          let ss = 0;
-          for (let i = 0; i < count; ++i) {
-            const d = vals[i] - m;
-            ss += d * d;
-          }
-          return Math.sqrt(ss / count);
+        const sample = channels === 1 ? vals : new Float64Array(count);
+        const result = new Float64Array(channels);
+        for (let c = 0; c < channels; ++c) {
+          if (channels > 1)
+            for (let i = 0; i < count; ++i) sample[i] = vals[i * channels + c];
+          sample.sort();
+          const mid = Math.floor(count / 2);
+          result[c] = !count || Number.isNaN(sample[count - 1]) ? NaN
+            : count % 2 ? sample[mid] : (sample[mid - 1] + sample[mid]) / 2;
         }
-        const mArr = (mean as NDArray).data as Float64Array;
-        const out = new Float64Array(channels);
-        for (let i = 0; i < count; ++i) {
-          for (let ch = 0; ch < channels; ++ch) {
-            const d = vals[i * channels + ch] - mArr[ch];
-            out[ch] += d * d;
-          }
-        }
-        for (let ch = 0; ch < channels; ++ch) out[ch] = Math.sqrt(out[ch] / count);
-        return new NDArray(out, [channels], 'float64');
+        return this._intensityImage!.ndim === this._ndim ? result[0] : new NDArray(result, [channels], 'float64');
       });
     }
 
     weightedMaskedImage(): NDArray {
-      const inten = this.image_intensity;
-      if (!inten) throw new Error('intensity_image was not provided to regionprops');
-      const mask = this.image.data as Uint8Array;
-      const out = new Float64Array(mask.length);
-      const src = inten.data as any;
-      for (let i = 0; i < mask.length; ++i) {
-        out[i] = mask[i] ? Number(src[i]) : 0.0;
-      }
-      return new NDArray(out, this.image.shape, 'float64');
+      const image = this.image_intensity;
+      if (!image) throw new Error('intensity_image was not provided to regionprops');
+      return image.dtype === 'float64' ? image : image.astype('float64');
     }
 
     get moments_weighted(): NDArray {
       return this.cached('moments_weighted', () =>
-        moments(this.weightedMaskedImage(), 3, { spacing: this._spacing })
+        regionChannels(this.weightedMaskedImage(), this._ndim, (plane) =>
+          moments(plane, 3, { spacing: this._spacing }))
       );
     }
 
     get centroid_weighted_local(): NDArray {
       return this.cached('centroid_weighted_local', () =>
-        centroid(this.weightedMaskedImage(), { spacing: this._spacing })
+        regionChannels(this.weightedMaskedImage(), this._ndim, (plane) =>
+          centroid(plane, { spacing: this._spacing }))
       );
     }
 
     get centroid_weighted(): NDArray {
       return this.cached('centroid_weighted', () => {
         const local = this.centroid_weighted_local;
-        const out = new Float64Array(this._ndim);
+        const channels = local.strides[0];
+        const out = new Float64Array(local.size);
         for (let d = 0; d < this._ndim; ++d) {
-          out[d] = Number(local.data[d]) + this.slice[d][0] * this._spacing[d] + this._offset[d];
+          for (let c = 0; c < channels; ++c) {
+            const j = d * channels + c;
+            out[j] = Number(local.data[j]) + this.slice[d][0] * this._spacing[d] + this._offset[d];
+          }
         }
-        return new NDArray(out, [this._ndim], 'float64');
+        return new NDArray(out, local.shape, 'float64');
       });
     }
 
     get moments_weighted_central(): NDArray {
-      return this.cached('moments_weighted_central', () =>
-        moments_central(
-          this.weightedMaskedImage(),
-          Array.from(this.centroid_weighted_local.data as Float64Array),
-          3,
-          { spacing: this._spacing },
-        )
-      );
+      return this.cached('moments_weighted_central', () => {
+        const local = this.centroid_weighted_local;
+        const center = new Array<number>(this._ndim);
+        return regionChannels(this.weightedMaskedImage(), this._ndim, (plane, c) => {
+          for (let d = 0; d < this._ndim; ++d) center[d] = Number(local.data[d * local.strides[0] + c]);
+          return moments_central(plane, center, 3, { spacing: this._spacing });
+        });
+      });
     }
 
     get moments_weighted_normalized(): NDArray {
-      if (this._ndim !== 2) throw new Error('moments_weighted_normalized is 2D only');
       return this.cached('moments_weighted_normalized', () =>
-        moments_normalized(this.moments_weighted_central, 3, this._spacing)
+        regionChannels(this.moments_weighted_central, this._ndim, (mu) =>
+          moments_normalized(mu, 3, this._spacing))
       );
     }
 
     get moments_weighted_hu(): NDArray {
       if (this._ndim !== 2) throw new Error('moments_weighted_hu is 2D only');
       return this.cached('moments_weighted_hu', () =>
-        moments_hu(this.moments_weighted_normalized)
+        regionChannels(this.moments_weighted_normalized, this._ndim, moments_hu)
       );
     }
   }
@@ -1908,31 +1973,27 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     cache = true,
     options?: {
       extra_properties?: Array<(mask: NDArray, intensity?: NDArray | null) => any> | null;
-      spacing?: readonly number[] | null;
+      spacing?: number | readonly number[] | null;
       offset?: readonly number[] | null;
     },
   ): RegionProperties[] {
     const lblArr = asNDArray(label_image);
     const ndim = lblArr.ndim;
-    if (ndim !== 2 && ndim !== 3) {
-      throw new Error('Only 2-D and 3-D images supported.');
-    }
+    if (ndim < 1 || ndim > 4) throw new Error('label_image must have 1 to 4 spatial dimensions');
     const intenArr = intensity_image !== null && intensity_image !== undefined ? asNDArray(intensity_image) : null;
     if (intenArr) {
-      for (let d = 0; d < ndim; ++d) {
-        if (intenArr.shape[d] !== lblArr.shape[d]) {
-          throw new Error('intensity_image spatial shape must match label_image');
-        }
-      }
+      if ((intenArr.ndim !== ndim && intenArr.ndim !== ndim + 1)
+          || lblArr.shape.some((n, d) => intenArr.shape[d] !== n) || intenArr.shape[ndim] === 0)
+        throw new Error('intensity_image spatial shape must match label_image except for one trailing channel axis');
+      if (intenArr.dtype === 'complex64' || intenArr.dtype === 'complex128')
+        throw new Error('regionprops requires real intensities');
     }
-    const sp = (options?.spacing === undefined || options?.spacing === null)
-      ? (ndim === 2 ? DEFAULT_SPACING_2D : DEFAULT_SPACING_3D)
-      : normalizeSpacing(options.spacing, ndim);
-    const off = (options?.offset === undefined || options?.offset === null)
-      ? (ndim === 2 ? DEFAULT_OFFSET_2D : DEFAULT_OFFSET_3D)
-      : [...options.offset];
-    if (off.length !== ndim) {
-      throw new Error('Offset should have length equal to label_image.ndim');
+    const sp = typeof options?.spacing === 'number' ? new Array<number>(ndim).fill(options.spacing)
+      : normalizeSpacing(options?.spacing, ndim);
+    if (sp.some((v) => typeof v !== 'number')) throw new Error('spacing must contain real numbers');
+    const off = options?.offset == null ? new Array<number>(ndim).fill(0) : [...options.offset];
+    if (off.length !== ndim || off.some((v) => typeof v !== 'number')) {
+      throw new Error('Offset must have one real value per image dimension');
     }
     const extraProps = options?.extra_properties ?? EMPTY_EXTRA_PROPS;
     const cacheFlag = Boolean(cache);
@@ -1940,13 +2001,17 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     const stateHandle = callWasm(() =>
       withInputBuffer(mod, lblArr, (ptr, dt, sh) => mod.measure_regionprops_prepare(ptr, dt, sh))
     );
+    const count = stateHandle.regionCount();
+    if (!count) {
+      stateHandle.delete();
+      return [];
+    }
     const stateHolder = { handle: stateHandle };
     if (regionStateRegistry) {
       regionStateRegistry.register(stateHolder, stateHandle);
     }
-    const count = stateHandle.regionCount();
     const out: RegionProperties[] = new Array<RegionProperties>(count);
-    if (count > 0 && typeof stateHandle.regionMeta === 'function') {
+    if (typeof stateHandle.regionMeta === 'function') {
       const meta = readOutputArray(mod, stateHandle.regionMeta());
       const mData = meta.data as Float64Array;
       if (ndim === 2) {
@@ -2014,7 +2079,7 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
       cache?: boolean;
       separator?: string;
       extra_properties?: Array<(mask: NDArray, intensity?: NDArray | null) => any> | null;
-      spacing?: readonly number[] | null;
+      spacing?: number | readonly number[] | null;
     },
   ): Record<string, NDArray | any[]> {
     const lblArr = asNDArray(label_image);
@@ -2055,7 +2120,8 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
       }
     }
 
-    const regions = regionprops(lblArr, intensity_image, cache, { extra_properties, spacing });
+    const intensity = intensity_image == null ? null : asNDArray(intensity_image);
+    let regions = regionprops(lblArr, intensity, cache, { extra_properties, spacing });
     const propNames = [...properties];
     if (extra_properties) {
       for (const fn of extra_properties) {
@@ -2064,61 +2130,52 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
       }
     }
 
-    const table: Record<string, NDArray | any[]> = {};
+    const table: Record<string, NDArray | unknown[]> = {};
     const n = regions.length;
     if (n === 0) {
-      for (const prop of propNames) {
-        if (prop === 'bbox') {
-          for (let k = 0; k < lblArr.ndim * 2; ++k) table[`bbox${separator}${k}`] = NDArray.zeros([0], 'int32');
-        } else if (prop === 'centroid') {
-          for (let k = 0; k < lblArr.ndim; ++k) table[`centroid${separator}${k}`] = NDArray.zeros([0], 'float64');
-        } else {
-          table[prop] = NDArray.zeros([0], 'float64');
-        }
-      }
-      return table;
+      // Infer exactly the same scalar/tensor columns, including trailing
+      // intensity channels and user properties, without emitting a row.
+      const shape = new Array<number>(lblArr.ndim).fill(1);
+      const probe = NDArray.ones(shape, 'int32');
+      const weights = intensity ? NDArray.ones([...shape, ...intensity.shape.slice(lblArr.ndim)], intensity.dtype) : null;
+      regions = regionprops(probe, weights, cache, { extra_properties, spacing });
     }
 
     for (const prop of propNames) {
-      const vals = regions.map((r) => (r as any)[prop]);
+      const vals: unknown[] = regions.map((r) => Reflect.get(r, prop));
       const first = vals[0];
-      if (typeof first === 'number') {
-        const dt = prop === 'label' || prop === 'euler_number' || prop === 'num_pixels' ? 'int32' : 'float64';
+      if (first == null || typeof first === 'function') throw new Error(`Unavailable region property: ${prop}`);
+      if (vals.every((value): value is number => typeof value === 'number')) {
+        const largest = vals[vals.length - 1];
+        const dt = prop === 'label' && largest > 2147483647 ? (largest <= 4294967295 ? 'uint32' : 'float64')
+          : prop === 'label' || prop === 'euler_number' || prop === 'num_pixels' ? 'int32' : 'float64';
         const buf = allocTypedArray(dt, n);
-        for (let i = 0; i < n; ++i) (buf as any)[i] = Number(vals[i]);
+        for (let i = 0; i < n; ++i) buf[i] = vals[i];
         table[prop] = new NDArray(buf, [n], dt);
-      } else if (first instanceof NDArray) {
-        if (first.ndim === 1) {
-          const cols = first.shape[0];
-          const dt = first.dtype;
-          for (let c = 0; c < cols; ++c) {
-            const buf = allocTypedArray(dt, n);
-            for (let i = 0; i < n; ++i) (buf as any)[i] = (vals[i] as NDArray).data[c];
-            table[`${prop}${separator}${c}`] = new NDArray(buf, [n], dt);
-          }
-        } else if (first.ndim === 2 && prop !== 'image' && prop !== 'image_filled' && prop !== 'image_convex' && prop !== 'image_intensity' && prop !== 'coords' && prop !== 'coords_scaled') {
-          const [rows, cols] = first.shape;
-          const dt = first.dtype;
-          for (let r = 0; r < rows; ++r) {
-            for (let c = 0; c < cols; ++c) {
-              const buf = allocTypedArray(dt, n);
-              for (let i = 0; i < n; ++i) (buf as any)[i] = (vals[i] as NDArray).data[r * cols + c];
-              table[`${prop}${separator}${r}${separator}${c}`] = new NDArray(buf, [n], dt);
-            }
-          }
-        } else {
-          table[prop] = vals;
+      } else if (prop === 'image' || prop === 'image_filled' || prop === 'image_convex'
+          || prop === 'image_intensity' || prop === 'coords' || prop === 'coords_scaled' || prop === 'slice') {
+        table[prop] = n ? vals : [];
+      } else if (first instanceof NDArray && vals.every((value): value is NDArray => value instanceof NDArray
+          && value.ndim === first.ndim && first.shape.every((size, d) => size === value.shape[d]))) {
+        const size = first.size;
+        for (let index = 0; index < size; ++index) {
+          let key = prop;
+          for (let d = 0; d < first.ndim; ++d)
+            key += separator + Math.floor(index / first.strides[d]) % first.shape[d];
+          const buf = allocTypedArray(first.dtype, n);
+          for (let i = 0; i < n; ++i) buf[i] = vals[i].data[index];
+          table[key] = new NDArray(buf, [n], first.dtype);
         }
-      } else if (Array.isArray(first) && typeof first[0] === 'number') {
-        const cols = first.length;
+      } else if (regionVector(first) && vals.every((v): v is ArrayLike<number> =>
+        regionVector(v) && v.length === first.length)) {
         const dt = prop === 'bbox' ? 'int32' : 'float64';
-        for (let c = 0; c < cols; ++c) {
+        for (let c = 0; c < first.length; ++c) {
           const buf = allocTypedArray(dt, n);
-          for (let i = 0; i < n; ++i) (buf as any)[i] = Number(vals[i][c]);
+          for (let i = 0; i < n; ++i) buf[i] = vals[i][c];
           table[`${prop}${separator}${c}`] = new NDArray(buf, [n], dt);
         }
       } else {
-        table[prop] = vals;
+        table[prop] = n ? vals : [];
       }
     }
     return table;

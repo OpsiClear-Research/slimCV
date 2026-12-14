@@ -16,7 +16,7 @@
 #include "slimcv/sparse.hpp"
 #include "slimcv/subdivide_polygon.hpp"
 #include "slimcv/symmetric_eigen.hpp"
-#include "slimcv/uniform_filter.hpp"
+#include "uniform_filter.hpp"
 
 #include "block_reduce_internal.hpp"
 #include "coords_internal.hpp"
@@ -29,6 +29,7 @@
 #include "perimeter.hpp"
 #include "perimeter_crofton.hpp"
 #include "polygon.hpp"
+#include "regionprops_nd.hpp"
 #include "resample_detail.hpp"
 #include "shannon_entropy.hpp"
 #include "spline_detail.hpp"
@@ -219,30 +220,6 @@ std::vector<double> sobel_nd_blur_axis(const double* src, const std::vector<std:
     correlate_sparse_into(src, out.data(), PixelType::float64, shape, kernel_shape,
                           coords, weights.data(), GaussianBorder::reflect, false);
     return out;
-}
-
-double sum_interior_abs(const double* arr, const std::vector<std::size_t>& shape) {
-    const std::size_t ndim = shape.size();
-    for (std::size_t d = 0; d < ndim; ++d) {
-        if (shape[d] <= 3) return 0.0;
-    }
-    double total = 0.0;
-    if (ndim == 1) {
-        for (std::size_t i = 2; i + 1 < shape[0]; ++i) total += std::abs(arr[i]);
-    } else if (ndim == 2) {
-        const std::size_t w = shape[1];
-        for (std::size_t r = 2; r + 1 < shape[0]; ++r) {
-            for (std::size_t c = 2; c + 1 < w; ++c) total += std::abs(arr[r * w + c]);
-        }
-    } else if (ndim == 3) {
-        const std::size_t h = shape[1], w = shape[2];
-        for (std::size_t z = 2; z + 1 < shape[0]; ++z) {
-            for (std::size_t r = 2; r + 1 < h; ++r) {
-                for (std::size_t c = 2; c + 1 < w; ++c) total += std::abs(arr[(z * h + r) * w + c]);
-            }
-        }
-    }
-    return total;
 }
 
 std::vector<double> to_float64_img_as_float(const WasmInputView& view) {
@@ -543,17 +520,34 @@ public:
 
     AlignedByteBuffer labels_storage;
     detail::RegionPropsState state;
+    std::vector<detail::RegionPropsBoundsND> general;
 
-    std::size_t region_count() const { return state.regions.size(); }
+    std::size_t region_count() const { return state.regions.size() + general.size(); }
+
+    struct BoundsView {
+        std::uint64_t label;
+        const std::size_t* start;
+        const std::size_t* stop;
+    };
+
+    BoundsView bounds(std::size_t idx) const {
+        if (idx >= region_count()) throw std::out_of_range("region index out of range");
+        if (!general.empty()) {
+            const auto& b = general[idx];
+            return {b.label, b.start.data(), b.stop.data()};
+        }
+        const auto& b = state.regions[idx];
+        return {b.label, b.start.data(), b.stop.data()};
+    }
 
     WasmArray region_meta() const {
-        const std::size_t count = state.regions.size();
+        const std::size_t count = region_count();
         const std::size_t ndim = state.labels.shape.size();
         const std::size_t cols = 1 + 2 * ndim;
         WasmArray out = WasmArray::create<double>({count, cols});
         double* dst = out.mut_ptr<double>();
         for (std::size_t i = 0; i < count; ++i) {
-            const auto& reg = state.regions[i];
+            const auto reg = bounds(i);
             double* row = dst + i * cols;
             row[0] = static_cast<double>(reg.label);
             for (std::size_t d = 0; d < ndim; ++d) {
@@ -565,43 +559,48 @@ public:
     }
 
     double region_label(std::size_t idx) const {
-        if (idx >= state.regions.size()) throw std::out_of_range("region index out of range");
-        return static_cast<double>(state.regions[idx].label);
+        return static_cast<double>(bounds(idx).label);
+    }
+
+    std::size_t region_population(std::size_t idx) const {
+        if (idx >= region_count()) throw std::out_of_range("region index out of range");
+        return general.empty() ? state.regions[idx].initial_population : general[idx].initial_population;
     }
 
     std::vector<double> region_start(std::size_t idx) const {
-        if (idx >= state.regions.size()) throw std::out_of_range("region index out of range");
-        const std::size_t ndim = state.labels.shape.size();
-        std::vector<double> out(ndim);
-        for (std::size_t d = 0; d < ndim; ++d) out[d] = static_cast<double>(state.regions[idx].start[d]);
-        return out;
+        const auto* start = bounds(idx).start;
+        return {start, start + state.labels.shape.size()};
     }
 
     std::vector<double> region_stop(std::size_t idx) const {
-        if (idx >= state.regions.size()) throw std::out_of_range("region index out of range");
-        const std::size_t ndim = state.labels.shape.size();
-        std::vector<double> out(ndim);
-        for (std::size_t d = 0; d < ndim; ++d) out[d] = static_cast<double>(state.regions[idx].stop[d]);
-        return out;
+        const auto* stop = bounds(idx).stop;
+        return {stop, stop + state.labels.shape.size()};
     }
 
     WasmArray region_mask(std::size_t idx) const {
-        if (idx >= state.regions.size()) throw std::out_of_range("region index out of range");
+        const auto reg = bounds(idx);
         const std::size_t ndim = state.labels.shape.size();
         std::vector<std::size_t> shape(ndim);
         for (std::size_t d = 0; d < ndim; ++d) {
-            shape[d] = state.regions[idx].stop[d] - state.regions[idx].start[d];
+            shape[d] = reg.stop[d] - reg.start[d];
         }
-        WasmArray out(WasmDType::Bool, shape);
-        if (out.numel() > 0) {
+        WasmArray out(WasmDType::Bool, std::move(shape));
+        if (!general.empty())
+            detail::regionprops_extract_nd(state.labels, general[idx], out.mut_ptr<std::uint8_t>(), nullptr);
+        else
             detail::regionprops_mask_into(state, idx, out.mut_ptr<std::uint8_t>());
-        }
         return out;
     }
 
     WasmArray region_coords(std::size_t idx) const {
-        if (idx >= state.regions.size()) throw std::out_of_range("region index out of range");
+        if (idx >= region_count()) throw std::out_of_range("region index out of range");
         const std::size_t ndim = state.labels.shape.size();
+        if (!general.empty()) {
+            const auto& reg = general[idx];
+            WasmArray out = WasmArray::create<std::int32_t>({reg.initial_population, ndim});
+            detail::regionprops_extract_nd(state.labels, reg, nullptr, out.mut_ptr<std::int32_t>());
+            return out;
+        }
         std::size_t mask_n = 1;
         for (std::size_t d = 0; d < ndim; ++d) {
             mask_n *= (state.regions[idx].stop[d] - state.regions[idx].start[d]);
@@ -1201,31 +1200,31 @@ WasmArray block_reduce_sum_wasm(std::uintptr_t ptr, int dt, const std::vector<do
 
 WasmArray rgb2gray_wasm(std::uintptr_t ptr, int dt, const std::vector<double>& shape_js) {
     auto view = WasmInputView::from_wasm_heap(ptr, dt, shape_js);
-    if (view.shape.size() != 3 || (view.shape[2] != 3 && view.shape[2] != 4)) {
-        throw std::invalid_argument("rgb2gray expects (H, W, 3) input");
+    if (view.shape.size() < 2 || view.shape.size() > 5 ||
+        (view.shape.back() != 3 && view.shape.back() != 4)) {
+        throw std::invalid_argument("rgb2gray expects 1 to 4 spatial dimensions and 3 or 4 channels");
     }
-    const std::size_t h = view.shape[0], w = view.shape[1];
-    if (view.shape[2] == 3) {
-        if (view.dtype == WasmDType::UInt8) {
-            WasmArray out = WasmArray::create<double>({h, w});
-            slimcv::rgb2gray_into(view.as_typed<std::uint8_t>(), out.mut_ptr<double>(), h, w);
-            return out;
-        }
-        if (view.dtype == WasmDType::Float32) {
-            WasmArray out = WasmArray::create<float>({h, w});
-            slimcv::rgb2gray_into(view.as_typed<float>(), out.mut_ptr<float>(), h, w);
-            return out;
-        }
+    const auto channels = view.shape.back();
+    std::vector<std::size_t> shape(view.shape.begin(), view.shape.end() - 1);
+    if (channels == 3 && view.dtype == WasmDType::Float32) {
+        auto out = WasmArray::create<float>(std::move(shape));
+        slimcv::rgb2gray_into(view.as_typed<float>(), out.mut_ptr<float>(), out.shape);
+        return out;
     }
-    auto f64 = to_float64_img_as_float(view);
-    WasmArray out = WasmArray::create<double>({h, w});
-    if (view.shape[2] == 3) {
-        slimcv::rgb2gray_into(f64.data(), out.mut_ptr<double>(), h, w);
+    auto out = WasmArray::create<double>(std::move(shape));
+    auto* dst = out.mut_ptr<double>();
+    if (channels == 3 && view.dtype == WasmDType::UInt8) {
+        slimcv::rgb2gray_into(view.as_typed<std::uint8_t>(), dst, out.shape);
+        return out;
+    }
+    std::vector<double> owned;
+    if (view.dtype != WasmDType::Float64) owned = to_float64_img_as_float(view);
+    const auto* f64 = view.dtype == WasmDType::Float64 ? view.as_typed<double>() : owned.data();
+    if (channels == 3) {
+        slimcv::rgb2gray_into(f64, dst, out.shape);
     } else {
-        double* dst = out.mut_ptr<double>();
-        for (std::size_t i = 0; i < h * w; ++i) {
+        for (std::size_t i = 0; i < view.n / channels; ++i)
             dst[i] = 0.2125 * f64[4 * i] + 0.7154 * f64[4 * i + 1] + 0.0721 * f64[4 * i + 2];
-        }
     }
     return out;
 }
@@ -1239,8 +1238,8 @@ std::vector<double> blur_effect_wasm(std::uintptr_t ptr, int dt, const std::vect
             throw std::invalid_argument("blur_effect requires positive spatial axes");
         }
     }
-    if (ndim < 1 || ndim > 3) {
-        throw std::invalid_argument("blur_effect expects 1D, 2D, or 3D image");
+    if (ndim < 1 || ndim > 4) {
+        throw std::invalid_argument("blur_effect expects 1 to 4 spatial dimensions");
     }
 
     ConstTypedView<double> f64_view;
@@ -1256,11 +1255,12 @@ std::vector<double> blur_effect_wasm(std::uintptr_t ptr, int dt, const std::vect
     const std::size_t numel = view.n;
     const double eps = std::numeric_limits<double>::epsilon();
     const int workers = slimcv::get_num_threads();
+    if (std::any_of(view.shape.begin(), view.shape.end(), [](auto length) { return length <= 3; }))
+        return std::vector<double>(ndim, std::numeric_limits<double>::quiet_NaN());
     std::vector<double> B;
     B.reserve(ndim);
-
+    std::vector<double> filt(numel);
     for (std::size_t ax = 0; ax < ndim; ++ax) {
-        std::vector<double> filt(numel);
         const bool ok = detail::uniform_filter1d_into(
             img_ptr, filt.data(), PixelType::float64, view.shape, ax,
             static_cast<std::size_t>(h_size), workers);
@@ -1291,15 +1291,15 @@ std::vector<double> blur_effect_wasm(std::uintptr_t ptr, int dt, const std::vect
 
         auto sobel_sharp = sobel_nd_blur_axis(img_ptr, view.shape, ax);
         auto sobel_blur = sobel_nd_blur_axis(filt.data(), view.shape, ax);
-        std::vector<double> T(numel);
-        for (std::size_t i = 0; i < numel; ++i) {
-            const double s_val = std::max(eps, std::abs(sobel_sharp[i]));
-            const double b_val = std::max(eps, std::abs(sobel_blur[i]));
-            sobel_sharp[i] = s_val;
-            T[i] = std::max(0.0, s_val - b_val);
-        }
-        const double M1 = sum_interior_abs(sobel_sharp.data(), view.shape);
-        const double M2 = sum_interior_abs(T.data(), view.shape);
+        double M1 = 0.0, M2 = 0.0;
+        detail::for_each_window_row(view.shape, 2, 1, [&](std::size_t begin, std::size_t end) {
+            for (auto i = begin; i < end; ++i) {
+                const double sharp = std::max(eps, std::abs(sobel_sharp[i]));
+                const double smooth = std::max(eps, std::abs(sobel_blur[i]));
+                M1 += sharp;
+                M2 += std::max(0.0, sharp - smooth);
+            }
+        });
         B.push_back(std::abs(M1 - M2) / M1);
     }
     return B;
@@ -2602,84 +2602,58 @@ static std::size_t label_bool_2d_simd(const std::uint8_t* keys, std::int32_t* ou
     return number;
 }
 
+// Shared by measure.label and morphology.label. Keep the original axes
+// through validation: a singleton still counts toward the legal connectivity.
+std::pair<WasmArray, double> label_image(const WasmInputView& view, WasmDType output_type,
+                                         double background, int connectivity) {
+    const auto rank = view.shape.size();
+    if (rank < 1 || rank > 4) throw std::invalid_argument("Labeling supports dimensions 1-4");
+    const int conn = connectivity <= 0 ? static_cast<int>(rank) : connectivity;
+    if (conn > static_cast<int>(rank)) throw std::invalid_argument("Connectivity out of range");
+
+    WasmArray out(output_type, view.shape);
+    if (view.dtype == WasmDType::Bool) {
+        const auto* src = view.as_typed<std::uint8_t>();
+        const std::uint8_t bg = background == 1.0;
+        const bool wide = output_type == WasmDType::Int64;
+        const auto count = rank == 2 && !wide && view.n < std::size_t(INT32_MAX)
+            ? label_bool_2d_simd(src, out.mut_ptr<std::int32_t>(), view.shape[0], view.shape[1], bg, conn == 2)
+            : slimcv::components_label_dense_bool(src, out.bytes.data(), wide, view.shape, bg, conn);
+        return {std::move(out), static_cast<double>(count)};
+    }
+
+    if (!(background >= -0x1p63 && background < 0x1p63))
+        throw std::invalid_argument("Label background out of range");
+    const auto bg = static_cast<std::int64_t>(background);
+    const auto type = to_pixel_type(view.dtype);
+    const auto label_into = [&](std::intptr_t* dest) {
+        if (type != PixelType::float32 && type != PixelType::float64)
+            return slimcv::components_label_dense_integer_into(view.ptr, dest, view.shape, bg, conn, type);
+        if (bg < std::numeric_limits<std::intptr_t>::min() || bg > std::numeric_limits<std::intptr_t>::max())
+            throw std::invalid_argument("Label background out of range");
+        const ComponentsView cv{view.ptr, type, false, false, view.shape,
+                                c_ptrdiff_byte_strides(view.shape, dtype_size(view.dtype))};
+        auto keys = std::make_unique_for_overwrite<std::intptr_t[]>(view.n);
+        slimcv::components_prepare_index_into(cv, keys.get());
+        return slimcv::components_label_index_into(keys.get(), dest, view.shape,
+                                                    static_cast<std::intptr_t>(bg), conn);
+    };
+    if (sizeof(std::intptr_t) > sizeof(std::int32_t) && output_type == WasmDType::Int32) {
+        auto labels = std::make_unique_for_overwrite<std::intptr_t[]>(view.n);
+        const auto count = label_into(labels.get());
+        auto* dst = out.mut_ptr<std::int32_t>();
+        for (std::size_t i = 0; i < view.n; ++i) dst[i] = static_cast<std::int32_t>(labels[i]);
+        return {std::move(out), static_cast<double>(count)};
+    }
+    const auto count = label_into(out.mut_ptr<std::intptr_t>());
+    return {std::move(out), static_cast<double>(count)};
+}
+
 LabelResult label_wasm(std::uintptr_t ptr, int dt, const std::vector<double>& shape_js,
                        bool has_bg, double bg, int connectivity) {
-    auto view = WasmInputView::from_wasm_heap(ptr, dt, shape_js);
-    const std::size_t ndim = view.shape.size();
-    if (ndim < 1 || ndim > 3) {
-        throw std::invalid_argument("Only for images of dimension 1-3 are supported");
-    }
-    int conn = connectivity <= 0 ? static_cast<int>(ndim) : connectivity;
-    if (conn < 1 || conn > static_cast<int>(ndim)) {
-        throw std::invalid_argument("Connectivity out of range");
-    }
-
-    const bool is_bool = (view.dtype == WasmDType::Bool);
-    if (is_bool) {
-        const std::uint8_t bg_val = (has_bg && bg == 1.0) ? 1 : 0;
-        const auto* src = view.as_typed<std::uint8_t>();
-        WasmArray out = WasmArray::create<std::int32_t>(view.shape);
-        if (ndim == 2 && view.n > 0 &&
-            view.n < static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
-            const std::size_t num = label_bool_2d_simd(
-                src, out.mut_ptr<std::int32_t>(), view.shape[0], view.shape[1],
-                bg_val, conn == 2);
-            return {std::move(out), static_cast<double>(num)};
-        }
-        bool canonical = true;
-        std::size_t i = 0;
-#ifdef __wasm_simd128__
-        const v128_t vones = wasm_u8x16_splat(1);
-        for (; i + 16 <= view.n; i += 16) {
-            if (wasm_v128_any_true(wasm_u8x16_gt(wasm_v128_load(src + i), vones))) {
-                canonical = false;
-                break;
-            }
-        }
-#endif
-        if (canonical) {
-            for (; i < view.n; ++i) {
-                if (src[i] > 1) {
-                    canonical = false;
-                    break;
-                }
-            }
-        }
-        if (canonical) {
-            const std::size_t num = slimcv::components_label_bool_into(
-                src, out.mut_ptr<std::int32_t>(), false, view.shape, bg_val, conn);
-            return {std::move(out), static_cast<double>(num)};
-        }
-        std::vector<std::uint8_t> prep(view.n);
-        for (std::size_t j = 0; j < view.n; ++j) prep[j] = src[j] ? 1 : 0;
-        const std::size_t num = slimcv::components_label_bool_into(
-            prep.data(), out.mut_ptr<std::int32_t>(), false, view.shape, bg_val, conn);
-        return {std::move(out), static_cast<double>(num)};
-    }
-
-    const std::vector<std::ptrdiff_t> st = slimcv::wasm::c_ptrdiff_byte_strides(view.shape, dtype_size(view.dtype));
-    ComponentsView cv;
-    cv.data = view.ptr;
-    cv.type = to_pixel_type(view.dtype);
-    cv.shape = view.shape;
-    cv.strides = st;
-    std::vector<std::intptr_t> prep(view.n);
-    slimcv::components_prepare_index_into(cv, prep.data());
-    const std::intptr_t bg_val = has_bg ? static_cast<std::intptr_t>(bg) : 0;
-    WasmArray out = WasmArray::create<std::int32_t>(view.shape);
-    std::size_t num = 0;
-    if constexpr (sizeof(std::intptr_t) == sizeof(std::int32_t)) {
-        num = slimcv::components_label_index_into(
-            prep.data(), reinterpret_cast<std::intptr_t*>(out.mut_ptr<std::int32_t>()),
-            view.shape, bg_val, conn);
-    } else {
-        std::vector<std::intptr_t> labeled(view.n);
-        num = slimcv::components_label_index_into(
-            prep.data(), labeled.data(), view.shape, bg_val, conn);
-        auto* dst = out.mut_ptr<std::int32_t>();
-        for (std::size_t i = 0; i < view.n; ++i) dst[i] = static_cast<std::int32_t>(labeled[i]);
-    }
-    return {std::move(out), static_cast<double>(num)};
+    auto [labels, count] = label_image(WasmInputView::from_wasm_heap(ptr, dt, shape_js),
+                                       WasmDType::Int32, has_bg ? bg : 0.0, connectivity);
+    return {std::move(labels), count};
 }
 
 // ---------------------------------------------------------------------------
@@ -2807,11 +2781,18 @@ static void prepare_regionprops_2d_fast(const T* data, std::size_t rows, std::si
     }
 }
 
+double regionprops_euler_wasm(std::uintptr_t ptr, int dt, const std::vector<double>& shape_js) {
+    const auto view = WasmInputView::from_wasm_heap(ptr, dt, shape_js);
+    if (view.dtype != WasmDType::Bool)
+        throw std::invalid_argument("expected a boolean region mask");
+    return static_cast<double>(detail::regionprops_euler_nd(view.as_typed<std::uint8_t>(), view.shape));
+}
+
 std::shared_ptr<WasmRegionPropsState> regionprops_prepare_wasm(
     std::uintptr_t ptr, int dt, const std::vector<double>& shape_js) {
     auto view = WasmInputView::from_wasm_heap(ptr, dt, shape_js);
-    if (view.shape.size() != 2 && view.shape.size() != 3) {
-        throw std::invalid_argument("Only 2-D and 3-D images supported.");
+    if (view.shape.empty() || view.shape.size() > 4) {
+        throw std::invalid_argument("label_image must have 1 to 4 spatial dimensions");
     }
     if (view.dtype == WasmDType::Bool || view.dtype == WasmDType::Float32 ||
         view.dtype == WasmDType::Float64 || view.dtype == WasmDType::Complex64 ||
@@ -2821,6 +2802,8 @@ std::shared_ptr<WasmRegionPropsState> regionprops_prepare_wasm(
 
     auto state = std::make_shared<WasmRegionPropsState>();
     const std::size_t item = dtype_size(view.dtype);
+    if (view.n > std::size_t(std::numeric_limits<std::ptrdiff_t>::max()) / item)
+        throw std::overflow_error("region label storage exceeds addressable range");
     const std::size_t nbytes = view.n * item;
     state->labels_storage.resize(nbytes);
     if (nbytes > 0) std::memcpy(state->labels_storage.data(), view.ptr, nbytes);
@@ -2877,57 +2860,8 @@ std::shared_ptr<WasmRegionPropsState> regionprops_prepare_wasm(
     }
 
     if (!prepared && !detail::prepare_regionprops_state(cv, state->state)) {
-        // Fallback manual region discovery for any integer range/shape not accepted by fast path
-        state->state.labels = cv;
-        state->state.workers = slimcv::get_num_threads();
-        const auto i64 = view_as_const<std::int64_t>(view);
-        std::unordered_map<std::int64_t, std::size_t> idx_map;
-        const std::size_t ndim = view.shape.size();
-        const std::size_t d0 = ndim == 3 ? view.shape[0] : 1;
-        const std::size_t h0 = ndim == 3 ? view.shape[1] : view.shape[0];
-        const std::size_t w0 = ndim == 3 ? view.shape[2] : view.shape[1];
-        for (std::size_t z = 0; z < d0; ++z) {
-            for (std::size_t r = 0; r < h0; ++r) {
-                for (std::size_t c = 0; c < w0; ++c) {
-                    const std::int64_t lbl = i64[(z * h0 + r) * w0 + c];
-                    if (lbl <= 0) continue;
-                    auto it = idx_map.find(lbl);
-                    if (it == idx_map.end()) {
-                        const std::size_t idx = state->state.regions.size();
-                        idx_map.emplace(lbl, idx);
-                        detail::RegionPropsBounds b;
-                        b.label = static_cast<std::uint64_t>(lbl);
-                        if (ndim == 2) {
-                            b.start = {r, c, 0};
-                            b.stop = {r + 1, c + 1, 0};
-                        } else {
-                            b.start = {z, r, c};
-                            b.stop = {z + 1, r + 1, c + 1};
-                        }
-                        b.initial_population = 1;
-                        state->state.regions.push_back(b);
-                    } else {
-                        auto& b = state->state.regions[it->second];
-                        if (ndim == 2) {
-                            b.start[0] = std::min(b.start[0], r);
-                            b.start[1] = std::min(b.start[1], c);
-                            b.stop[0] = std::max(b.stop[0], r + 1);
-                            b.stop[1] = std::max(b.stop[1], c + 1);
-                        } else {
-                            b.start[0] = std::min(b.start[0], z);
-                            b.start[1] = std::min(b.start[1], r);
-                            b.start[2] = std::min(b.start[2], c);
-                            b.stop[0] = std::max(b.stop[0], z + 1);
-                            b.stop[1] = std::max(b.stop[1], r + 1);
-                            b.stop[2] = std::max(b.stop[2], c + 1);
-                        }
-                        ++b.initial_population;
-                    }
-                }
-            }
-        }
-        std::sort(state->state.regions.begin(), state->state.regions.end(),
-                  [](const auto& a, const auto& b) { return a.label < b.label; });
+        state->general = detail::regionprops_bounds_nd(cv);
+        state->state.labels = std::move(cv);
     }
     return state;
 }
@@ -3016,6 +2950,7 @@ EMSCRIPTEN_BINDINGS(slimcv_measure) {
         .function("regionCount", &WasmRegionPropsState::region_count)
         .function("regionMeta", &WasmRegionPropsState::region_meta)
         .function("regionLabel", &WasmRegionPropsState::region_label)
+        .function("regionPopulation", &WasmRegionPropsState::region_population)
         .function("regionStart", &WasmRegionPropsState::region_start)
         .function("regionStop", &WasmRegionPropsState::region_stop)
         .function("regionMask", &WasmRegionPropsState::region_mask)
@@ -3061,5 +2996,6 @@ EMSCRIPTEN_BINDINGS(slimcv_measure) {
     function("measure_profile_line", &profile_line_wasm);
     function("measure_label", &label_wasm);
     function("measure_regionprops_prepare", &regionprops_prepare_wasm);
+    function("measure_regionprops_euler", &regionprops_euler_wasm);
     function("measure_regionprops_table_default", &regionprops_table_default_wasm);
 }

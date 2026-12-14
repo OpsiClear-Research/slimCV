@@ -19,6 +19,8 @@ namespace nb = nanobind;
 namespace bindings = slimcv::bindings;
 namespace slimcv {
 bool felzenszwalb_byte_gray_has_ties(std::ptrdiff_t edge_count);
+void felzenszwalb_labels_u32_into(const double*, const std::uint32_t*, std::ptrdiff_t*,
+                                 std::ptrdiff_t, std::ptrdiff_t, double, std::ptrdiff_t);
 }
 
 namespace {
@@ -32,7 +34,7 @@ struct RadixEdge {
     std::uint32_t index;
 };
 
-std::unique_ptr<Index[]> unique_cost_order(const double* costs, Index count, bool& finite) {
+std::unique_ptr<std::uint32_t[]> unique_cost_order(const double* costs, Index count, bool& finite) {
     if (static_cast<std::uint64_t>(count) > std::numeric_limits<std::uint32_t>::max()) {
         finite = std::all_of(costs, costs + count, [](double v) { return std::isfinite(v); });
         return {};
@@ -78,6 +80,7 @@ std::unique_ptr<Index[]> unique_cost_order(const double* costs, Index count, boo
         }
         edges.swap(scratch);
     }
+    scratch.reset();
 
     // Refine truncated-key collisions with the original double costs. True ties
     // require NumPy's runtime-specific argsort order across the whole array.
@@ -103,7 +106,7 @@ std::unique_ptr<Index[]> unique_cost_order(const double* costs, Index count, boo
         }
         first = end;
     }
-    std::unique_ptr<Index[]> order(new Index[count]);
+    std::unique_ptr<std::uint32_t[]> order(new std::uint32_t[count]);
     for (Index i = 0; i < count; ++i)
         order[i] = edges[i].index;
     return order;
@@ -140,7 +143,7 @@ void bind_felzenszwalb(nb::module_& module) {
         const auto* values = static_cast<const double*>(input.data());
         auto* weights = costs.mutable_data();
         bool finite;
-        std::unique_ptr<Index[]> native_order;
+        std::unique_ptr<std::uint32_t[]> native_order;
         {
             nb::gil_scoped_release release;
             slimcv::felzenszwalb_costs_into(values, weights, height, width, channels);
@@ -171,7 +174,7 @@ void bind_felzenszwalb(nb::module_& module) {
         if (!costs.writeable()) throw nb::value_error("felzenszwalb costs changed during output allocation");
         cost_view.validate();
         weights = costs.mutable_data();
-        const auto* indices = native_order.get();
+        const Index* indices = nullptr;
         if (sorted_indices) {
             sorted_indices->validate();
             indices = static_cast<const Index*>(sorted_indices->data());
@@ -179,10 +182,14 @@ void bind_felzenszwalb(nb::module_& module) {
         auto* labels = output.mutable_data();
         {
             nb::gil_scoped_release release;
-            if (!native_order && std::any_of(indices, indices + count,
-                    [count](Index idx) { return idx < 0 || idx >= count; }))
-                throw std::invalid_argument("felzenszwalb argsort index out of bounds");
-            slimcv::felzenszwalb_labels_into(weights, indices, labels, height, width, scale, min_size);
+            if (native_order) {
+                slimcv::felzenszwalb_labels_u32_into(weights, native_order.get(), labels, height, width, scale, min_size);
+            } else {
+                if (std::any_of(indices, indices + count,
+                        [count](Index idx) { return idx < 0 || idx >= count; }))
+                    throw std::invalid_argument("felzenszwalb argsort index out of bounds");
+                slimcv::felzenszwalb_labels_into(weights, indices, labels, height, width, scale, min_size);
+            }
         }
         return output;
     }, nb::arg("image").noconvert(), nb::arg("scale"), nb::arg("min_size"),

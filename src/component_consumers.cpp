@@ -188,20 +188,30 @@ ConsumerCounts consumer_count(const std::intptr_t* input,std::size_t count) {
         result.keys.resize(bins);result.sizes.resize(bins);
         detail::partition(bins,workers,[&](auto begin,auto end,auto){for(auto k=begin;k<end;++k){result.keys[k]=k;for(const auto& shard:shards)result.sizes[k]+=shard[k];}});
     } else {
-        std::vector<std::uint64_t> sorted(count);detail::partition(count,workers,[&](auto begin,auto end,auto){for(auto i=begin;i<end;++i)sorted[i]=std::uint64_t(input[i]);});sort_keys(sorted);
-        result.keys.reserve(count);result.sizes.reserve(count);
-        for(const auto key:sorted){if(result.keys.empty() || result.keys.back()!=key){result.keys.push_back(key);result.sizes.push_back(1);}else ++result.sizes.back();}
+        std::unordered_map<std::uint64_t,std::intptr_t> sparse;
+        for(std::size_t i=0;i<count;++i)++sparse[std::uint64_t(input[i])];
+        result.keys.reserve(sparse.size());
+        for(const auto& entry:sparse)result.keys.push_back(entry.first);
+        sort_keys(result.keys);
+        result.sizes.reserve(result.keys.size());
+        for(const auto key:result.keys)result.sizes.push_back(sparse.at(key));
     }return result;
 }
 void consumer_filter_into(const std::intptr_t* labels,const ConsumerCounts& counts,double threshold,const ConsumerRaster& out) {
     if(counts.keys.size()!=counts.sizes.size())throw std::invalid_argument("invalid consumer counts");
     const bool dense=!counts.keys.empty() && counts.keys.back()+1==counts.keys.size();
+    std::unordered_map<std::uint64_t,std::intptr_t> sparse;
+    if(!dense && !counts.keys.empty()) {
+        sparse.reserve(counts.keys.size());
+        for(std::size_t i=0;i<counts.keys.size();++i)sparse.try_emplace(counts.keys[i],counts.sizes[i]);
+    }
     output_width(out.itemsize,[&](auto width) {
     using T=typename decltype(width)::type;
     const auto size_of=[&](std::uint64_t key) {
         if(dense)return key<counts.sizes.size() ? counts.sizes[std::size_t(key)]:std::intptr_t{0};
-        const auto found=std::lower_bound(counts.keys.begin(),counts.keys.end(),key);
-        return found!=counts.keys.end() && *found==key ? counts.sizes[std::size_t(found-counts.keys.begin())]:std::intptr_t{0};
+        const auto& lookup=std::as_const(sparse);
+        const auto found=lookup.find(key);
+        return found!=lookup.end() ? found->second : std::intptr_t{0};
     };
 #ifdef SLIMCV_AVX2
     if constexpr(!std::is_void_v<T>)if(dense && c_order(out) && has_avx2()) {
@@ -222,16 +232,63 @@ void consumer_filter_into(const std::intptr_t* labels,const ConsumerCounts& coun
 }
 void consumer_border_into(std::uint8_t* out,const std::vector<std::size_t>& shape,const std::vector<std::size_t>& stops,const std::vector<std::size_t>& starts) {
     if(shape.size()!=stops.size() || shape.size()!=starts.size())throw std::invalid_argument("one border interval per axis required");
-    const auto count=count_of(shape);std::vector<std::size_t> strides(shape.size());std::size_t stride=1;
-    for(auto axis=shape.size();axis-->0;){strides[axis]=stride;stride*=shape[axis];}
-    detail::partition(count,detail::active_workers(count),[&](auto begin,auto end,auto){for(auto i=begin;i<end;++i){bool border=false;for(std::size_t axis=0;axis<shape.size();++axis){const auto x=i/strides[axis]%shape[axis];border|=x<stops[axis] || x>=starts[axis];}out[i]=border;}});
+    const auto count=count_of(shape);
+    if(!count)return;
+    if(shape.empty()){out[0]=0;return;}
+    const auto rank=shape.size();
+    const auto last=rank-1;
+    const auto width=shape[last];
+    const auto rows=count/width;
+    const auto stop_last=std::min(width,stops[last]);
+    const auto start_last=std::min(width,starts[last]);
+    const bool full_last=stop_last>=start_last;
+    std::vector<std::size_t> row_strides(last);
+    std::size_t stride=1;
+    for(auto axis=last;axis-->0;){row_strides[axis]=stride;stride*=shape[axis];}
+    detail::partition(rows,detail::active_workers(count),[&](std::size_t begin_row,std::size_t end_row,std::size_t) {
+        if(begin_row>=end_row)return;
+        std::vector<std::size_t> pos(last,0);
+        std::size_t outer_border=0;
+        for(std::size_t axis=0;axis<last;++axis) {
+            const auto c=(begin_row/row_strides[axis])%shape[axis];
+            pos[axis]=c;
+            outer_border+=std::size_t(c<stops[axis] || c>=starts[axis]);
+        }
+        for(std::size_t row=begin_row;row<end_row;++row) {
+            auto* row_out=out+row*width;
+            if(outer_border || full_last) {
+                std::memset(row_out,1,width);
+            } else {
+                if(stop_last)std::memset(row_out,1,stop_last);
+                std::memset(row_out+stop_last,0,start_last-stop_last);
+                if(start_last<width)std::memset(row_out+start_last,1,width-start_last);
+            }
+            if(row+1<end_row) {
+                for(auto axis=last;axis-->0;) {
+                    const auto old_c=pos[axis];
+                    const bool old_b=old_c<stops[axis] || old_c>=starts[axis];
+                    if(old_c+1<shape[axis]) {
+                        const auto new_c=old_c+1;
+                        pos[axis]=new_c;
+                        const bool new_b=new_c<stops[axis] || new_c>=starts[axis];
+                        if(new_b!=old_b){if(new_b)++outer_border;else --outer_border;}
+                        break;
+                    }
+                    pos[axis]=0;
+                    const bool new_b=stops[axis]>0 || starts[axis]==0;
+                    if(new_b!=old_b){if(new_b)++outer_border;else --outer_border;}
+                }
+            }
+        }
+    });
 }
 std::vector<std::uint8_t> consumer_border_ids(const std::intptr_t* labels,const std::uint8_t* border,std::size_t count,std::size_t number) {
     if(number>count || (count && (!labels || !border)))throw std::invalid_argument("invalid consumer component labels");
     const auto workers=detail::active_workers(count);std::vector<std::vector<std::uint8_t>> shards(std::size_t(workers),std::vector<std::uint8_t>(number+1));
-    std::vector<std::uint8_t> invalid(std::size_t(workers),0);
-    detail::partition(count,workers,[&](auto begin,auto end,auto id){for(auto i=begin;i<end;++i){if(labels[i]<0 || std::uint64_t(labels[i])>number)invalid[id]=1;else if(border[i])shards[id][std::size_t(labels[i])]=1;}});
-    if(std::find(invalid.begin(),invalid.end(),1)!=invalid.end())throw std::invalid_argument("invalid consumer component labels");
+    struct alignas(64) InvalidFlag {std::uint8_t value=0;};
+    std::vector<InvalidFlag> invalid(static_cast<std::size_t>(workers));
+    detail::partition(count,workers,[&](auto begin,auto end,auto id){for(auto i=begin;i<end;++i){if(labels[i]<0 || std::uint64_t(labels[i])>number)invalid[id].value=1;else if(border[i])shards[id][std::size_t(labels[i])]=1;}});
+    if(std::any_of(invalid.begin(),invalid.end(),[](const auto& f){return f.value!=0;}))throw std::invalid_argument("invalid consumer component labels");
     std::vector<std::uint8_t> result(number+1);
     for(const auto& shard:shards){std::size_t i=0;
 #ifdef SLIMCV_AVX2
@@ -243,7 +300,8 @@ std::vector<std::uint8_t> consumer_border_ids(const std::intptr_t* labels,const 
 void consumer_clear_into(const std::intptr_t* labels,const std::uint8_t* remove,std::size_t number,const void* value,const ConsumerRaster& out) {
     const auto count=count_of(out.shape);if(number>count || (count && (!labels || !remove || !value)))throw std::invalid_argument("invalid consumer clear storage");
     const auto workers=detail::active_workers(count);
-    std::vector<std::uint8_t> invalid(std::size_t(workers),0);
+    struct alignas(64) InvalidFlag {std::uint8_t value=0;};
+    std::vector<InvalidFlag> invalid(static_cast<std::size_t>(workers));
     output_width(out.itemsize,[&](auto width) {
         using T=typename decltype(width)::type;
 #ifdef SLIMCV_AVX2
@@ -251,14 +309,14 @@ void consumer_clear_into(const std::intptr_t* labels,const std::uint8_t* remove,
             && disjoint(labels,count*sizeof(std::intptr_t),out.data,count*sizeof(T))
             && disjoint(remove,number+1,out.data,count*sizeof(T)) && disjoint(value,sizeof(T),out.data,count*sizeof(T))) {
             detail::partition(count,workers,[&](auto begin,auto end,auto id) {
-                begin+=simd::consumer_clear_store(labels+begin,end-begin,remove,number,value,static_cast<char*>(out.data)+begin*sizeof(T),sizeof(T),invalid[id]);
-                for(auto i=begin;i<end;++i){if(labels[i]<0 || std::uint64_t(labels[i])>number)invalid[id]=1;else if(remove[std::size_t(labels[i])])copy_word<T>(static_cast<char*>(out.data)+i*sizeof(T),value,sizeof(T));}
+                begin+=simd::consumer_clear_store(labels+begin,end-begin,remove,number,value,static_cast<char*>(out.data)+begin*sizeof(T),sizeof(T),invalid[id].value);
+                for(auto i=begin;i<end;++i){if(labels[i]<0 || std::uint64_t(labels[i])>number)invalid[id].value=1;else if(remove[std::size_t(labels[i])])copy_word<T>(static_cast<char*>(out.data)+i*sizeof(T),value,sizeof(T));}
             });return;
         }
 #endif
-        raster(out,[&](auto i,char* p,auto id){if(labels[i]<0 || std::uint64_t(labels[i])>number)invalid[id]=1;else if(remove[std::size_t(labels[i])])copy_word<T>(p,value,out.itemsize);},workers);
+        raster(out,[&](auto i,char* p,auto id){if(labels[i]<0 || std::uint64_t(labels[i])>number)invalid[id].value=1;else if(remove[std::size_t(labels[i])])copy_word<T>(p,value,out.itemsize);},workers);
     });
-    if(std::find(invalid.begin(),invalid.end(),1)!=invalid.end())throw std::invalid_argument("invalid consumer component labels");
+    if(std::any_of(invalid.begin(),invalid.end(),[](const auto& f){return f.value!=0;}))throw std::invalid_argument("invalid consumer component labels");
 }
 std::vector<std::uint64_t> consumer_sorted_unique(const std::uint64_t* input,std::size_t count) {
     if(!count)return {};

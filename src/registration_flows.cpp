@@ -17,8 +17,9 @@
 #include <utility>
 #include <vector>
 
-#ifdef SLIMCV_AVX2
+#if defined(SLIMCV_AVX2) && (defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__))
 #include <immintrin.h>
+#define SLIMCV_FLOW_AVX2
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable: 4752)
@@ -329,9 +330,20 @@ bool solve_ilk(const T* reference, const T* moving, T* flow, Shape shape, int wo
             if (!stable.load(std::memory_order_relaxed)) return false;
             continue;
         }
-        for (std::size_t channel = 0; channel < 5; ++channel) {
-            detail::gaussian_nd_with_workspace(unfiltered + channel * count, filtered + channel * count,
-                                               scratch.gaussian_workspace.data(), axes, passes);
+        if (workers > 1 && count >= 4096 && count < detail::parallel_min) {
+            const int ch_workers = std::min(workers, 5);
+            detail::partition(std::size_t(5), ch_workers, [&](std::size_t c_begin, std::size_t c_end, std::size_t) {
+                std::vector<T> local_workspace(count);
+                for (std::size_t channel = c_begin; channel < c_end; ++channel) {
+                    detail::gaussian_nd_with_workspace(unfiltered + channel * count, filtered + channel * count,
+                                                       local_workspace.data(), axes, passes);
+                }
+            });
+        } else {
+            for (std::size_t channel = 0; channel < 5; ++channel) {
+                detail::gaussian_nd_with_workspace(unfiltered + channel * count, filtered + channel * count,
+                                                   scratch.gaussian_workspace.data(), axes, passes);
+            }
         }
         detail::partition(count, workers, [&](auto begin, auto end, auto) {
             for (auto i = begin; i < end; ++i) {
@@ -364,7 +376,7 @@ void tvl1_data_pixel(T flow_y, T flow_x, T y, T x, T rho0, T strength, T cutoff,
     auxiliary_x = flow_x - delta_x;
 }
 
-#ifdef SLIMCV_AVX2
+#ifdef SLIMCV_FLOW_AVX2
 template<bool fused>
 FLOW_AVX2 std::size_t regularize_float_row(
     const float* prior, const float* auxiliary, float* current, float* vertical, float* horizontal,
@@ -445,6 +457,82 @@ FLOW_AVX2 std::size_t tvl1_data_float(const float* flow_y, const float* flow_x,
     }
     return i;
 }
+template<bool fused>
+FLOW_AVX2 std::size_t regularize_double_row(
+    const double* prior, const double* auxiliary, double* current, double* vertical, double* horizontal,
+    Shape shape, std::size_t y, double factor) {
+    const auto width = shape.width;
+    const auto base = y * width;
+    const bool bottom = y + 1 == shape.height;
+    const auto zero = _mm256_setzero_pd();
+    const auto sign = _mm256_set1_pd(-0.0);
+    const auto step = _mm256_set1_pd(0.25);
+    const auto scale = _mm256_set1_pd(factor);
+    const auto one = _mm256_set1_pd(1.0);
+    auto left = fused ? _mm256_set1_pd(horizontal[base]) : zero;
+    std::size_t x = 1;
+    for (; x + 4 < width; x += 4) {
+        const auto i = base + x;
+        const auto center = _mm256_loadu_pd(prior + i);
+        const auto dy = bottom ? zero : _mm256_sub_pd(_mm256_loadu_pd(prior + i + width), center);
+        const auto dx = _mm256_sub_pd(_mm256_loadu_pd(prior + i + 1), center);
+        const auto square = _mm256_add_pd(_mm256_mul_pd(dy, dy), _mm256_mul_pd(dx, dx));
+        const auto norm = _mm256_add_pd(_mm256_mul_pd(_mm256_sqrt_pd(square), scale), one);
+        const auto v = _mm256_div_pd(_mm256_sub_pd(_mm256_loadu_pd(vertical + i), _mm256_mul_pd(step, dy)), norm);
+        const auto h = _mm256_div_pd(_mm256_sub_pd(_mm256_loadu_pd(horizontal + i), _mm256_mul_pd(step, dx)), norm);
+        _mm256_storeu_pd(vertical + i, v);
+        _mm256_storeu_pd(horizontal + i, h);
+        if constexpr (fused) {
+            auto divergence = _mm256_xor_pd(_mm256_add_pd(v, h), sign);
+            if (y != 0) divergence = _mm256_add_pd(divergence, _mm256_loadu_pd(vertical + i - width));
+            const auto previous = _mm256_blend_pd(_mm256_permute4x64_pd(h, _MM_SHUFFLE(2, 1, 0, 3)), left, 1);
+            divergence = _mm256_add_pd(divergence, previous);
+            left = _mm256_permute4x64_pd(h, _MM_SHUFFLE(3, 3, 3, 3));
+            _mm256_storeu_pd(current + i, _mm256_add_pd(_mm256_loadu_pd(auxiliary + i), divergence));
+        }
+    }
+    return x;
+}
+
+FLOW_AVX2 std::size_t tvl1_data_double(const double* flow_y, const double* flow_x,
+                                       const double* gy, const double* gx, const double* rho0,
+                                       const double* strength, const double* cutoff, double attachment,
+                                       double* auxiliary_y, double* auxiliary_x,
+                                       std::size_t begin, std::size_t end) {
+    const auto sign_bit = _mm256_set1_pd(-0.0);
+    const auto limit = _mm256_set1_pd(attachment);
+    auto i = begin;
+    for (; i + 4 <= end; i += 4) {
+        const auto y = _mm256_loadu_pd(gy + i), x = _mm256_loadu_pd(gx + i);
+        const auto vy = _mm256_loadu_pd(flow_y + i), vx = _mm256_loadu_pd(flow_x + i);
+        const auto dot = _mm256_add_pd(_mm256_mul_pd(y, vy), _mm256_mul_pd(x, vx));
+        const auto rho = _mm256_add_pd(_mm256_loadu_pd(rho0 + i), dot);
+        const auto sign = _mm256_and_pd(rho, sign_bit);
+        const auto magnitude = _mm256_xor_pd(rho, sign);
+        const auto mask = _mm256_cmp_pd(magnitude, _mm256_loadu_pd(cutoff + i), _CMP_LE_OQ);
+        const auto active = _mm256_movemask_pd(mask);
+        __m256d dy, dx;
+        if (active == 15) {
+            const auto norm = _mm256_loadu_pd(strength + i);
+            dy = _mm256_div_pd(_mm256_mul_pd(rho, y), norm);
+            dx = _mm256_div_pd(_mm256_mul_pd(rho, x), norm);
+        } else if (active == 0) {
+            const auto signed_limit = _mm256_or_pd(limit, sign);
+            const auto nan = _mm256_cmp_pd(rho, rho, _CMP_UNORD_Q);
+            const auto clipped = _mm256_blendv_pd(signed_limit, rho, nan);
+            dy = _mm256_mul_pd(clipped, y);
+            dx = _mm256_mul_pd(clipped, x);
+        } else {
+            for (auto j = i; j < i + 4; ++j)
+                tvl1_data_pixel(flow_y[j], flow_x[j], gy[j], gx[j], rho0[j], strength[j], cutoff[j],
+                                attachment, auxiliary_y[j], auxiliary_x[j]);
+            continue;
+        }
+        _mm256_storeu_pd(auxiliary_y + i, _mm256_sub_pd(vy, dy));
+        _mm256_storeu_pd(auxiliary_x + i, _mm256_sub_pd(vx, dx));
+    }
+    return i;
+}
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
@@ -476,10 +564,14 @@ void regularize(const T* auxiliary, T* current, T* vertical, T* horizontal,
         };
         update(0, prior[base + 1] - prior[base]);
         std::size_t x = 1;
-#ifdef SLIMCV_AVX2
+#ifdef SLIMCV_FLOW_AVX2
         if constexpr (std::is_same_v<T, float>) {
             if (vectorized && width > 9)
                 x = regularize_float_row<decltype(fuse)::value>(
+                    prior, auxiliary, current, vertical, horizontal, shape, y, factor);
+        } else {
+            if (vectorized && width > 5)
+                x = regularize_double_row<decltype(fuse)::value>(
                     prior, auxiliary, current, vertical, horizontal, shape, y, factor);
         }
 #endif
@@ -550,7 +642,7 @@ void solve_tvl1(const T* reference, const T* moving, T* flow, Shape shape, int w
     auto* previous = auxiliary + 2 * count;
     auto* projection = previous + 2 * count;
     std::fill_n(projection, 4 * count, T(0));
-    const bool vectorized = std::is_same_v<T, float> && std::isfinite(regularization) && has_avx2();
+    const bool vectorized = std::isfinite(regularization) && has_avx2();
 
     for (int step = 0; step < num_warp; ++step) {
         if (prefilter) {
@@ -572,11 +664,16 @@ void solve_tvl1(const T* reference, const T* moving, T* flow, Shape shape, int w
                 // warp when prefiltering is disabled.
                 const bool save_previous = !prefilter && iter == 0;
                 auto i = begin;
-#ifdef SLIMCV_AVX2
+#ifdef SLIMCV_FLOW_AVX2
                 if constexpr (std::is_same_v<T, float>) {
                     if (vectorized && std::isfinite(attachment) && end - begin >= 8) {
                         i = tvl1_data_float(flow, flow + count, gy, gx, rho0, strength, cutoff, attachment,
                                             auxiliary, auxiliary + count, begin, end);
+                    }
+                } else {
+                    if (vectorized && std::isfinite(attachment) && end - begin >= 4) {
+                        i = tvl1_data_double(flow, flow + count, gy, gx, rho0, strength, cutoff, attachment,
+                                             auxiliary, auxiliary + count, begin, end);
                     }
                 }
 #endif
@@ -657,7 +754,8 @@ void expand_flow(const T* source, T* target, Shape from, Shape to, int workers,
 }
 
 template<class T, class Solver>
-bool coarse_to_fine(const T* reference, const T* moving, T* output, Shape shape, const Solver& solve) {
+bool coarse_to_fine(const T* reference, const T* moving, T* output, Shape shape, const Solver& solve,
+                    std::size_t parallel_threshold = detail::parallel_min) {
     struct Layer {
         Shape shape;
         std::vector<T> reference, moving;
@@ -681,7 +779,7 @@ bool coarse_to_fine(const T* reference, const T* moving, T* output, Shape shape,
         }
     }
 
-    const auto layer_workers = [&](Shape layer) { return layer.count() >= detail::parallel_min ? workers : 1; };
+    const auto layer_workers = [&](Shape layer) { return layer.count() >= parallel_threshold ? workers : 1; };
     if (pyramid.empty()) {
         std::fill_n(output, 2 * shape.count(), T(0));
         return solve(reference, moving, output, shape, layer_workers(shape));
@@ -752,7 +850,7 @@ void optical_flow_tvl1_into(const T* reference, const T* moving, T* flow, std::s
         solve_tvl1(ref, mov, level, dims, workers, T(attachment * tightness), T(0.25 / tightness),
                    num_warp, num_iter, tol * double(dims.count()), prefilter, scratch);
         return true;
-    });
+    }, num_iter >= 4 ? std::size_t{16384} : detail::parallel_min);
 }
 
 template bool optical_flow_ilk_into(const float*, const float*, float*, std::size_t, std::size_t,

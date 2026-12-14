@@ -37,7 +37,7 @@ bool contiguous_bool(const slimcv::bindings::array& array) {
 void bind_isotropic_morphology(nb::module_& module) {
     module.def("isotropic_morphology_mask", [](const slimcv::bindings::array& image, double radius,
                const std::vector<double>& spacing, int operation, const nb::object& out) -> nb::object {
-        if (image.ndim() < 1 || image.ndim() > 3 || !contiguous_bool(image) ||
+        if (image.ndim() < 1 || image.ndim() > 4 || !contiguous_bool(image) ||
             spacing.size() != static_cast<std::size_t>(image.ndim()))
             throw nb::value_error("isotropic morphology requires a C-order mask and matching spacing");
         if (signaling_nan(radius) || std::fegetround() != FE_TONEAREST)
@@ -45,7 +45,7 @@ void bind_isotropic_morphology(nb::module_& module) {
 
         bindings::check_array_storage(image);
         const auto rank = static_cast<std::size_t>(image.ndim());
-        std::array<std::size_t, 3> shape{};
+        std::array<std::size_t, 4> shape{};
         for (std::size_t axis = 0; axis < rank; ++axis)
             shape[axis] = static_cast<std::size_t>(image.shape(axis));
         const auto count = static_cast<std::size_t>(image.size());

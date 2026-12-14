@@ -98,11 +98,25 @@ export function computeStrides(shape: readonly number[]): number[] {
   return strides;
 }
 
+// Internal identity check for the pipeline. Private fields reject proxies without
+// invoking traps, including replacements for the mutable layout arrays.
+export let hasOriginalArrayLayout: (value: unknown) => value is NDArray;
+
 export class NDArray {
   readonly data: AnyTypedArray;
   readonly shape: number[];
   readonly dtype: DTypeName;
   readonly strides: number[];
+  readonly #shape: number[];
+  readonly #strides: number[];
+
+  static {
+    hasOriginalArrayLayout = (value): value is NDArray =>
+      typeof value === 'object' && value !== null && #shape in value &&
+      Object.getPrototypeOf(value) === NDArray.prototype &&
+      Object.getOwnPropertyDescriptor(value, 'shape')?.value === value.#shape &&
+      Object.getOwnPropertyDescriptor(value, 'strides')?.value === value.#strides;
+  }
 
   constructor(data: AnyTypedArray, shape: number[], dtype: DTypeName) {
     const expected = shape.reduce((a, b) => a * b, 1);
@@ -111,9 +125,9 @@ export class NDArray {
       throw new Error(`NDArray buffer length ${data.length} does not match shape [${shape.join(', ')}] for dtype ${dtype}`);
     }
     this.data = data;
-    this.shape = [...shape];
+    this.shape = this.#shape = [...shape];
     this.dtype = dtype;
-    this.strides = computeStrides(this.shape);
+    this.strides = this.#strides = computeStrides(this.shape);
   }
 
   get ndim(): number {
@@ -609,6 +623,63 @@ function heapArraySize(shape: readonly number[]): number {
   return size;
 }
 
+// Public HeapNDArray views can wrap arbitrary pointers. Only allocations made
+// here, still live and with their original storage, are writable plan targets.
+type HeapStorage = Pick<HeapNDArray, 'module' | 'ptr' | 'byteLength' | 'dtype' | 'shape' | 'strides'>;
+const heapAllocations = new WeakMap<HeapNDArray, HeapStorage>();
+const heapFields = ['module', 'ptr', 'byteLength', 'dtype', 'shape', 'strides'] as const;
+
+export function allocatedHeapStorage(value: unknown): HeapStorage | undefined {
+  const storage = heapAllocations.get(value as HeapNDArray);
+  if (!storage) return;
+  if (Object.getPrototypeOf(value) !== HeapNDArray.prototype || Object.hasOwn(value as HeapNDArray, 'data')) {
+    throw new TypeError('HeapNDArray storage was modified');
+  }
+  for (const field of heapFields) {
+    if (Object.getOwnPropertyDescriptor(value, field)?.value !== storage[field]) {
+      throw new TypeError('HeapNDArray allocation or layout was modified');
+    }
+  }
+  // No getters or proxy traps between checking liveness and native use.
+  for (let i = 0; i < storage.shape.length; ++i) {
+    if (!Number.isSafeInteger(Object.getOwnPropertyDescriptor(storage.shape, i)?.value) ||
+        !Number.isSafeInteger(Object.getOwnPropertyDescriptor(storage.strides, i)?.value)) {
+      throw new TypeError('Invalid HeapNDArray layout');
+    }
+  }
+  return storage;
+}
+
+type UploadView = AnyTypedArray | Uint8ClampedArray;
+
+// TypedArray.set copies matching lanes (including BigInt and NaN payloads).
+// Keep NDArray.from's conversion, padding and length errors for other inputs.
+function directUploadType(input: UploadView, dtype?: DTypeName): DTypeName | undefined {
+  const storage = inferDType(input);
+  if (dtype === undefined || dtype === storage) return storage;
+  if (dtype === 'bool' && storage === 'uint8') return dtype;
+}
+
+function uploadView(dst: AnyTypedArray, src: UploadView): void {
+  // directUploadType pairs bigint lanes only with bigint lanes. TypeScript
+  // otherwise intersects the numeric and bigint signatures of TypedArray.set.
+  const target = dst as { set(values: ArrayLike<number> | ArrayLike<bigint>): void };
+  target.set(src);
+}
+
+function allocateAndUpload(mod: SlimCVWasmModule, source: NDArray | HeapNDArray | UploadView,
+                           shape: number[], dtype: DTypeName): HeapNDArray {
+  const result = HeapNDArray.alloc(mod, shape, dtype);
+  try {
+    if (ArrayBuffer.isView(source)) uploadView(result.data, source);
+    else result.copyFrom(source);
+    return result;
+  } catch (error) {
+    result.dispose();
+    throw error;
+  }
+}
+
 export class HeapNDArray {
   readonly shape: number[];
   readonly strides: number[];
@@ -627,7 +698,7 @@ export class HeapNDArray {
     readonly dtype: DTypeName,
     private readonly owned = true,
   ) {
-    this.shape = shape.slice();
+    this.shape = [...shape];
     this.elementCount = heapArraySize(this.shape);
     this.byteLength = this.elementCount * dtypeItemSize(dtype);
     this.viewConstructor = heapArrayConstructor(dtype);
@@ -657,6 +728,7 @@ export class HeapNDArray {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    heapAllocations.delete(this);
     if (this.owned && this.rawPtr !== 0) {
       this.module._free(this.rawPtr);
     }
@@ -673,6 +745,11 @@ export class HeapNDArray {
   copyFrom(input: NDArrayInput): void {
     if (this.disposed) {
       throw new Error('HeapNDArray has been disposed');
+    }
+    if (ArrayBuffer.isView(input) && input.length === this.elementCount &&
+        directUploadType(input, this.dtype) && this.shape.reduce((a, b) => a * b, 1) === input.length) {
+      uploadView(this.data, input);
+      return;
     }
     const source = input instanceof NDArray || input instanceof HeapNDArray
       ? input
@@ -703,6 +780,8 @@ export class HeapNDArray {
     const ptr = alignHeapPointer(rawPtr, 16);
     try {
       const result = new HeapNDArray(mod, rawPtr, ptr, shape, dtype);
+      if (result.byteLength !== byteLength) throw new RangeError('Heap array shape changed during allocation');
+      heapAllocations.set(result, { module: mod, ptr, byteLength, dtype, shape: result.shape, strides: result.strides });
       if (zeroInit && byteLength > 0) {
         mod.HEAPU8.fill(0, ptr, ptr + byteLength);
       }
@@ -732,6 +811,17 @@ export class HeapNDArray {
     if (input instanceof HeapNDArray && input.isDisposed) {
       throw new Error('HeapNDArray has been disposed');
     }
+    // A view into this heap may detach or change length on allocation.
+    // Other matching views can be uploaded straight into their final storage.
+    if (ArrayBuffer.isView(input) && input.buffer !== mod.HEAPU8.buffer) {
+      const dt = directUploadType(input, dtype);
+      if (dt) {
+        shape = shape ? [...shape] : [input.length];
+        if (shape.reduce((a, b) => a * b, 1) === input.length) {
+          return allocateAndUpload(mod, input, shape, dt);
+        }
+      }
+    }
     let source: NDArray | HeapNDArray = input instanceof HeapNDArray &&
       shape === undefined &&
       (dtype === undefined || dtype === input.dtype)
@@ -743,14 +833,7 @@ export class HeapNDArray {
       source = new NDArray(source.data.slice(), source.shape.slice(), source.dtype);
     }
 
-    const result = HeapNDArray.alloc(mod, source.shape, source.dtype, false);
-    try {
-      result.copyFrom(source);
-      return result;
-    } catch (error) {
-      result.dispose();
-      throw error;
-    }
+    return allocateAndUpload(mod, source, source.shape, source.dtype);
   }
 }
 

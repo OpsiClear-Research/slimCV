@@ -3,8 +3,12 @@
 #include "slimcv/morphology.hpp"
 #include "bind_array_storage.hpp"
 #include "bind_helpers.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <span>
+#include <type_traits>
 
 namespace slimcv::detail {
 struct MorphologyFootprintView {
@@ -20,16 +24,20 @@ MorphologyInfo morphology_raw_into(const void*, void*, PixelType, PixelType,
 
 namespace slimcv::bindings {
 
-struct PreparedExecute {
+using SpatialShape = std::span<const std::size_t>;
+enum class ImageLayout { spatial, rgb_to_gray, gray_to_rgb, elements };
+
+struct PreparedImage {
     array input;
-    array output;
-    const void* source;
-    void* destination;
-    std::size_t h;
-    std::size_t w;
+    std::array<std::size_t, 4> extents;
+    std::size_t rank;
+    std::size_t pixels;
+
+    SpatialShape shape() const { return {extents.data(), rank}; }
 };
 
-void check_image_shape(const array& a, bool rgb);
+PreparedImage prepare_image(const array& image, const dtype& input_dtype,
+                            ImageLayout layout = ImageLayout::spatial);
 
 inline int native_real_typenum(const array& image) {
     const auto* descr = PyArray_DESCR(image.array_ptr());
@@ -43,31 +51,37 @@ inline int native_real_typenum(const array& image) {
 
 int equivalent_real_typenum(const array& image);
 
-using ExecuteKernel = void (*)(const void*, void*, std::size_t, std::size_t, const void*);
-
-PreparedExecute prepare_execute(const array& image,
-                                const dtype& input_dtype,
-                                const dtype& output_dtype,
-                                bool flat);
+using ExecuteKernel = void (*)(const void*, void*, SpatialShape, const void*);
 
 array execute_erased(const array& image,
                      const dtype& input_dtype,
                      const dtype& output_dtype,
-                     bool flat,
+                     ImageLayout layout,
                      ExecuteKernel fn, const void* ctx);
 
 struct RealKernels {
     ExecuteKernel uint8, float32, float64;
 };
 
-array execute_real(const array& image, int typenum, bool promote_uint8, bool flat,
+array execute_real(const array& image, int typenum, bool promote_uint8, ImageLayout layout,
                    RealKernels kernels, const void* context, const char* error);
 
 template<class Input, class Output, class F>
 constexpr ExecuteKernel erase_execute_kernel() {
-    return +[](const void* src, void* dst, std::size_t h, std::size_t w, const void* ctx) {
-        (*static_cast<const F*>(ctx))(static_cast<const Input*>(src), static_cast<Output*>(dst), h, w);
+    return +[](const void* src, void* dst, SpatialShape shape, const void* ctx) {
+        (*static_cast<const F*>(ctx))(static_cast<const Input*>(src), static_cast<Output*>(dst), shape);
     };
+}
+
+template<bool promote_uint8, class F>
+array execute_real_kernel(const array& image, int typenum, ImageLayout layout, const F& function,
+                          const char* error = "supported dtypes are uint8, float32, and float64") {
+    using Output = std::conditional_t<promote_uint8, double, std::uint8_t>;
+    return execute_real(image, typenum, promote_uint8, layout, {
+        erase_execute_kernel<std::uint8_t, Output, F>(),
+        erase_execute_kernel<float, float, F>(),
+        erase_execute_kernel<double, double, F>()
+    }, std::addressof(function), error);
 }
 
 } // namespace slimcv::bindings

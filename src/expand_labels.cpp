@@ -1,30 +1,35 @@
 #include "slimcv/expand_labels.hpp"
+#include "execution.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <atomic>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
-#include <vector>
 
 namespace slimcv {
 namespace {
 
-// Axis-ordered separable Euclidean feature transform. Retain feature
-// coordinates to preserve floating operation order in the pinned SciPy
-// feature transform and in the final NumPy distance reduction.
+// Axis-ordered separable Euclidean feature transform. Store the original
+// flat seed ID; recover only the earlier coordinates needed by each line.
 // https://github.com/scipy/scipy/blob/v1.18.1/scipy/ndimage/src/ni_morphology.c
 using Coordinate = std::int32_t;
-template<std::size_t Rank> using Point = std::array<Coordinate, Rank>;
+using Seed = std::uint32_t;
+constexpr Seed absent = std::numeric_limits<Seed>::max();
 
-template<std::size_t Begin, std::size_t End, std::size_t Rank>
-void advance_coordinates(Point<Rank>& point, const std::size_t* shape) {
-    for (std::size_t axis = End; axis-- > Begin;) {
-        if (++point[axis] < static_cast<Coordinate>(shape[axis]))
-            return;
-        point[axis] = 0;
+template<std::size_t Axes>
+std::array<Coordinate, Axes> prefix_coordinates(std::size_t block, const std::size_t* shape) {
+    std::array<Coordinate, Axes> point;
+    for (std::size_t axis = Axes - 1; axis > 0; --axis) {
+        point[axis] = static_cast<Coordinate>(block % shape[axis]);
+        block /= shape[axis];
     }
+    point[0] = static_cast<Coordinate>(block);
+    return point;
 }
 
 inline double squared_offset(Coordinate site, Coordinate position, double spacing) {
@@ -32,101 +37,90 @@ inline double squared_offset(Coordinate site, Coordinate position, double spacin
     return difference * difference;
 }
 
-template<class T, std::size_t Rank>
+template<class T>
 bool first_axis(const T* labels, std::size_t count, const std::size_t* shape,
-                std::vector<Point<Rank>>& features) {
-    const auto stride = count / shape[0];
+                Seed* features, int workers) {
+    const auto lines = count / shape[0];
     const auto length = static_cast<Coordinate>(shape[0]);
-    bool any_seed = false;
-    Point<Rank> site{};
-    for (std::size_t offset = 0; offset < stride; ++offset, advance_coordinates<1, Rank>(site, shape)) {
-        site[0] = -1;
-        auto index = offset;
-        for (Coordinate i = 0; i < length; ++i, index += stride) {
-            if (labels[index] != 0) {
-                any_seed = true;
-                site[0] = i;
+    std::atomic<bool> any_seed{false};
+    const auto team = static_cast<int>(std::min<std::size_t>(lines, workers));
+    detail::partition(lines, team, [&](std::size_t begin, std::size_t end, std::size_t) {
+        bool found = false;
+        for (auto line = begin; line < end; ++line) {
+            Coordinate previous = -1;
+            Seed seed = absent;
+            auto output = line;
+            auto index = line;
+            for (Coordinate pos = 0; pos < length; ++pos, index += lines) {
+                if (!labels[index]) continue;
+                if (previous >= 0) {
+                    // At an integer midpoint retain the earlier seed.
+                    const auto middle = previous + (pos - previous) / 2;
+                    const auto last = line + static_cast<std::size_t>(middle) * lines;
+                    for (; output <= last; output += lines) features[output] = seed;
+                }
+                seed = static_cast<Seed>(index);
+                previous = pos;
             }
-            features[index] = site;
+            for (; output < count; output += lines) features[output] = seed;
+            found |= seed != absent;
         }
-        if (site[0] < 0)
-            continue;
-
-        index = offset + (shape[0] - 1) * stride;
-        for (Coordinate i = length - 1; i >= 0; --i) {
-            auto& previous = features[index];
-            if (previous[0] == i)
-                site[0] = i;
-            else if (previous[0] < 0 || site[0] - i < i - previous[0])
-                previous = site;
-            if (i != 0)
-                index -= stride;
-        }
-    }
-    return any_seed;
+        if (found) any_seed.store(true, std::memory_order_relaxed);
+    });
+    return any_seed.load(std::memory_order_relaxed);
 }
 
-template<std::size_t Rank>
 struct Site {
-    Point<Rank> feature;
+    Seed feature;
+    Coordinate position;
     double orthogonal;
 };
 
-template<std::size_t Rank>
-bool hidden(const Site<Rank>& a, const Site<Rank>& b, const Site<Rank>& c,
-            std::size_t axis, double spacing) {
-    const double left = double(b.feature[axis] - a.feature[axis]) * spacing;
-    const double right = double(c.feature[axis] - b.feature[axis]) * spacing;
+bool hidden(const Site& a, const Site& b, const Site& c, double spacing) {
+    const double left = double(b.position - a.position) * spacing;
+    const double right = double(c.position - b.position) * spacing;
     const double length = left + right;
     const double gap = length * b.orthogonal - right * a.orthogonal - left * c.orthogonal;
     return gap - left * right * length > 0.0;
 }
 
-template<class T, std::size_t Rank>
-void assign_label(const T* labels, const Point<Rank>& feature, const std::size_t* shape,
-                  double squared_distance, double distance, T& result) {
-    if (std::sqrt(squared_distance) > distance) {
-        result = 0;
-        return;
-    }
-    auto index = static_cast<std::size_t>(feature[0]);
-    for (std::size_t axis = 1; axis < Rank; ++axis)
-        index = index * shape[axis] + static_cast<std::size_t>(feature[axis]);
-    result = labels[index];
-}
-
 template<std::size_t Axis, class T, std::size_t Rank>
 void other_axis(const T* labels, std::size_t count, const std::size_t* shape,
-                const double* sampling, double distance, std::vector<Point<Rank>>& features,
-                std::vector<Site<Rank>>& envelope, T* result) {
+                const double* sampling, double distance, Seed* features, int workers, T* result) {
     const auto length = static_cast<Coordinate>(shape[Axis]);
     const double spacing = sampling[Axis];
     std::size_t stride = 1;
     for (std::size_t later = Axis + 1; later < Rank; ++later)
         stride *= shape[later];
     const auto span = shape[Axis] * stride;
-    Point<Rank> fixed{};
-    for (std::size_t block = 0; block < count; block += span, advance_coordinates<0, Axis>(fixed, shape)) {
-        for (std::size_t offset = 0; offset < stride; ++offset) {
-            const auto start = block + offset;
-            const auto stop = start + span;
-            envelope.clear();
-            for (auto index = start; index < stop; index += stride) {
-                const auto feature = features[index];
-                if (feature[0] < 0)
+    const auto lines = count / shape[Axis];
+    const auto team = static_cast<int>(std::min<std::size_t>(lines, workers));
+    // Each line is independent, including when the intermediate feature
+    // map is updated in place. The join between axis calls is the barrier.
+    auto scratch = std::make_unique_for_overwrite<Site[]>(shape[Axis] * team);
+    detail::partition(lines, team, [&](std::size_t begin, std::size_t end, std::size_t id) {
+        auto* envelope = scratch.get() + id * shape[Axis];
+        for (auto line = begin; line < end; ++line) {
+            const auto block = line / stride;
+            const auto start = block * span + line % stride;
+            const auto fixed = prefix_coordinates<Axis>(block, shape);
+            std::size_t sites = 0;
+            auto index = start;
+            for (Coordinate pos = 0; pos < length; ++pos, index += stride) {
+                const Seed feature = features[index];
+                if (feature == absent)
                     continue;
                 double orthogonal = 0.0;
-                // Only earlier axes contribute, and their fixed coordinates
-                // are shared by every line in the block.
+                const auto point = prefix_coordinates<Axis>(feature / span, shape);
                 for (std::size_t earlier = 0; earlier < Axis; ++earlier)
-                    orthogonal += squared_offset(feature[earlier], fixed[earlier], sampling[earlier]);
-                const Site<Rank> next{feature, orthogonal};
-                while (envelope.size() >= 2 &&
-                       hidden(envelope[envelope.size() - 2], envelope.back(), next, Axis, spacing))
-                    envelope.pop_back();
-                envelope.push_back(next);
+                    orthogonal += squared_offset(point[earlier], fixed[earlier], sampling[earlier]);
+                // The earlier sweeps have not moved the feature on this axis.
+                const Site next{feature, pos, orthogonal};
+                while (sites >= 2 && hidden(envelope[sites - 2], envelope[sites - 1], next, spacing))
+                    --sites;
+                envelope[sites++] = next;
             }
-            if (envelope.empty()) {
+            if (!sites) {
                 // No intermediate candidates means this line keeps its
                 // absent features. The final sweep writes all outcomes.
                 if constexpr (Axis + 1 == Rank)
@@ -134,27 +128,27 @@ void other_axis(const T* labels, std::size_t count, const std::size_t* shape,
                 continue;
             }
             std::size_t site = 0;
-            auto index = start;
+            index = start;
             for (Coordinate pos = 0; pos < length; ++pos, index += stride) {
-                const auto squared_distance = [&](const Site<Rank>& candidate) {
-                    return candidate.orthogonal + squared_offset(candidate.feature[Axis], pos, spacing);
+                const auto squared_distance = [&](const Site& candidate) {
+                    return candidate.orthogonal + squared_offset(candidate.position, pos, spacing);
                 };
                 auto best = squared_distance(envelope[site]);
-                while (site + 1 < envelope.size()) {
+                while (site + 1 < sites) {
                     const auto next = squared_distance(envelope[site + 1]);
                     if (best <= next)
                         break;
                     best = next;
                     ++site;
                 }
-                const auto& feature = envelope[site].feature;
+                const Seed feature = envelope[site].feature;
                 if constexpr (Axis + 1 == Rank)
-                    assign_label(labels, feature, shape, best, distance, result[index]);
+                    result[index] = std::sqrt(best) > distance ? T(0) : labels[feature];
                 else
                     features[index] = feature;
             }
         }
-    }
+    });
 }
 
 template<class T>
@@ -187,16 +181,17 @@ void expand_line(const T* labels, std::size_t count, double spacing, double dist
 template<class T, std::size_t Rank>
 void expand(const T* labels, std::size_t count, const std::size_t* shape,
             const double* sampling, double distance, T* result) {
-    std::vector<Point<Rank>> features(count);
-    if (!first_axis(labels, count, shape, features)) {
+    const int workers = detail::active_workers(count);
+    auto features = std::make_unique_for_overwrite<Seed[]>(count);
+    if (!first_axis(labels, count, shape, features.get(), workers)) {
         std::fill_n(result, count, T(0));
         return;
     }
-    std::vector<Site<Rank>> envelope;
-    envelope.reserve(*std::max_element(shape + 1, shape + Rank));
-    other_axis<1>(labels, count, shape, sampling, distance, features, envelope, result);
-    if constexpr (Rank == 3)
-        other_axis<2>(labels, count, shape, sampling, distance, features, envelope, result);
+    other_axis<1, T, Rank>(labels, count, shape, sampling, distance, features.get(), workers, result);
+    if constexpr (Rank >= 3)
+        other_axis<2, T, Rank>(labels, count, shape, sampling, distance, features.get(), workers, result);
+    if constexpr (Rank == 4)
+        other_axis<3, T, Rank>(labels, count, shape, sampling, distance, features.get(), workers, result);
 }
 
 template<class T>
@@ -204,8 +199,8 @@ void expand_unsigned(const T* labels, std::size_t label_count,
                      std::size_t rank, const std::size_t* shape,
                      const double* sampling, double distance,
                      T* result, std::size_t result_count) {
-    if (!labels || !result || !shape || !sampling || rank < 1 || rank > 3)
-        throw std::invalid_argument("expand_labels requires valid storage and rank 1 to 3");
+    if (!labels || !result || !shape || !sampling || rank < 1 || rank > 4)
+        throw std::invalid_argument("expand_labels requires valid storage and rank 1 to 4");
     constexpr std::size_t max_elements = 64 * 1024 * 1024;
     std::size_t count = 1;
     for (std::size_t axis = 0; axis < rank; ++axis) {
@@ -225,8 +220,10 @@ void expand_unsigned(const T* labels, std::size_t label_count,
         expand_line(labels, count, sampling[0], distance, result);
     } else if (rank == 2) {
         expand<T, 2>(labels, count, shape, sampling, distance, result);
-    } else {
+    } else if (rank == 3) {
         expand<T, 3>(labels, count, shape, sampling, distance, result);
+    } else {
+        expand<T, 4>(labels, count, shape, sampling, distance, result);
     }
 }
 

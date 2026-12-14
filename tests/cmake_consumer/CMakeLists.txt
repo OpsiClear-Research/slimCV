@@ -3,20 +3,29 @@ project(slimcv_consumer LANGUAGES C CXX)
 set(SLIMCV_FIND_VERSION "0.1" CACHE STRING "Requested package version")
 find_package(slimcv ${SLIMCV_FIND_VERSION} CONFIG REQUIRED)
 
+if(NOT SLIMCV_EXPECT_PREFIX)
+    message(FATAL_ERROR "SLIMCV_EXPECT_PREFIX must be set to verify SDK relocation")
+endif()
 cmake_path(ABSOLUTE_PATH SLIMCV_EXPECT_PREFIX NORMALIZE OUTPUT_VARIABLE _prefix)
 cmake_path(IS_PREFIX _prefix "${slimcv_DIR}" NORMALIZE _expected_config)
 if(NOT _expected_config)
     message(FATAL_ERROR "Package config escaped the relocated prefix: ${slimcv_DIR}")
 endif()
+
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _config)
 if(NOT _config)
     set(_config RELEASE)
+endif()
+get_target_property(_imported_configs slimcv::slimcv IMPORTED_CONFIGURATIONS)
+if(_imported_configs AND NOT "${_config}" IN_LIST _imported_configs)
+    list(GET _imported_configs 0 _config)
 endif()
 get_target_property(_library slimcv::slimcv IMPORTED_LOCATION_${_config})
 cmake_path(IS_PREFIX _prefix "${_library}" NORMALIZE _expected_library)
 if(NOT _expected_library)
     message(FATAL_ERROR "Library escaped the relocated prefix: ${_library}")
 endif()
+
 get_target_property(_includes slimcv::slimcv INTERFACE_INCLUDE_DIRECTORIES)
 foreach(_include IN LISTS _includes)
     cmake_path(IS_PREFIX _prefix "${_include}" NORMALIZE _expected_include)
@@ -28,17 +37,6 @@ foreach(_include IN LISTS _includes)
     endif()
 endforeach()
 
-# Current ellipsoid client uses the exact retained source-word fixture.
-add_executable(draw_ellipsoid_consumer draw_ellipsoid_consumer.cpp)
-target_link_libraries(draw_ellipsoid_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(draw_ellipsoid_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(draw_ellipsoid_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math)
-endif()
-include("${CMAKE_CURRENT_SOURCE_DIR}/ellipsoid_source_oracle.cmake")
-add_test(NAME installed_draw_ellipsoid_consumer COMMAND draw_ellipsoid_consumer "${SLIMCV_ELLIPSOID_SOURCE_ORACLE}" auto)
-
 get_target_property(_links slimcv::slimcv INTERFACE_LINK_LIBRARIES)
 if(SLIMCV_EXPECT_OPENMP)
     if(NOT "OpenMP::OpenMP_CXX" IN_LIST _links)
@@ -49,127 +47,198 @@ elseif("OpenMP::OpenMP_CXX" IN_LIST _links)
 endif()
 
 enable_testing()
-add_executable(consumer main.cpp)
-target_link_libraries(consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_consumer COMMAND consumer)
-add_executable(gabor_consumer ../test_gabor_native.cpp)
-target_link_libraries(gabor_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_gabor_consumer COMMAND gabor_consumer)
-add_executable(symmetric_eigen_consumer ../test_symmetric_eigen_native.cpp)
-target_link_libraries(symmetric_eigen_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_symmetric_eigen_consumer COMMAND symmetric_eigen_consumer)
-add_executable(structure_tensor_consumer ../test_structure_tensor_native.cpp)
-target_link_libraries(structure_tensor_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_structure_tensor_consumer COMMAND structure_tensor_consumer)
-add_executable(corner_response_consumer ../test_corner_response_native.cpp)
-target_link_libraries(corner_response_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_corner_response_consumer COMMAND corner_response_consumer)
-add_executable(kitchen_consumer ../test_kitchen_native.cpp)
-target_link_libraries(kitchen_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_kitchen_consumer COMMAND kitchen_consumer)
 
-add_executable(hessian_consumer ../test_hessian_native.cpp)
-target_link_libraries(hessian_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_hessian_consumer COMMAND hessian_consumer)
+function(slimcv_add_consumer_test)
+    set(options UNDEBUG)
+    set(one_value_args NAME TARGET TEST_NAME FP_MODE)
+    set(multi_value_args SOURCES ARGS LIBS INCLUDES DEFINITIONS DEPENDS)
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${one_value_args}" "${multi_value_args}")
 
-add_executable(shape_index_consumer ../test_shape_index_native.cpp)
-target_link_libraries(shape_index_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_shape_index_consumer COMMAND shape_index_consumer)
+    if(ARG_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "slimcv_add_consumer_test: unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
+    endif()
 
-add_executable(hessian_det_consumer ../test_hessian_det_native.cpp)
-target_link_libraries(hessian_det_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_hessian_det_consumer COMMAND hessian_det_consumer)
+    if(ARG_TARGET)
+        set(_target "${ARG_TARGET}")
+    elseif(ARG_NAME)
+        set(_target "${ARG_NAME}_consumer")
+    else()
+        message(FATAL_ERROR "slimcv_add_consumer_test requires NAME or TARGET")
+    endif()
 
-add_executable(sato_consumer ../test_sato_native.cpp)
-target_link_libraries(sato_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_sato_consumer COMMAND sato_consumer)
+    if(ARG_TEST_NAME)
+        set(_test_name "${ARG_TEST_NAME}")
+    else()
+        set(_test_name "installed_${_target}")
+    endif()
 
-add_executable(meijering_consumer ../test_meijering_native.cpp)
-target_link_libraries(meijering_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_meijering_consumer COMMAND meijering_consumer)
+    if(ARG_SOURCES)
+        set(_sources ${ARG_SOURCES})
+    else()
+        set(_sources "${_target}.cpp")
+    endif()
 
-add_executable(frangi_consumer ../test_frangi_native.cpp)
-target_link_libraries(frangi_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_frangi_consumer COMMAND frangi_consumer)
+    if(ARG_FP_MODE)
+        set(_fp_mode "${ARG_FP_MODE}")
+    else()
+        set(_fp_mode "NONE")
+    endif()
+
+    add_executable(${_target} ${_sources})
+    target_link_libraries(${_target} PRIVATE slimcv::slimcv ${ARG_LIBS})
+
+    if(ARG_INCLUDES)
+        target_include_directories(${_target} PRIVATE ${ARG_INCLUDES})
+    endif()
+    if(ARG_DEFINITIONS)
+        target_compile_definitions(${_target} PRIVATE ${ARG_DEFINITIONS})
+    endif()
+    if(ARG_DEPENDS)
+        add_dependencies(${_target} ${ARG_DEPENDS})
+    endif()
+
+    set(_opts)
+    if(ARG_UNDEBUG)
+        if(MSVC)
+            list(APPEND _opts /UNDEBUG)
+        else()
+            list(APPEND _opts -UNDEBUG)
+        endif()
+    endif()
+    if(_fp_mode STREQUAL "STRICT")
+        if(MSVC)
+            list(APPEND _opts /fp:strict)
+        else()
+            list(APPEND _opts -ffp-contract=off -fno-fast-math)
+        endif()
+    elseif(_fp_mode STREQUAL "STRICT_ROUNDING")
+        if(MSVC)
+            list(APPEND _opts /fp:strict)
+        else()
+            list(APPEND _opts -ffp-contract=off -fno-fast-math -frounding-math)
+        endif()
+    elseif(NOT _fp_mode STREQUAL "NONE")
+        message(FATAL_ERROR "slimcv_add_consumer_test: unsupported FP_MODE '${_fp_mode}' for ${_target}")
+    endif()
+    if(_opts)
+        target_compile_options(${_target} PRIVATE ${_opts})
+    endif()
+
+    add_test(NAME ${_test_name} COMMAND ${_target} ${ARG_ARGS})
+endfunction()
+
+# Current ellipsoid client uses the exact retained source-word fixture.
+include("${CMAKE_CURRENT_SOURCE_DIR}/ellipsoid_source_oracle.cmake")
+slimcv_add_consumer_test(
+    NAME draw_ellipsoid
+    FP_MODE STRICT
+    UNDEBUG
+    ARGS "${SLIMCV_ELLIPSOID_SOURCE_ORACLE}" auto
+)
+
+# Minimal consumer and spectral/corner native consumers.
+slimcv_add_consumer_test(TARGET consumer SOURCES main.cpp)
+foreach(_pipeline IN ITEMS
+    gradient_nd image_nd rank_nd
+    pipeline pipeline_image pipeline_nd pipeline_ir pipeline_compiler pipeline_tiles
+    pipeline_vector pipeline_cost pipeline_tuning pipeline_gpu worker_scope
+)
+    slimcv_add_consumer_test(NAME ${_pipeline} SOURCES ../test_${_pipeline}_native.cpp UNDEBUG FP_MODE STRICT)
+endforeach()
+slimcv_add_consumer_test(
+    NAME pipeline_resources
+    SOURCES ../test_pipeline_resources_native.cpp
+    UNDEBUG FP_MODE STRICT_ROUNDING
+)
+slimcv_add_consumer_test(
+    NAME pipeline_batch
+    SOURCES ../test_pipeline_batch_native.cpp
+    UNDEBUG FP_MODE STRICT_ROUNDING
+)
+foreach(_spectral IN ITEMS
+    gabor symmetric_eigen structure_tensor corner_response kitchen
+    hessian shape_index hessian_det sato meijering frangi
+)
+    slimcv_add_consumer_test(NAME ${_spectral} SOURCES ../test_${_spectral}_native.cpp)
+endforeach()
 
 # Exercise the installed public headers and static library for the newer core
 # families as an independent client, without Python or source-tree include paths.
-find_package(Threads REQUIRED)
-foreach(_family IN ITEMS components component_consumers consumer_layout metrics footprint_dense rank rank_distribution rank_intensity rank_alias rank_statistics rank_percentile rank_bilateral rank_decisions projective tv_chambolle tv_reductions tv_denoise tv_bregman max_tree matrix_transform reconstruction)
-    add_executable(${_family}_consumer ../test_${_family}_native.cpp)
-    target_link_libraries(${_family}_consumer PRIVATE slimcv::slimcv Threads::Threads)
+foreach(_family IN ITEMS
+    components component_consumers consumer_layout metrics footprint_dense
+    rank rank_distribution rank_intensity rank_alias rank_statistics
+    rank_percentile rank_bilateral rank_decisions projective tv_chambolle
+    tv_reductions tv_denoise tv_bregman max_tree matrix_transform reconstruction
+)
     set(_family_test_args)
     if(_family STREQUAL "max_tree")
         include("${CMAKE_CURRENT_SOURCE_DIR}/max_tree_source_oracle.cmake")
         list(APPEND _family_test_args "${SLIMCV_MAX_TREE_SOURCE_ORACLE}")
-    endif()
-    if(_family STREQUAL "reconstruction")
+    elseif(_family STREQUAL "reconstruction")
         include("${CMAKE_CURRENT_SOURCE_DIR}/reconstruction_source_oracle.cmake")
         list(APPEND _family_test_args "${SLIMCV_RECONSTRUCTION_SOURCE_ORACLE}")
     endif()
-    add_test(NAME installed_${_family}_consumer COMMAND ${_family}_consumer ${_family_test_args})
+    slimcv_add_consumer_test(
+        NAME ${_family}
+        SOURCES ../test_${_family}_native.cpp
+        ARGS ${_family_test_args}
+    )
 endforeach()
 
 # The frozen NMI SDK assertions must remain active in Release builds.
-add_executable(normalized_mutual_information_consumer ../test_normalized_mutual_information_native.cpp)
-target_link_libraries(normalized_mutual_information_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(normalized_mutual_information_consumer PRIVATE /UNDEBUG)
-else()
-    target_compile_options(normalized_mutual_information_consumer PRIVATE -UNDEBUG)
-endif()
-add_test(NAME installed_normalized_mutual_information_consumer COMMAND normalized_mutual_information_consumer)
+slimcv_add_consumer_test(
+    NAME normalized_mutual_information
+    SOURCES ../test_normalized_mutual_information_native.cpp
+    UNDEBUG
+)
 
 # H203 uses both unchanged source-derived integer masks and exact real controls.
-add_executable(h_extrema_consumer h_extrema_consumer.cpp)
-target_link_libraries(h_extrema_consumer PRIVATE slimcv::slimcv Threads::Threads)
-if(MSVC)
-    target_compile_options(h_extrema_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(h_extrema_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/h_extrema_source_oracle.cmake")
-add_test(NAME installed_h_extrema_consumer COMMAND h_extrema_consumer "${SLIMCV_H_EXTREMA_SOURCE_ORACLE}")
+slimcv_add_consumer_test(
+    NAME h_extrema
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+    ARGS "${SLIMCV_H_EXTREMA_SOURCE_ORACLE}"
+)
 
 # Current qualification adds seven installed staged-ABI clients; historical jobs
 # still select their closed23 targets explicitly.
-foreach(_current IN ITEMS colocalization footprint_shapes recent_primitives draw_coordinates circle_perimeter line_nd)
-    add_executable(${_current}_consumer ${_current}_consumer.cpp)
-    target_link_libraries(${_current}_consumer PRIVATE slimcv::slimcv)
-    if(MSVC)
-        target_compile_options(${_current}_consumer PRIVATE /UNDEBUG /fp:strict)
-    else()
-        target_compile_options(${_current}_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-    endif()
-    add_test(NAME installed_${_current}_consumer COMMAND ${_current}_consumer)
+foreach(_current IN ITEMS colocalization footprint_shapes recent_primitives circle_perimeter line_nd)
+    slimcv_add_consumer_test(NAME ${_current} FP_MODE STRICT_ROUNDING UNDEBUG)
 endforeach()
-target_sources(draw_coordinates_consumer PRIVATE bezier_curve_consumer.cpp draw_set_color_consumer.cpp)
 include("${CMAKE_CURRENT_SOURCE_DIR}/bezier_curve_fixture.cmake")
-target_compile_definitions(draw_coordinates_consumer PRIVATE SLIMCV_DRAW_CONSUMER_EMBEDDED
-    SLIMCV_BEZIER_FIXTURE_PATH="${SLIMCV_BEZIER_FIXTURE}")
+slimcv_add_consumer_test(
+    NAME draw_coordinates
+    SOURCES draw_coordinates_consumer.cpp bezier_curve_consumer.cpp draw_set_color_consumer.cpp
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+    DEFINITIONS
+        SLIMCV_DRAW_CONSUMER_EMBEDDED
+        SLIMCV_BEZIER_FIXTURE_PATH="${SLIMCV_BEZIER_FIXTURE}"
+)
 
 # Exact23 unique original ellipse-perimeter rows; existing exported library only.
 include("${CMAKE_CURRENT_SOURCE_DIR}/ellipse_perimeter_fixtures.cmake")
-add_executable(draw_ellipse_perimeter_consumer draw_ellipse_perimeter_consumer.cpp)
-target_link_libraries(draw_ellipse_perimeter_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(draw_ellipse_perimeter_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(draw_ellipse_perimeter_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math)
-endif()
-add_test(NAME installed_draw_ellipse_perimeter_consumer COMMAND draw_ellipse_perimeter_consumer "${SLIMCV_ELLIPSE_PERIMETER_FIXTURES}" auto)
+slimcv_add_consumer_test(
+    NAME draw_ellipse_perimeter
+    FP_MODE STRICT
+    UNDEBUG
+    ARGS "${SLIMCV_ELLIPSE_PERIMETER_FIXTURES}" auto
+)
 
 # Exact counts, finite adapted-Rand stages and preweighted contingency share one family.
-add_executable(label_pair_metrics_consumer label_pair_metrics_consumer.cpp)
-target_link_libraries(label_pair_metrics_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(label_pair_metrics_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(label_pair_metrics_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-add_test(NAME installed_label_pair_metrics_consumer COMMAND label_pair_metrics_consumer)
+slimcv_add_consumer_test(NAME label_pair_metrics FP_MODE STRICT_ROUNDING UNDEBUG)
 
+set(_slimcv_is_linux_x64 FALSE)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    set(_slimcv_is_linux_x64 TRUE)
+endif()
+set(_slimcv_is_linux_x64_gnu_clang FALSE)
+if(_slimcv_is_linux_x64 AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    set(_slimcv_is_linux_x64_gnu_clang TRUE)
+endif()
+
+if(_slimcv_is_linux_x64)
     if(SLIMCV_FENV_HELPER AND EXISTS "${SLIMCV_FENV_HELPER}")
         set(_slimcv_fenv_lib "${SLIMCV_FENV_HELPER}")
         set(_slimcv_fenv_path "${SLIMCV_FENV_HELPER}")
@@ -183,214 +252,120 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
 endif()
 
 # Complete named operations; golden source transports are installed-client inputs.
-foreach(_boundary IN ITEMS mark_boundaries draw_multiblock_lbp)
-    set(_boundary_source ${_boundary}_consumer.cpp)
-    if(_boundary STREQUAL "draw_multiblock_lbp")
-        set(_boundary_source draw_multiblock_lbp_enabled_consumer.cpp)
-    endif()
-    add_executable(${_boundary}_consumer ${_boundary_source})
-    target_link_libraries(${_boundary}_consumer PRIVATE slimcv::slimcv)
-    if(_boundary STREQUAL "mark_boundaries" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
-        target_link_libraries(mark_boundaries_consumer PRIVATE "${_slimcv_fenv_lib}")
-    endif()
-    if(MSVC)
-        target_compile_options(${_boundary}_consumer PRIVATE /UNDEBUG /fp:strict)
-    else()
-        target_compile_options(${_boundary}_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-    endif()
-    add_test(NAME installed_${_boundary}_consumer COMMAND ${_boundary}_consumer)
-endforeach()
+set(_mark_boundaries_libs)
+if(_slimcv_is_linux_x64_gnu_clang)
+    list(APPEND _mark_boundaries_libs "${_slimcv_fenv_lib}")
+endif()
+slimcv_add_consumer_test(
+    NAME mark_boundaries
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+    LIBS ${_mark_boundaries_libs}
+)
+slimcv_add_consumer_test(
+    NAME draw_multiblock_lbp
+    SOURCES draw_multiblock_lbp_enabled_consumer.cpp
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+)
 
 # Complete finite Radon pair, admitted saved words and exceptional policy clients.
-add_executable(finite_radon_consumer finite_radon_consumer.cpp)
-target_link_libraries(finite_radon_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(finite_radon_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(finite_radon_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-add_test(NAME installed_finite_radon_consumer COMMAND finite_radon_consumer)
+slimcv_add_consumer_test(NAME finite_radon FP_MODE STRICT_ROUNDING UNDEBUG)
 
 # Complete owning VI operation with current-count dense/fallback/CSR controls.
-add_executable(variation_of_information_consumer variation_of_information_matmul_consumer_v1.cpp)
-target_link_libraries(variation_of_information_consumer PRIVATE slimcv::slimcv)
-target_include_directories(variation_of_information_consumer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set(_vi_libs)
+set(_vi_defs)
 # VI_SDK_FENV32_BEGIN
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
-    target_link_libraries(variation_of_information_consumer PRIVATE "${_slimcv_fenv_lib}")
-    target_compile_definitions(variation_of_information_consumer PRIVATE SLIMCV_VI_FENV32=1)
+if(_slimcv_is_linux_x64_gnu_clang)
+    list(APPEND _vi_libs "${_slimcv_fenv_lib}")
+    list(APPEND _vi_defs SLIMCV_VI_FENV32=1)
 endif()
 # VI_SDK_FENV32_END
-if(MSVC)
-    target_compile_options(variation_of_information_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(variation_of_information_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-add_test(NAME installed_variation_of_information_consumer COMMAND variation_of_information_consumer)
+slimcv_add_consumer_test(
+    NAME variation_of_information
+    SOURCES variation_of_information_matmul_consumer_v1.cpp
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    LIBS ${_vi_libs}
+    DEFINITIONS ${_vi_defs}
+)
 
 # Complete owning/inplace flood and fill, saved79minimum words.
-add_executable(flood_fill_consumer flood_fill_consumer.cpp)
-target_link_libraries(flood_fill_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(flood_fill_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(flood_fill_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-add_test(NAME installed_flood_fill_consumer COMMAND flood_fill_consumer)
+slimcv_add_consumer_test(NAME flood_fill FP_MODE STRICT_ROUNDING UNDEBUG)
 
 # Complete owning rolling-ball operation; unchanged admitted float32/64 words.
-add_executable(rolling_ball_consumer rolling_ball_consumer.cpp rolling_ball_storage_consumer.cpp)
-target_link_libraries(rolling_ball_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(rolling_ball_consumer PRIVATE /UNDEBUG /fp:strict)
-else()
-    target_compile_options(rolling_ball_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-add_test(NAME installed_rolling_ball_consumer COMMAND rolling_ball_consumer "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/rolling_ball_sdk_v1.bin" "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/rolling_ball_sdk_dtypes_v1.bin")
+slimcv_add_consumer_test(
+    NAME rolling_ball
+    SOURCES rolling_ball_consumer.cpp rolling_ball_storage_consumer.cpp
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+    ARGS
+        "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/rolling_ball_sdk_v1.bin"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/rolling_ball_sdk_dtypes_v1.bin"
+)
 
-add_executable(structural_similarity_consumer structural_similarity_consumer.cpp)
-target_link_libraries(structural_similarity_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(structural_similarity_consumer PRIVATE /fp:strict)
-else()
-    target_compile_options(structural_similarity_consumer PRIVATE -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-add_test(NAME installed_structural_similarity_consumer
-    COMMAND structural_similarity_consumer 0x1.88dacc0000000p-2 0x1.88dacb8cd48dbp-2)
+slimcv_add_consumer_test(
+    NAME structural_similarity
+    FP_MODE STRICT_ROUNDING
+    ARGS 0x1.88dacc0000000p-2 0x1.88dacb8cd48dbp-2
+)
 
-add_executable(local_extrema_consumer local_extrema_consumer.cpp)
-target_link_libraries(local_extrema_consumer PRIVATE slimcv::slimcv)
-add_test(NAME installed_local_extrema_consumer COMMAND local_extrema_consumer)
+slimcv_add_consumer_test(NAME local_extrema)
 
-add_executable(order_angles_golden_ratio_consumer order_angles_golden_ratio_consumer.cpp)
-target_link_libraries(order_angles_golden_ratio_consumer PRIVATE slimcv::slimcv ${CMAKE_DL_LIBS})
-add_executable(pearson_consumer pearson_consumer.cpp)
-target_link_libraries(pearson_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(order_angles_golden_ratio_consumer PRIVATE /UNDEBUG /fp:strict)
-    target_compile_options(pearson_consumer PRIVATE /fp:strict)
-else()
-    target_compile_options(order_angles_golden_ratio_consumer PRIVATE -UNDEBUG -ffp-contract=off -fno-fast-math -frounding-math)
-    target_compile_options(pearson_consumer PRIVATE -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+set(_golden_deps)
+if(_slimcv_is_linux_x64)
     if(TARGET slimcv_fenv_helper)
-        add_dependencies(order_angles_golden_ratio_consumer slimcv_fenv_helper)
+        list(APPEND _golden_deps slimcv_fenv_helper)
     endif()
     set(golden_fenv "${_slimcv_fenv_path}")
 else()
     set(golden_fenv "WINDOWS_VALUE_SCOPE_NO_LINUX_FENV")
 endif()
-add_test(NAME installed_order_angles_golden_ratio_consumer COMMAND order_angles_golden_ratio_consumer
-    "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/order_angles_golden_ratio_native_v1/minimum.bin"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/order_angles_golden_ratio_native_v1/modern.bin"
-    "${golden_fenv}")
-add_test(NAME installed_pearson_consumer COMMAND pearson_consumer)
+slimcv_add_consumer_test(
+    NAME order_angles_golden_ratio
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+    LIBS ${CMAKE_DL_LIBS}
+    DEPENDS ${_golden_deps}
+    ARGS
+        "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/order_angles_golden_ratio_native_v1/minimum.bin"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/order_angles_golden_ratio_native_v1/modern.bin"
+        "${golden_fenv}"
+)
 
-add_executable(hausdorff_consumer hausdorff_consumer.cpp)
-target_link_libraries(hausdorff_consumer PRIVATE slimcv::slimcv)
-if(MSVC)
-    target_compile_options(hausdorff_consumer PRIVATE /fp:strict)
-else()
-    target_compile_options(hausdorff_consumer PRIVATE -ffp-contract=off -fno-fast-math -frounding-math)
-endif()
-add_test(NAME installed_hausdorff_consumer COMMAND hausdorff_consumer)
-
-add_executable(ellipsoid_stats_consumer ellipsoid_stats_consumer.cpp)
-add_executable(expand_labels_consumer expand_labels_consumer.cpp)
-foreach(consumer IN ITEMS ellipsoid_stats_consumer expand_labels_consumer)
-    target_link_libraries(${consumer} PRIVATE slimcv::slimcv)
-    if(MSVC)
-        target_compile_options(${consumer} PRIVATE /fp:strict)
-    else()
-        target_compile_options(${consumer} PRIVATE -ffp-contract=off -fno-fast-math -frounding-math)
-    endif()
+foreach(_strict_only IN ITEMS pearson hausdorff ellipsoid_stats expand_labels)
+    slimcv_add_consumer_test(NAME ${_strict_only} FP_MODE STRICT_ROUNDING)
 endforeach()
-add_test(NAME installed_ellipsoid_stats_consumer COMMAND ellipsoid_stats_consumer)
-add_test(NAME installed_expand_labels_consumer COMMAND expand_labels_consumer)
 
-add_executable(haar_like_feature_drawing_consumer haar_like_feature_drawing_consumer.cpp)
-add_executable(haar_like_features_consumer haar_like_features_consumer.cpp)
-target_sources(haar_like_features_consumer PRIVATE haar_headers_together.cpp)
-foreach(consumer IN ITEMS haar_like_feature_drawing_consumer haar_like_features_consumer)
-    target_link_libraries(${consumer} PRIVATE slimcv::slimcv)
-    if(MSVC)
-        target_compile_options(${consumer} PRIVATE /fp:strict /UNDEBUG)
-    else()
-        target_compile_options(${consumer} PRIVATE -ffp-contract=off -fno-fast-math -frounding-math -UNDEBUG)
-    endif()
+slimcv_add_consumer_test(NAME haar_like_feature_drawing FP_MODE STRICT_ROUNDING UNDEBUG)
+slimcv_add_consumer_test(
+    NAME haar_like_features
+    SOURCES haar_like_features_consumer.cpp haar_headers_together.cpp
+    FP_MODE STRICT_ROUNDING
+    UNDEBUG
+)
+
+foreach(_middle IN ITEMS
+    find_contours random_noise random_shapes
+    match_descriptors thin skeletonize
+    hough_circle hough_line_peaks convex_hull_image convex_hull_object
+    hough_circle_peaks hough_ellipse probabilistic_hough_line medial_axis
+    hough_line denoise_bilateral regionprops_table isotropic_morphology corner_moravec
+)
+    slimcv_add_consumer_test(NAME ${_middle} FP_MODE STRICT_ROUNDING UNDEBUG)
 endforeach()
-add_test(NAME installed_haar_like_feature_drawing_consumer COMMAND haar_like_feature_drawing_consumer)
-add_test(NAME installed_haar_like_features_consumer COMMAND haar_like_features_consumer)
 
-add_executable(find_contours_consumer find_contours_consumer.cpp)
-add_executable(random_noise_consumer random_noise_consumer.cpp)
-add_executable(random_shapes_consumer random_shapes_consumer.cpp)
-foreach(consumer IN ITEMS find_contours_consumer random_noise_consumer random_shapes_consumer)
-    target_link_libraries(${consumer} PRIVATE slimcv::slimcv)
-    if(MSVC)
-        target_compile_options(${consumer} PRIVATE /fp:strict /UNDEBUG)
-    else()
-        target_compile_options(${consumer} PRIVATE -ffp-contract=off -fno-fast-math -frounding-math -UNDEBUG)
-    endif()
-endforeach()
-add_test(NAME installed_find_contours_consumer COMMAND find_contours_consumer)
-add_test(NAME installed_random_noise_consumer COMMAND random_noise_consumer)
-add_test(NAME installed_random_shapes_consumer COMMAND random_shapes_consumer)
-
-add_executable(match_descriptors_consumer match_descriptors_consumer.cpp)
-add_executable(thin_consumer thin_consumer.cpp)
-add_executable(skeletonize_consumer skeletonize_consumer.cpp)
-add_executable(hough_circle_consumer hough_circle_consumer.cpp)
-add_executable(hough_line_peaks_consumer hough_line_peaks_consumer.cpp)
-add_executable(convex_hull_image_consumer convex_hull_image_consumer.cpp)
-add_executable(convex_hull_object_consumer convex_hull_object_consumer.cpp)
-add_executable(hough_circle_peaks_consumer hough_circle_peaks_consumer.cpp)
-add_executable(hough_ellipse_consumer hough_ellipse_consumer.cpp)
-add_executable(probabilistic_hough_line_consumer probabilistic_hough_line_consumer.cpp)
-add_executable(medial_axis_consumer medial_axis_consumer.cpp)
-add_executable(hough_line_consumer hough_line_consumer.cpp)
-add_executable(denoise_bilateral_consumer denoise_bilateral_consumer.cpp)
-add_executable(regionprops_table_consumer regionprops_table_consumer.cpp)
-add_executable(isotropic_morphology_consumer isotropic_morphology_consumer.cpp)
-add_executable(corner_moravec_consumer corner_moravec_consumer.cpp)
-foreach(consumer IN ITEMS
-    match_descriptors_consumer thin_consumer skeletonize_consumer
-    hough_circle_consumer hough_line_peaks_consumer
-    hough_circle_peaks_consumer hough_ellipse_consumer probabilistic_hough_line_consumer medial_axis_consumer
-    hough_line_consumer denoise_bilateral_consumer regionprops_table_consumer isotropic_morphology_consumer corner_moravec_consumer
-    convex_hull_image_consumer convex_hull_object_consumer)
-    target_link_libraries(${consumer} PRIVATE slimcv::slimcv)
-    if(MSVC)
-        target_compile_options(${consumer} PRIVATE /fp:strict /UNDEBUG)
-    else()
-        target_compile_options(${consumer} PRIVATE -ffp-contract=off -fno-fast-math -frounding-math -UNDEBUG)
-    endif()
-endforeach()
-add_test(NAME installed_match_descriptors_consumer COMMAND match_descriptors_consumer)
-add_test(NAME installed_thin_consumer COMMAND thin_consumer)
-add_test(NAME installed_skeletonize_consumer COMMAND skeletonize_consumer)
-add_test(NAME installed_hough_circle_consumer COMMAND hough_circle_consumer)
-add_test(NAME installed_hough_line_peaks_consumer COMMAND hough_line_peaks_consumer)
-add_test(NAME installed_convex_hull_image_consumer COMMAND convex_hull_image_consumer)
-add_test(NAME installed_convex_hull_object_consumer COMMAND convex_hull_object_consumer)
-add_test(NAME installed_hough_circle_peaks_consumer COMMAND hough_circle_peaks_consumer)
-add_test(NAME installed_hough_ellipse_consumer COMMAND hough_ellipse_consumer)
-add_test(NAME installed_probabilistic_hough_line_consumer COMMAND probabilistic_hough_line_consumer)
-add_test(NAME installed_medial_axis_consumer COMMAND medial_axis_consumer)
-add_test(NAME installed_hough_line_consumer COMMAND hough_line_consumer)
-add_test(NAME installed_denoise_bilateral_consumer COMMAND denoise_bilateral_consumer)
-add_test(NAME installed_regionprops_table_consumer COMMAND regionprops_table_consumer)
-add_test(NAME installed_isotropic_morphology_consumer COMMAND isotropic_morphology_consumer)
-add_test(NAME installed_corner_moravec_consumer COMMAND corner_moravec_consumer)
-
-foreach(_final477 IN ITEMS active_contour blob_detectors brief canny cascade censure chan_vese corner_fast corner_orientations data_checkerboard data_loaders_a data_loaders_b data_shepp_logan_phantom epipolar feature_descriptors felzenszwalb fisher_vector future_filters geometric_models graph_paths graph_rag gray_texture io_suite line_model_nd marching_cubes morphological_snakes orb peak_local_max phase_cross_correlation piecewise_affine polygon_perimeter polynomial quickshift random_walker rectangle_perimeter registration_flows remove_objects_by_distance resize_local_mean restoration_denoise restoration_extra sift slic thin_plate_spline tomography warp watershed)
-    add_executable(${_final477}_consumer ${_final477}_consumer.cpp)
-    target_link_libraries(${_final477}_consumer PRIVATE slimcv::slimcv Threads::Threads)
-    if(MSVC)
-        target_compile_options(${_final477}_consumer PRIVATE /fp:strict /UNDEBUG)
-    else()
-        target_compile_options(${_final477}_consumer PRIVATE -ffp-contract=off -fno-fast-math -frounding-math -UNDEBUG)
-    endif()
-    add_test(NAME installed_${_final477}_consumer COMMAND ${_final477}_consumer)
+foreach(_final477 IN ITEMS
+    active_contour blob_detectors brief canny cascade censure chan_vese
+    corner_fast corner_orientations data_checkerboard data_loaders_a data_loaders_b
+    data_shepp_logan_phantom epipolar feature_descriptors felzenszwalb fisher_vector
+    future_filters geometric_models graph_paths graph_rag gray_texture io_suite
+    line_model_nd marching_cubes morphological_snakes orb peak_local_max
+    phase_cross_correlation piecewise_affine polygon_perimeter polynomial quickshift
+    random_walker rectangle_perimeter registration_flows remove_objects_by_distance
+    resize_local_mean restoration_denoise restoration_extra sift slic
+    thin_plate_spline tomography warp watershed
+)
+    slimcv_add_consumer_test(NAME ${_final477} FP_MODE STRICT_ROUNDING UNDEBUG)
 endforeach()

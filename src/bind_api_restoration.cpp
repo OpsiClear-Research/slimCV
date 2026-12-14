@@ -2,9 +2,12 @@
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
+#include <numpy/ufuncobject.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace nb = nanobind;
@@ -47,34 +50,72 @@ template <class F> Obj apply_channels(Obj image, Obj axis, F function) {
         dest[i] = function(planes[i]);
     return out;
 }
+bool tv_private_buffer(nb::handle value, nb::handle plane) {
+    if (!b::is_exact_ndarray(plane) || !b::is_exact_ndarray(value) || Py_REFCNT(value.ptr()) != 1)
+        return false;
+    const auto buffer = nb::borrow<b::array>(value), input = nb::borrow<b::array>(plane);
+    const auto dtype = buffer.dtype();
+    return buffer.owndata() && buffer.writeable() && b::is_aligned_c(buffer) &&
+           (dtype.num() == NPY_FLOAT || dtype.num() == NPY_DOUBLE) && b::is_native_byteorder(dtype) &&
+           !b::has_metadata(dtype) && dtype.is(input.dtype()) && b::shapes_equal(buffer, input);
+}
+bool tv_ufunc(nb::handle function, const char* name) {
+    if (Py_TYPE(function.ptr()) != &PyUFunc_Type)
+        return false;
+    const auto* op = reinterpret_cast<const PyUFuncObject*>(function.ptr());
+    return op->name && std::strcmp(op->name, name) == 0;
+}
 Obj denoise_tv_chambolle(Obj image, double weight, double eps, int iterations, Obj axis) {
+    auto n = np();
+    const Obj profile = n.attr("__version__");
+    const auto version = nb::cast<std::string_view>(profile);
+    const bool finite_profile = version == "1.24.4" || version.starts_with("2.");
     return apply_channels(float_image(image), axis, [&](Obj plane) -> Obj {
-        auto n = np();
         auto dims = shape(plane), pdims = dims;
         pdims.insert(pdims.begin(), dims.size());
         auto p = n.attr("zeros")(pdims, plane.attr("dtype")), g = n.attr("zeros_like")(p);
         auto d = n.attr("zeros")(dims, plane.attr("dtype"));
         auto c = core();
-        try {
-            auto result = c.attr("tv_chambolle_finite_run")(plane, p, g, d, weight, eps, iterations,
-                                                            n.attr("__version__"), n.attr("getbufsize")());
-            return result[0];
-        } catch (nb::python_error& err) {
-            if (!err.matches(PyExc_NotImplementedError))
-                throw;
+        if (finite_profile) {
+            try {
+                auto result = c.attr("tv_chambolle_finite_run")(plane, p, g, d, weight, eps, iterations,
+                                                                profile, n.attr("getbufsize")());
+                return result[0];
+            } catch (nb::python_error& err) {
+                if (!err.matches(PyExc_NotImplementedError))
+                    throw;
+            }
         }
         if (dims.empty() || iterations <= 0 || weight == 0)
             unsupported("denoise_tv_chambolle");
+        // Legacy set_numeric_ops and ndarray subclasses can override + and the
+        // in-place denominator arithmetic. Keep their operands independent.
+        const bool fixed_ops = b::is_exact_ndarray(plane) && !nb::hasattr(n, "set_numeric_ops");
+        Obj add;
+        if (fixed_ops && iterations > 2) {
+            auto op = nb::getattr(n, "add", nb::none());
+            if (tv_ufunc(op, "add"))
+                add = std::move(op);
+        }
         Obj out = plane, initial, previous;
         double tau = .5 / dims.size();
         for (int i = 0; i < iterations; ++i) {
             if (i) {
                 c.attr("tv_chambolle_divergence_into")(p, d);
-                out = plane + d;
+                // The first addition determines the result layout; never write
+                // into the input alias or a result retained by a callback.
+                if (i > 1 && add.is_valid() && tv_private_buffer(out, plane) && tv_private_buffer(d, plane))
+                    add(plane, d, "out"_a = out);
+                else
+                    out = plane + d;
             }
-            auto energy = n.attr("square")(d).attr("sum")();
+            // Divergence overwrites every element on the next iteration. Its
+            // last reader is square; sum consumes the squares before norm.
+            const Obj square = n.attr("square");
+            const bool reuse = tv_private_buffer(d, plane) && tv_ufunc(square, "square");
+            auto energy = (reuse ? square(d, "out"_a = d) : square(d)).attr("sum")();
             c.attr("tv_chambolle_gradient_into")(out, g);
-            auto norm = n.attr("empty_like")(d);
+            auto norm = reuse && fixed_ops ? d : n.attr("empty_like")(d);
             c.attr("tv_chambolle_norm_into")(g, norm);
             energy += nb::float_(weight) * norm.attr("sum")();
             norm *= nb::float_(tau / weight);

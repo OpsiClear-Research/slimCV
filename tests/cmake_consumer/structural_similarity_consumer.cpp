@@ -36,6 +36,18 @@ void score_matches(slimcv::PixelType dtype, double expected, double tolerance) {
     require(slimcv::structural_similarity_score(left.data(), left.data(), dtype,
                                                     rows, cols, 3, 0.5, false, score)
             && score == 1, "equal aliased inputs must score one");
+    for (std::size_t rank : {1u, 3u, 4u}) {
+        const std::vector<std::size_t> shape(rank, 3);
+        std::size_t volume = 1;
+        for (auto length : shape) volume *= length;
+        std::vector<T> impulse(volume), zero(volume);
+        impulse[0] = T(0.5);
+        const double mean = 0.5 / volume, variance = 0.25 / volume;
+        const double reference = 0.0001 * 0.0009 / ((mean * mean + 0.0001) * (variance + 0.0009));
+        require(slimcv::structural_similarity_score(impulse.data(), zero.data(), dtype, shape,
+                                                    3, 1.0, true, score)
+                && std::abs(score - reference) <= tolerance, "wrong full-window sample covariance");
+    }
     score = 42;
     require(std::fesetround(FE_DOWNWARD) == 0, "cannot set downward rounding");
     const auto accepted = slimcv::structural_similarity_score(left.data(), right.data(), dtype,

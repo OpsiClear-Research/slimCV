@@ -3,6 +3,14 @@
 // aggregate max-tree-prepared-v1 interface remains unchanged.
 #include "slimcv/max_tree.hpp"
 
+namespace slimcv::detail {
+// Python and WASM own only the result spans. The binding path borrows the
+// forest for radix scratch and sizes attribute storage after canonicalization.
+MaxTreeResult max_tree_binding_into(const MaxTreeImageND&, const MaxTreeParameters&,
+    MaxTreeSpan<std::int64_t> parent, MaxTreeSpan<std::int64_t> traverser,
+    MaxTreeBuffer, MaxTreeProvided, bool binary, const char*& unsupported);
+}
+
 namespace slimcv::max_tree_stages {
 inline constexpr const char* interface = "max-tree-stages-v1";
 inline constexpr unsigned capabilities = 31; // build/area/extension/filter/maxima

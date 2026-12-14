@@ -1,8 +1,8 @@
 """Prospective blur-effect cases: exact source stages, no numerical allowance.
 
-The initial owned domain is bounded positive rank1..3 ordinary real storage
-after conversion. Nonfinite/subnormal/extreme and rank4 fixtures explicitly
-retain primitive stages. Only the three declared provider-NaN fixtures admit
+The owned domain is bounded positive rank1..4 ordinary real storage after
+conversion. Nonfinite/subnormal/extreme fixtures explicitly retain primitive
+stages. Only the three declared provider-NaN fixtures admit
 NaN word differences; every raw observation is retained. All other words,
 including finite values, infinities and signed zeros, remain exact.
 """
@@ -31,7 +31,7 @@ def cases():
         add('rank2-'+dtype, dtype=dtype)
     for dtype in ('float32', 'float64'):
         add('rank3-'+dtype, shape=(5, 7, 9), dtype=dtype)
-    add('rank4-provider', shape=(4, 4, 4, 4), route='provider')
+    add('rank4-provider', shape=(4, 4, 4, 4))  # Preserve the frozen oracle key.
     add('scalar-none', shape=(), reducer='none', route='intake')
     add('scalar-default-error', shape=(), route='intake', outcome='error')
     for layout in ('F', 'step', 'reverse', 'endian', 'unaligned', 'readonly', 'metadata', 'broadcast'):

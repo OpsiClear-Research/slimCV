@@ -22,7 +22,7 @@
   },
   "scripts": {
     "build": "bash scripts/build.sh",
-    "test": "node test/run_tests.mjs",
+    "test": "node test/run_tests.mjs && node --test test/contingency.test.mjs test/memory-growth.test.mjs test/pipeline.test.mjs test/extended.test.mjs test/pipeline-nd.test.mjs test/rank-nd.test.mjs test/eager-nd.test.mjs \"test/nd-*.test.mjs\"",
     "test:unit": "node --test test/ndarray.test.mjs && node test/test_pthread_guard.mjs"
   },
   "devDependencies": {

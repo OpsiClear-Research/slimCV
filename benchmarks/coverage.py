@@ -1,16 +1,18 @@
 """Every native public function versus original scikit-image, strict dispatch."""
 from run import measure
 import argparse
+from contextlib import nullcontext
 import fnmatch
 from datetime import datetime, timezone
 from provenance import source_fingerprint
 import importlib
 import json
+import os
 from pathlib import Path
 import platform
-import warnings
 import sys
-from pathlib import Path
+from tempfile import TemporaryDirectory
+import warnings
 
 _TESTS_DIR = str(Path(__file__).resolve().parents[1] / 'tests')
 if _TESTS_DIR not in sys.path:
@@ -26,6 +28,11 @@ from _coverage_catalog import PYRAMID_FUNCTIONS, PYRAMID_GENERATOR_FUNCTIONS, as
 from _coverage_catalog import HOUGH_FUNCTIONS, ISOTROPIC_FUNCTIONS, MEDIAL_FUNCTIONS
 from _coverage_catalog import set_color_default_result, set_color_default_error, label_pair_default_error, find_boundaries_default_error
 from _coverage_catalog import ROLLING_KERNEL_FUNCTIONS, rolling_kernel_default_error, approximate_polygon_default_error, subdivide_polygon_default_error, regionprops_default_error, line_nd_default_error, ellipsoid_default_error
+from _coverage_catalog import (
+    BMP_CASES, DESCRIPTOR_WIDTHS, FILE_CASES, LOCAL_ARGUMENTS, MANUAL_CASES, STACK_CASES,
+    MAX_TREE_PATHS, RANK_CANONICAL_FUNCTIONS, RANK_IDENTITY_ALIASES,
+    figure_batch, paired_default_calls, stack_batch,
+)
 
 
 def select_apis(apis, modules=None, patterns=None):
@@ -69,8 +76,310 @@ def comparison_error(actual,expected,rtol,atol):
     return float(np.max(np.abs(a.astype(float)-e.astype(float)))) if a.size else 0.
 
 
+# The coverage driver also uses the catalog runner for cases with paired fixtures.
+PAIRED_CASES = (*FILE_CASES, *STACK_CASES, *LOCAL_ARGUMENTS, *MANUAL_CASES,
+                'data.file_hash', 'io.concatenate_images', 'future.predict_segmenter')
+VIEW_CHECKS = ('morphology.mirror_footprint', 'util.slice_along_axes', 'util.view_as_blocks',
+               'util.view_as_windows', 'util.crop')
+# Only deterministic, single-array defaults. Do not infer a comparison policy
+# from the return type: e.g. label permutations can denote the same partition.
+EXACT_CHECKS = (
+    *RANK_CANONICAL_FUNCTIONS, *RANK_IDENTITY_ALIASES,
+    'morphology.footprint_rectangle', 'morphology.diamond', 'morphology.disk', 'morphology.ball',
+    'morphology.ellipse', 'morphology.octagon', 'morphology.octahedron', 'morphology.star',
+    'morphology.footprint_from_sequence', 'morphology.erosion', 'morphology.dilation',
+    'morphology.opening', 'morphology.closing', 'morphology.white_tophat', 'morphology.black_tophat',
+    'morphology.binary_erosion', 'morphology.binary_dilation', 'morphology.binary_opening',
+    'morphology.binary_closing', 'filters.apply_hysteresis_threshold', 'filters.median',
+    'util.invert', 'util.img_as_ubyte', 'util.img_as_uint', 'util.img_as_int',
+    'util.img_as_bool',
+)
+NUMERIC_CHECKS = (
+    'filters.threshold_mean', 'filters.filter_forward', 'color.xyz_tristimulus_values',
+    'restoration.denoise_invariant', 'restoration.cycle_spin',
+    'filters.gaussian', 'filters.difference_of_gaussians', 'filters.unsharp_mask',
+    'filters.sobel', 'filters.sobel_h', 'filters.sobel_v', 'filters.prewitt', 'filters.prewitt_h',
+    'filters.prewitt_v', 'filters.scharr', 'filters.scharr_h', 'filters.scharr_v',
+    'filters.laplace', 'filters.roberts', 'filters.roberts_pos_diag', 'filters.roberts_neg_diag',
+    'filters.farid', 'filters.farid_h', 'filters.farid_v', 'filters.correlate_sparse',
+)
+
+
+class NativeUnsupported(NotImplementedError):
+    """Only an unsupported native public call is a fallback, not a broken reference."""
+
+
+def _check_output_structure(actual, expected):
+    """Prevent broadcasting and dtype coercion in the shared numerical comparisons."""
+    if isinstance(expected, (list, tuple)):
+        if type(actual) is not type(expected) or len(actual) != len(expected):
+            raise AssertionError('output sequence type or length differs')
+        for value, reference in zip(actual, expected):
+            _check_output_structure(value, reference)
+    elif isinstance(expected, np.ndarray) or np.isscalar(expected):
+        a, e = np.asarray(actual), np.asarray(expected)
+        if a.dtype != e.dtype or a.shape != e.shape:
+            raise AssertionError('output shape or dtype differs')
+
+
+def _verify_default(api, image, args, options, actual, expected):
+    """Use the same domain-specific policies and inputs as the public parity suite."""
+    if expected is None or actual is None:
+        raise AssertionError(f'{api} needs an observable result for parity')
+    if api == 'graph.pixel_graph':
+        # The shared check densifies a pixels-by-pixels matrix (32 GiB at 256²).
+        graph, nodes = actual
+        original, indices = expected
+        if type(graph).__name__ != type(original).__name__ or graph.shape != original.shape:
+            raise AssertionError('pixel graph type or shape differs')
+        np.testing.assert_array_equal(nodes, indices, strict=True)
+        for field in ('indptr', 'indices', 'data'):
+            np.testing.assert_array_equal(getattr(graph, field), getattr(original, field), strict=True)
+        return dict(check='exact pixel nodes and CSR structure, dtypes and edge weights',
+                    nodes=len(nodes), edges=int(graph.nnz))
+    if api == 'segmentation.relabel_sequential':
+        labels, forward, inverse = actual
+        original, original_forward, original_inverse = expected
+        np.testing.assert_array_equal(labels, original, strict=True)
+        for mapping, reference in ((forward, original_forward), (inverse, original_inverse)):
+            for field in ('in_values', 'out_values'):
+                np.testing.assert_array_equal(getattr(mapping, field), getattr(reference, field), strict=True)
+        return dict(check='exact relabeled image and both sparse mapping vectors')
+    if api in ('filters.rank_order', 'morphology.max_tree'):
+        if type(actual) is not tuple or len(actual) != 2:
+            raise AssertionError('expected a pair of arrays')
+        for value, reference in zip(actual, expected, strict=True):
+            np.testing.assert_array_equal(value, reference, strict=True)
+        return dict(check='exact shape, dtype and values of both arrays')
+    if api == 'transform.order_angles_golden_ratio':
+        # Both calls are already consumed, including in the timed arm.
+        if len(expected) != 2 or any(type(index) is not np.int64 for index in (*actual, *expected)):
+            raise AssertionError('expected two int64 angle indices')
+        np.testing.assert_array_equal(actual, expected, strict=True)
+        return dict(check='exact materialized int64 index sequence')
+    if api == 'util.label_points':
+        label_points_default_error(args[1], actual, expected)
+        return dict(check='exact uint64 label mask and layout', shape=list(args[1]), points=len(args[0]))
+
+    source = image
+    if api in BOUNDED_DEFAULT_SIZES or api == 'measure.mesh_surface_area':
+        source = args
+    elif api in (*DERIVED_MOMENTS_FUNCTIONS, *COORDS_MOMENTS_FUNCTIONS,
+                 'measure.perimeter', 'measure.euler_number'):
+        source = args[0]
+    _check_output_structure(actual, expected)
+    assert_default_parity(api, image.dtype, actual, expected, image=source)
+    if api in ('graph.rag_mean_color', 'graph.rag_boundary'):
+        for left, right in ((actual.nodes, expected.nodes), (actual.edges, expected.edges)):
+            for key in right:
+                if left[key].keys() != right[key].keys():
+                    raise AssertionError('region graph attribute keys differ')
+                for name, value in right[key].items():
+                    np.testing.assert_array_equal(left[key][name], value, strict=True)
+        return dict(check='region graph nodes, edges and all node and edge attributes')
+    if api == 'feature.learn_gmm':
+        np.testing.assert_allclose(actual.covariances_, expected.covariances_, rtol=1e-9, atol=1e-12)
+        return dict(check='fitted mixture weights, means and diagonal covariances', rtol=1e-9, atol=1e-12)
+    if api == 'restoration.unsupervised_wiener':
+        if actual[1].keys() != expected[1].keys():
+            raise AssertionError('Wiener chain keys differ')
+        for key, chain in expected[1].items():
+            np.testing.assert_allclose(actual[1][key], chain, rtol=4e-6, atol=0)
+        return dict(check='restored image and seeded Gibbs chains', rng=options['rng'],
+                    image_rtol=1e-5, image_atol=1e-5, chain_rtol=4e-6, chain_atol=0)
+    if api == 'restoration.calibrate_denoiser':
+        value, reference = actual(image), expected(image)
+        _check_output_structure(value, reference)
+        np.testing.assert_allclose(value, reference, rtol=1e-5, atol=1e-5)
+        return dict(check='returned denoisers on constant and fixture images', rtol=1e-5, atol=1e-5,
+                    scope='same SlimCV denoise_tv_chambolle callback in both arms; application not timed')
+    if api == 'transform.estimate_transform':
+        return dict(check='fitted transform parameters', rtol=1e-10, atol=1e-10)
+    if api == 'measure.regionprops':
+        return dict(check='shared seven-property region and storage comparison')
+    if api in (*MOMENTS_FUNCTIONS, *COORDS_MOMENTS_FUNCTIONS, *DERIVED_MOMENTS_FUNCTIONS,
+               'measure.inertia_tensor', 'measure.inertia_tensor_eigvals'):
+        return dict(check='shared cell-specific moment or inertia error bounds')
+    return dict(check='shared per-API default parity policy', policy='assert_default_parity')
+
+
+def _verify_catalog(api, image, actual, expected, args, original_args, options, reference, directory):
+    evidence = {'status': 'passed'}
+    if api in BMP_CASES:
+        if api == 'io.imsave':
+            # One independent decoder for both encoders. Never give credit for None == None.
+            if actual is not None or expected is not None:
+                raise AssertionError('unexpected imsave return value')
+            actual, expected = (reference.imread(call[0]) for call in (args, original_args))
+        elif api in ('io.imread_collection', 'io.imread_collection_wrapper'):
+            if api == 'io.imread_collection_wrapper':
+                path = str(directory / 'image.bmp')
+                actual, expected = actual(path), expected(path)
+            if len(actual) != 1 or len(expected) != 1:
+                raise AssertionError('expected one BMP in each collection')
+            actual, expected = actual[0], expected[0]
+            evidence['scope'] = 'construction only; collection decoding checked outside timing'
+        for decoded in (actual, expected):
+            np.testing.assert_array_equal(decoded, image, strict=True)
+        evidence.update(check='decoded pixels equal source', format='BMP', shape=list(image.shape),
+                        dtype=image.dtype.name)
+        if api == 'io.imsave':
+            evidence['scope'] = 'BMP encoding and overwrite of separate temporary files; contrast check off'
+    elif api in DESCRIPTOR_WIDTHS:
+        width = DESCRIPTOR_WIDTHS[api]
+        if expected.shape != (image.shape[0],) or expected['data'].shape != (image.shape[0], width):
+            raise AssertionError('incorrect descriptor record count or width')
+        np.testing.assert_array_equal(actual, expected, strict=True)
+        evidence.update(check='exact structured dtype and all record fields', fields=list(expected.dtype.names),
+                        records=len(expected), descriptor_width=width, descriptor_dtype=expected['data'].dtype.name,
+                        file_bytes=Path(args[0]).stat().st_size)
+    elif api in STACK_CASES:
+        wanted = image if api == 'io.pop' else None
+        if actual is not wanted or expected is not wanted:
+            raise AssertionError(f'{api} returned the wrong object')
+        evidence.update(check='LIFO, object identity and stack balance', setup='untimed per batch')
+    elif api == 'graph.cut_normalized':
+        labels, graph = args
+        original_labels, original = original_args
+        np.testing.assert_array_equal(labels, original_labels, strict=True)
+        edges = list(original.edges())
+        if len(graph.edges()) != len(edges):
+            raise AssertionError('RAG edge counts differ')
+        np.testing.assert_allclose([graph[i][j]['weight'] for i, j in edges],
+                                   [original[i][j]['weight'] for i, j in edges], rtol=1e-12, atol=0)
+        assert_default_parity(api, image.dtype, actual, expected)
+        # Do not accept two equally trivial one-region results.
+        if np.unique(expected).size != 2:
+            raise AssertionError('expected two regions in the normalized cut')
+        np.testing.assert_array_equal(expected == expected[0, 0], labels % 4 < 2)
+        evidence.update(check='similarity RAG weights and partition up to label permutation',
+                        nodes=len(original), edges=len(edges), regions=2, rng=options['rng'],
+                        label_dtype=labels.dtype.name, shape=list(labels.shape),
+                        scope='prebuilt per-library RAG; graph construction not timed')
+    elif api == 'measure.ransac':
+        np.testing.assert_array_equal(args[0], original_args[0], strict=True)
+        assert_default_parity(api, image.dtype, actual, expected)
+        np.testing.assert_array_equal(expected[1], np.arange(len(args[0])) % 4 != 0, strict=True)
+        evidence.update(check='line origin, direction up to sign and exact Boolean inliers',
+                        points=len(args[0]), inliers=int(np.count_nonzero(actual[1])), rng=options['rng'],
+                        rtol=1e-10, atol=1e-10)
+    elif api == 'measure.blur_effect':
+        if type(actual) is not type(expected):
+            raise AssertionError('blur scalar type differs')
+        blur_default_error(args[0], actual, expected)
+        evidence.update(check='exact scalar dtype and bits, including NaN', shape=list(expected.shape),
+                        dtype=expected.dtype.name)
+    elif api in VIEW_CHECKS:
+        np.testing.assert_array_equal(actual, expected, strict=True)
+        if (type(actual) is not type(expected) or actual.strides != expected.strides
+                or actual.flags.writeable != expected.flags.writeable):
+            raise AssertionError('view type, strides or writeability differ')
+        # The two calls share their source. A reversed copy can have identical
+        # values and strides without exposing writes to the original array.
+        if not np.shares_memory(actual, args[0]) or actual.ctypes.data != expected.ctypes.data:
+            raise AssertionError('view does not alias the same input location')
+        evidence.update(check='exact shape, dtype, values, input alias, strides and writeability',
+                        dtype=expected.dtype.name, shape=list(expected.shape), strides=list(expected.strides),
+                        writeable=expected.flags.writeable)
+    elif api in MANUAL_CASES:
+        if expected.shape != image.shape[:2] or expected.any():
+            raise AssertionError('unexpected segmentation with no selections')
+        np.testing.assert_array_equal(actual, expected, strict=True)
+        evidence.update(check='exact empty mask shape, dtype and values', shape=list(expected.shape),
+                        reference_dtype=expected.dtype.name, native_dtype=actual.dtype.name,
+                        scope='Agg reference GUI construction versus native empty selection; not interactive')
+    elif api == 'future.fit_segmenter':
+        np.testing.assert_array_equal(actual.data, expected.data, strict=True)
+        np.testing.assert_array_equal(actual.labels, expected.labels, strict=True)
+        evidence.update(check='exact classifier training data and labels')
+    elif api == 'data.file_hash':
+        if actual != expected:
+            raise AssertionError('file hashes differ')
+        evidence.update(check='matching file digest', file_bytes=Path(args[0]).stat().st_size)
+    elif api in NUMERIC_CHECKS:
+        a, e = np.asarray(actual), np.asarray(expected)
+        if a.dtype != e.dtype or a.shape != e.shape:
+            raise AssertionError('output shape or dtype differs')
+        rtol, atol = parity_tolerance(api, image.dtype, image=image, expected=expected)
+        np.testing.assert_allclose(a, e, rtol=rtol, atol=atol, equal_nan=True)
+        evidence.update(check='shape, dtype and numerical values', rtol=float(rtol), atol=float(atol))
+        if api.startswith('restoration.'):
+            evidence['scope'] = 'same SlimCV denoise_tv_chambolle callback in both arms'
+    elif api in PAIRED_CASES or api in EXACT_CHECKS:
+        np.testing.assert_array_equal(actual, expected, strict=True)
+        evidence.update(check='exact shape, dtype and values')
+        if api == 'future.predict_segmenter':
+            evidence['scope'] = 'same custom classifier callback in both arms; not native forest inference'
+    else:
+        evidence.update(_verify_default(api, image, args, options, actual, expected))
+    return evidence
+
+
+def _catalog_call(api, fn, args, options):
+    if api == 'draw.set_color':
+        return lambda: set_color_default_result(fn, args, options)
+    if api in (*PYRAMID_GENERATOR_FUNCTIONS, 'transform.order_angles_golden_ratio'):
+        return lambda: list(fn(*args, **options))
+    return lambda: fn(*args, **options)
+
+
+def measure_catalog_case(api, image, threads, repeat, target_ms):
+    """Prepare one independently scoped pair and check declared results before timing."""
+    if not __debug__:
+        raise RuntimeError('catalog parity checks require Python assertions; run without -O')
+    if api in (*MAX_TREE_PATHS, 'restoration.denoise_tv_bregman') and min(image.shape) < 4:
+        raise ValueError(f'{api} reference requires both spatial axes >= 4')
+    module, name = api.rsplit('.', 1)
+    native = importlib.import_module('slimcv.' + module)
+    reference = importlib.import_module('skimage.' + module)
+    workspace = TemporaryDirectory(prefix='slimcv-bench-') if api in FILE_CASES else nullcontext()
+    with workspace as root:
+        directory = Path(root) if root is not None else None
+        args, original, options = paired_default_calls(api, image, native, reference, directory=directory)
+        if image.dtype.metadata and args and isinstance(args[0], np.ndarray) and not args[0].dtype.metadata:
+            dtype = np.dtype(args[0].dtype, metadata=dict(image.dtype.metadata))
+            args = (args[0].view(dtype), *args[1:])
+            original = (original[0].view(dtype), *original[1:])
+        ref_fn = _catalog_call(api, getattr(reference, name), original, options)
+        nat_fn = _catalog_call(api, getattr(native, name), args, options)
+        context = None
+        if api in STACK_CASES:
+            def context(fn, count):
+                return stack_batch(api, reference if fn is ref_fn else native, image, count)
+        elif api in MANUAL_CASES:
+            def context(fn, count):
+                return figure_batch() if fn is ref_fn else nullcontext()
+
+        def probe(fn):
+            with context(fn, 1) if context else nullcontext():
+                return fn()
+
+        expected = probe(ref_fn)
+        try:
+            actual = probe(nat_fn)
+        except NotImplementedError as exc:
+            raise NativeUnsupported(str(exc)) from exc
+        verification = _verify_catalog(api, image, actual, expected, args, original, options, reference, directory)
+        metadata = dtype_metadata(actual)
+        if image.dtype.metadata and metadata != dtype_metadata(expected):
+            raise AssertionError(f'{api} output metadata differs')
+        del actual, expected
+        if xx.get_num_threads() != threads:
+            raise RuntimeError('SlimCV worker cap changed during preflight')
+        # Sub-microsecond calls need tens of thousands of iterations. Each
+        # result is released immediately; stack fixtures repeat references
+        # to one image. Only GUI fixtures retain figures until batch cleanup.
+        timing = measure(ref_fn, nat_fn, repeat, target_ms, batch_context=context,
+                         max_loops=4 if api in MANUAL_CASES else 100_000)
+        if xx.get_num_threads() != threads:
+            raise RuntimeError('SlimCV worker cap changed during measurement')
+        return {'backend': execution_kind(api), 'verification': verification,
+                'output_dtype_metadata': metadata, **timing}
+
+
 # Limits of the shared square defaults. Fixed family adapters keep their own recipes.
 BOUNDED_DEFAULT_SIZES = {
+    'graph.cut_normalized': (4, 1024),
     'feature.match_descriptors': (1, 256),
     'morphology.thin': (1, 512),
     'morphology.skeletonize': (1, 512),
@@ -115,6 +424,7 @@ def main():
     args = parser.parse_args()
     if min(args.sizes+args.threads+[args.repeat]) < 1:
         parser.error('sizes, threads, and repeat must be positive')
+    os.environ['MPLBACKEND'] = 'Agg'
     # Binary morphology deprecation text is tested separately before timing.
     warnings.filterwarnings('ignore',message=r'`binary_.*` is deprecated since version 0.26',category=FutureWarning)
     try:
@@ -224,7 +534,7 @@ def main():
         ('morphology.medial_axis', 'SciPy distance_transform_edt and NumPy permutation supply distance and tie ordering; C++ owns bounded 2D LUT topology thinning. Tagged arrays and unsupported domains use compatibility.'),
         ('transform.hough_line', 'NumPy supplies default angles, trig tables and distance vector; C++ owns bounded finite-theta checks and Hough voting on Boolean/uint8 images. Tagged arrays and unsupported domains use compatibility.'),
         ('restoration.denoise_bilateral', 'NumPy supplies range/std validation and color/spatial Gaussian LUTs; C++ owns bounded constant-border bilateral accumulation preserving dtype metadata. Out-of-scope domains use compatibility.'),
-        ('measure.regionprops_table', 'C++ owns bounded 2D int32 label bounding-box extraction for default intensity_image=None and properties=(label, bbox). Tagged carriers and unsupported options use compatibility.'),
+        ('measure.regionprops_table', 'C++ owns bounded 1D..4D int32 label bounding-box extraction for default intensity_image=None and properties=(label, bbox). Tagged carriers and unsupported options use compatibility.'),
         ('morphology.isotropic_erosion', 'C++ owns bounded Euclidean distance transform thresholding on Boolean masks. Tagged arrays and unsupported domains use compatibility.'),
         ('morphology.isotropic_dilation', 'C++ owns bounded Euclidean distance transform thresholding on Boolean masks. Tagged arrays and unsupported domains use compatibility.'),
         ('morphology.isotropic_opening', 'C++ owns sequential bounded isotropic erosion/dilation on Boolean masks. Tagged arrays and unsupported domains use compatibility.'),
@@ -392,9 +702,18 @@ def main():
                 module, name = api.rsplit('.', 1)
                 if np.dtype(dtype).name not in native_dtypes(api):
                     continue
+                data = rgb if needs_color_input(api) else gray
+                if api in PAIRED_CASES:
+                    for threads in args.threads:
+                        xx.set_num_threads(threads)
+                        measured = measure_catalog_case(api, data, threads, args.repeat, 15)
+                        results.append({'api': api, 'size': size, 'dtype': data.dtype.name, 'threads': threads,
+                                        'layout': 'dtype-metadata' if args.dtype_metadata else 'standard',
+                                        'max_abs_error': None, **measured})
+                        print(f'{api:24} {size} {data.dtype.name} t={threads}: {measured["speedup"]:.2f}x', flush=True)
+                    continue
                 native = getattr(importlib.import_module('slimcv.'+module), name)
                 reference = getattr(importlib.import_module('skimage.'+module), name)
-                data = rgb if needs_color_input(api) else gray
                 call_args,options = default_call(api,data)
                 if args.dtype_metadata and call_args and isinstance(call_args[0],np.ndarray) and call_args[0].dtype.metadata is None:
                     first=call_args[0].view(np.dtype(call_args[0].dtype,metadata={'units':'linear','source':'benchmark'}))
@@ -570,7 +889,7 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2)+'\n',encoding='utf-8')
     lines = ['# Native function performance versus scikit-image'+(' with dtype metadata' if args.dtype_metadata else ''), '',
-             'Every native public function is checked before timing. Fallback is disabled; '
+             'Selected cases use fixture-specific checks before timing; see JSON for scope and partial checks. Fallback is disabled; '
              'forwarding to scikit-image cannot count as native performance. Reference thread pools use one thread. '
              'Numbers are medians of warmed allocation-inclusive calls on seeded synthetic images. '
              'Identity calls return the input unchanged; metadata calls return small values/arrays without processing pixels. '

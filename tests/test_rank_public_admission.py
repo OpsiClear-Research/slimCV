@@ -90,6 +90,20 @@ def test_public_rank(name, workers):
         np.testing.assert_allclose(actual,getattr(reference,name)(image,footprint,**kwargs),rtol=1e-14,atol=1e-15)
 
 
+@pytest.mark.parametrize("ndim,name", [
+    (ndim, name) for ndim in (3, 4) for name in EXPECTED
+    if ndim == 4 or name.endswith(("percentile", "_bilateral")) or name == "windowed_histogram"
+])
+def test_extended_admission_preserves_singleton_axes(ndim, name):
+    image, footprint = rank_fixture()
+    leading = (1,) * (ndim - 2)
+    image = image.reshape(leading + image.shape)
+    footprint = footprint.reshape(leading + footprint.shape)
+    shape = image.shape + ((6,) if name == "windowed_histogram" else ())
+    actual = getattr(rank, name)(image, footprint, **rank_args(name))
+    np.testing.assert_allclose(actual, np.asarray(EXPECTED[name]).reshape(shape), rtol=1e-14, atol=1e-15)
+
+
 def test_native_rank_namespaces():
     assert set(rank.__all__) == set(EXPECTED)
     assert len(generic.__all__) == 19 and len(bilateral.__all__) == 3
