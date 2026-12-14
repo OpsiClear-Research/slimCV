@@ -1,8 +1,42 @@
 {
   "name": "slimcv-cuda",
-  "description": "Gaussian CUDA execution, memory safety and residency measurements; requires a real CUDA build and GPU.",
+  "description": "Packed-mask refinement, resident mask and Gaussian execution, memory safety and residency measurements; requires a real CUDA build and GPU.",
   "repo_root": ".",
   "checks": [
+    {
+      "name": "mask-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_mask_equiv.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 6
+    },
+    {
+      "name": "masks-cuda",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "formal/verify_masks.py",
+        "--backend",
+        "cuda",
+        "--receipt",
+        "build/verify-receipts/masks-cuda.json"
+      ]
+    },
+    {
+      "name": "masks-cuda-evidence",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "tools/verify_release_receipts.py",
+        "--mask-receipt",
+        "build/verify-receipts/masks-cuda.json",
+        "--require-cuda",
+        "--check-fingerprint"
+      ]
+    },
     {
       "name": "gaussian-cuda",
       "kind": "boundary",
@@ -39,7 +73,8 @@
         "-m",
         "pytest",
         "-q",
-        "tests/test_pipeline_gpu.py"
+        "tests/test_pipeline_gpu.py",
+        "tests/test_verify_masks.py::test_cuda_resident_masks"
       ],
       "env": {
         "SLIMCV_PIPELINE_BACKEND": "cuda"

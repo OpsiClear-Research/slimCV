@@ -183,6 +183,29 @@ def test_parallel_images_and_skinny_shapes(dtype,shape):
     check(sample(dtype,shape),sigma=.75,mode='reflect')
 
 
+@pytest.mark.parametrize("shape,mode,special", [
+    ((1, 64), "nearest", False),
+    ((3, 67), "mirror", False),
+    ((8, 511), "wrap", False),
+    ((13, 513), "reflect", False),
+    ((17, 521), "nearest", True),
+    ((257, 1025), "nearest", False),
+])
+def test_nine_tap_uniform_image_matches_independent_passes(shape, mode, special):
+    image = sample(np.float32, shape)
+    image[::2, 1::17] = 2.**96
+    image[::2, 3::17] = -2.**96
+    image[:, 6:15] = -0.
+    image[:, 10] = -2.**-149
+    if special:
+        image.view(np.uint32)[-1, -3::2] = [0x7fc12345, 0xffc54321]
+    # Separate axes retain the full-plane traversal. Compare bits, including
+    # signed zeros at the borders and NaN payloads in the last partial tile.
+    expected = xx.filters.gaussian(image, sigma=(1., 1.), mode=mode)
+    actual = xx.filters.gaussian(image, sigma=1., mode=mode)
+    np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
+
+
 @pytest.mark.parametrize("sigma", [.5, 1., 1.5, 2.])
 @pytest.mark.parametrize("mode,pad", [("nearest", "edge"), ("reflect", "symmetric")])
 def test_precise_gaussian_cancellation_and_signed_tails(monkeypatch, sigma, mode, pad):

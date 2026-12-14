@@ -720,22 +720,30 @@ struct GaussianRefill {
     }
 #endif
 
-    Gaussian8 next(std::size_t x, const Row& src) {
-        const auto v = _mm256_loadu_ps(src.input+x);
+    Gaussian8 widen8(__m128 lo, __m128 hi, double* a, double* b) {
+        const auto v = _mm256_set_m128(hi,lo);
         const auto bits = _mm256_and_si256(_mm256_castps_si256(v),_mm256_set1_epi32(0x7fffffff));
         largest = _mm256_max_epi32(largest,bits);
-        const auto lo = _mm256_castps256_ps128(v), hi = _mm256_extractf128_ps(v,1);
 #ifdef _MSC_VER
         observe(lo);
         observe(hi);
 #endif
         const Gaussian8 pair{_mm256_cvtps_pd(lo),_mm256_cvtps_pd(hi)};
-        _mm256_store_pd(src.row+x,pair.lo);
-        _mm256_store_pd(src.row+x+4,pair.hi);
+        _mm256_store_pd(a,pair.lo);
+        _mm256_store_pd(b,pair.hi);
         return pair;
     }
 
-    Gaussian8 next(std::size_t x) { return next(x,first); }
+    Gaussian8 next(std::size_t x) {
+        const auto v = _mm256_loadu_ps(first.input+x);
+        return widen8(_mm256_castps256_ps128(v),_mm256_extractf128_ps(v,1),first.row+x,first.row+x+4);
+    }
+
+    // Classify the two entering rows together. Only keep the four columns
+    // being folded live alongside the weights and the shared interior taps.
+    Gaussian8 next_pair(std::size_t x) {
+        return widen8(_mm_loadu_ps(first.input+x),_mm_loadu_ps(second.input+x),first.row+x,second.row+x);
+    }
 
     bool finish(std::size_t x, std::size_t width) {
         const auto special = _mm256_cmpgt_epi32(largest,_mm256_set1_epi32(0x7f7fffff));
@@ -775,6 +783,36 @@ void gaussian_folded(Sources src, Output* out, std::size_t n, const double* kern
                      std::size_t r, GaussianRefill* refill = nullptr) {
     const auto wc = _mm256_set1_pd(kernel[r]), w0 = _mm256_set1_pd(kernel[0]);
     const auto* center = src[r];
+    if constexpr (std::is_same_v<Output,float>) {
+        // Columns of the rounded row: advancing four lanes turns the old
+        // center and three right taps into the next four left taps. Each
+        // shifted vector is loaded once, with no lane permutations.
+        if (r == 4) {
+            if (!n) return;
+            const auto w1 = _mm256_set1_pd(kernel[1]), w2 = _mm256_set1_pd(kernel[2]);
+            const auto w3 = _mm256_set1_pd(kernel[3]);
+            auto l0 = load4(src[0]), l1 = load4(src[1]), l2 = load4(src[2]), l3 = load4(src[3]);
+            auto mid = load4(center);
+            const auto step = [&](std::size_t x) {
+                auto sum = _mm256_add_pd(_mm256_setzero_pd(),_mm256_mul_pd(mid,wc));
+                const auto next = load4(src[8]+x);
+                sum = _mm256_add_pd(sum,_mm256_mul_pd(_mm256_add_pd(l0,next),w0));
+                const auto r1 = load4(src[7]+x);
+                sum = _mm256_add_pd(sum,_mm256_mul_pd(_mm256_add_pd(l1,r1),w1));
+                const auto r2 = load4(src[6]+x);
+                sum = _mm256_add_pd(sum,_mm256_mul_pd(_mm256_add_pd(l2,r2),w2));
+                const auto r3 = load4(src[5]+x);
+                sum = _mm256_add_pd(sum,_mm256_mul_pd(_mm256_add_pd(l3,r3),w3));
+                store4(out+x,sum);
+                l0 = mid; l1 = r3; l2 = r2; l3 = r1; mid = next;
+            };
+            for (std::size_t x = 0; x < n; x += 8) {
+                step(x);
+                step(x+4);
+            }
+            return;
+        }
+    }
     const auto start = [&](std::size_t x) {
         Gaussian8 sum{_mm256_add_pd(_mm256_setzero_pd(),_mm256_mul_pd(load4(center+x),wc)),
                       _mm256_add_pd(_mm256_setzero_pd(),_mm256_mul_pd(load4(center+x+4),wc))};
@@ -847,10 +885,9 @@ void gaussian_vertical_pair(double* const* src, std::size_t n, const double* ker
         gaussian_store(src[0]+x,a,&refill);
         gaussian_store(src[1]+x,b,&refill);
     };
-    for (std::size_t x = 0; x < n; x += 8) {
-        const auto row8 = refill.next(x), row9 = refill.next(x,refill.second);
-        fold(x,row8.lo,row9.lo);
-        fold(x+4,row8.hi,row9.hi);
+    for (std::size_t x = 0; x < n; x += 4) {
+        const auto rows = refill.next_pair(x);
+        fold(x,rows.lo,rows.hi);
     }
 }
 

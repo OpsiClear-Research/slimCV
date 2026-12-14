@@ -21,12 +21,24 @@ def test_gaussian_kernelverify_evidence(capsys):
     assert all(statuses[name] == "caught" for name in GAUSSIAN_CONTROLS)
 
 
-def test_gaussian_gpu_cache_missing_precision_fails_despite_caught_controls(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def gpu(tmp_path, monkeypatch):
     for name in ("simd_avx2.cpp", "image.cpp", "pipeline_image.cpp", "pipeline_gpu.cpp"):
         shutil.copyfile(gaussian.SRC / name, tmp_path / name)
-    gpu = tmp_path / "pipeline_gpu.cpp"
-    gpu.write_text(gpu.read_text(encoding="utf-8").replace("a.precision == b.precision &&", ""), encoding="utf-8")
     monkeypatch.setattr(gaussian, "SRC", tmp_path)
+    return tmp_path / "pipeline_gpu.cpp"
+
+
+def test_gaussian_rejects_cache_bypassing_shared_predicate(gpu):
+    source = gpu.read_text(encoding="utf-8").replace(
+        "path.end(), stored, same", "path.end(), stored, [](auto a, auto b) { return a.op == b.op; }")
+    gpu.write_text(source, encoding="utf-8")
+    with pytest.raises(llvm_ir.IRError, match="std::equal"):
+        gaussian.harness()
+
+
+def test_gaussian_gpu_cache_missing_precision_fails_despite_caught_controls(gpu, capsys):
+    gpu.write_text(gpu.read_text(encoding="utf-8").replace("a.precision == b.precision &&", ""), encoding="utf-8")
     result = gaussian.main(["--json"])
     payload = json.loads(capsys.readouterr().out)
     assert result != 0 and payload["passed"] is False

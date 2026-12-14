@@ -186,6 +186,7 @@ def test_formal_requires_executed_suites_and_pins(path, invalid):
 
 def _current_formal_receipt():
     from formal.run_formal import verify_source_pins
+    from formal.smt.checks import MASK_CONTROLS, MASK_PROOFS
     from formal.smt.gaussian_checks import GAUSSIAN_CONTROLS, GAUSSIAN_PROOFS
 
     receipt = _formal_receipt()
@@ -199,12 +200,14 @@ def _current_formal_receipt():
         ]}
         for name in ("verify_resize_cast.py", "verify_fft_angle.py", "verify_simd_equiv.py")
     ]
-    checks = [{"name": n, "kind": "positive", "status": "PROVED", "detail": "proof"}
-              for n in sorted(GAUSSIAN_PROOFS)]
-    checks.extend({"name": n, "kind": "negative", "status": "CAUGHT", "detail": "counterexample"}
-                  for n in sorted(GAUSSIAN_CONTROLS))
-    smt["scripts"].append({"script": "verify_gaussian_equiv.py", "exit_code": 0, "passed": True, "checks": checks})
-    smt["caught_negative_controls"] = 3 + len(GAUSSIAN_CONTROLS)
+    for name, proofs, controls in (("gaussian", GAUSSIAN_PROOFS, GAUSSIAN_CONTROLS),
+                                   ("mask", MASK_PROOFS, MASK_CONTROLS)):
+        checks = [{"name": n, "kind": "positive", "status": "PROVED", "detail": "proof"}
+                  for n in sorted(proofs)]
+        checks.extend({"name": n, "kind": "negative", "status": "CAUGHT", "detail": "counterexample"}
+                      for n in sorted(controls))
+        smt["scripts"].append({"script": f"verify_{name}_equiv.py", "exit_code": 0, "passed": True, "checks": checks})
+    smt["caught_negative_controls"] = 3 + len(GAUSSIAN_CONTROLS) + len(MASK_CONTROLS)
     return receipt
 
 
@@ -217,14 +220,16 @@ def test_current_formal_requires_all_pinned_slices():
         vrr.validate_formal_receipt(receipt)
 
 
+@pytest.mark.parametrize("suite", ["gaussian", "mask"])
 @pytest.mark.parametrize("defect", ["missing_script", "no_proof", "no_control", "timeout", "wrong_count"])
-def test_current_formal_rejects_incomplete_gaussian_proofs(defect):
+def test_current_formal_rejects_incomplete_named_proofs(suite, defect):
     receipt = _current_formal_receipt()
     smt = receipt["suites"]["smt"]
-    checks = smt["scripts"][-1]["checks"]
+    script = next(s for s in smt["scripts"] if s["script"] == f"verify_{suite}_equiv.py")
+    checks = script["checks"]
     if defect == "missing_script":
-        smt["scripts"].pop()
-        smt["caught_negative_controls"] = 3
+        smt["scripts"].remove(script)
+        smt["caught_negative_controls"] -= sum(row["kind"] == "negative" for row in checks)
     elif defect == "no_proof":
         checks.pop(0)
     elif defect == "no_control":

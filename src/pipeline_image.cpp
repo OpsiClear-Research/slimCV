@@ -18,6 +18,7 @@
 #include "pipeline_fast_gaussian.hpp"
 #include "pipeline_fp.hpp"
 #include "pipeline_gaussian.hpp"
+#include "pipeline_gpu_detail.hpp"
 #include "pipeline_rgb_rows.hpp"
 #ifdef SLIMCV_AVX2
 #include "simd.hpp"
@@ -773,6 +774,7 @@ struct Program {
     size_t count = 0, trained = 0;
     Trials host, device;
     cost::DeviceCost device_cost;
+    std::vector<Ops> device_branches; // references the immutable chains, not caller descriptors
     double device_setup_us = 0;
     size_t retry_device = 0;
     std::atomic<DeviceProbe> probe_cuda{DeviceProbe::cpu};
@@ -1095,10 +1097,12 @@ struct Program {
         // DMA cannot remove the host traffic of a simple streaming pass.
         // Keep cold and tiny calls entirely independent of the CUDA runtime.
         if (cuda_build && ctx.device == Device::automatic && ctx.standard_fp && !ctx.inplace && !strided &&
-            n >= min_tuned_pixels && chains.size() == 1 && passes &&
-            ((halo && v.rank() >= 2) || total_ops > streams)) {
-            const auto& output = chains.front().output;
-            device_cost = cost::device_cost(v.dtype, output.dtype, bytes(v), bytes(output), total_ops*n, passes);
+            n >= min_tuned_pixels && passes && ((halo && v.rank() >= 2) || total_ops > streams) &&
+            std::none_of(branches.begin(), branches.end(), [](Ops ops) { return ops.empty(); }))
+            device_cost = backend::gpu_cost(v, branches);
+        if ((ctx.cuda || device_cost) && chains.size() > 1) {
+            device_branches.reserve(chains.size());
+            for (const auto& chain : chains) device_branches.emplace_back(chain.ops);
         }
         single_stage = chains.size() == 1 && passes == 1 && (!halo || v.rank() <= 2);
         fast_direct = single_stage && halo &&
@@ -1967,7 +1971,7 @@ struct Report {
     double micros = 0;
     bool direct_timing = false;
     int workers = 1;
-    size_t cuda_payload = 0;
+    size_t cuda_payload = 0, cuda_transfer = 0, cuda_prefix = 0;
     double cuda_estimate = 0, cuda_setup = 0;
     unsigned gaussian_modes = 0;
 };
@@ -2132,8 +2136,8 @@ struct ImageEngine::State {
         ctx.alignment = size_t{1} << std::min(6, std::countr_zero(addresses));
         // The rounded Gaussian radius is itself part of the compiled layout.
         if (!ctx.standard_fp) return std::make_shared<Program>(v, branches, ctx, strides, vector);
-        if (ctx.device == Device::cuda && !strides && !ctx.inplace && branches.size() == 1 &&
-            !branches.front().empty())
+        if (ctx.device == Device::cuda && !strides && !ctx.inplace &&
+            std::none_of(branches.begin(), branches.end(), [](Ops ops) { return ops.empty(); }))
             ctx.cuda = backend::gpu_supports(v, branches.front());
         const auto lookup = [&]() -> std::shared_ptr<Program> {
             const auto found = std::find_if(recent.begin(), recent.end(),
@@ -2174,8 +2178,11 @@ struct ImageEngine::State {
         const auto choice = p.choose(mutex, accelerated);
         auto plan = p.candidates[choice].schedule;
         const auto start = Clock::now();
+        backend::GpuGroupStats group;
         if (plan.cuda) plan.workers = p.context.limit;
-        const bool gpu = plan.cuda && backend::gpu_run(input, p.chains.front().ops, outputs.front(), &plan.workers);
+        const bool gpu = plan.cuda && (p.device_branches.empty()
+            ? backend::gpu_run(input, p.chains.front().ops, outputs.front(), &plan.workers)
+            : backend::gpu_run_group(input, p.device_branches, outputs, plan.workers, group));
         const bool fallback = !gpu && (plan.cuda || p.context.device == Device::cuda);
         if (plan.cuda && !gpu) {
             if (accelerated) {
@@ -2231,8 +2238,16 @@ struct ImageEngine::State {
         last.gaussian_modes = p.gaussian_modes;
         if (p.device_cost) {
             last.cuda_payload = p.device_cost.payload;
+            last.cuda_transfer = p.device_cost.transfer;
             last.cuda_estimate = device_history.estimate(p.device_cost);
             if (accelerated) last.cuda_setup = p.device_setup_us;
+        }
+        if (gpu && !p.device_branches.empty()) {
+            last.shared_read = false; // not the CPU's single-pass expression loop
+            last.passes = group.launches;
+            last.cuda_payload = group.payload;
+            last.cuda_transfer = group.transfer;
+            last.cuda_prefix = group.prefix;
         }
         if (path.has(CpuPath::rgb_rows) || path.has(CpuPath::gaussian_rows)) last.passes = 1;
         if (!guarded && !fallback && !pressure && (!plan.volume || path.has(CpuPath::volume))) {
@@ -2473,8 +2488,10 @@ std::string ImageEngine::explain() const {
         << " samples=" << r.samples << " mean_us=" << r.micros;
     if (r.workers != plan.workers) out << " requested_team=" << plan.workers;
     if (r.cuda_payload) {
-        out << " cuda_payload_bytes=" << r.cuda_payload << " cuda_estimate_us=" << r.cuda_estimate;
+        out << " cuda_payload_bytes=" << r.cuda_payload << " cuda_transfer_bytes=" << r.cuda_transfer;
+        if (r.cuda_estimate) out << " cuda_estimate_us=" << r.cuda_estimate;
         if (r.cuda_setup) out << " cuda_probe_setup_us=" << r.cuda_setup;
+        if (r.cuda_prefix) out << " cuda_prefix_stages=" << r.cuda_prefix;
     }
     if (r.input.rank() != 2) out << " rank=" << r.input.rank();
     if (r.branches > 1) out << " horizontal=" << r.branches;

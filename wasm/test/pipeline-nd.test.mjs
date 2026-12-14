@@ -293,6 +293,42 @@ test('heap Gaussian keeps tap order and float32 pass rounding at strip edges and
   } finally { input.dispose(); out.dispose(); }
 });
 
+test('precise Gaussian matches scalar strips across SIMD windows, seams and incomplete row groups', () => {
+  for (const [h, w, sigma, mode] of [
+    [5, 66, 0.5, 'nearest'], [18, 515, 1, 'reflect'], [19, 271, 2, 'nearest'], [35, 259, 4, 'reflect'],
+  ]) {
+    const p = sdk.pipeline(), plan = p.compile(p.gaussian(p.input(), sigma, mode, 4, 'precise'));
+    p.dispose();
+    try {
+      const image = NDArray.zeros([h, w], 'float32'), data = image.data;
+      for (let i = 0; i < data.length; ++i) data[i] = ((i * 197) % 541 - 270) / 71;
+      // The small middle row must disappear between the two large terms,
+      // including when these columns straddle a horizontal strip boundary.
+      const mid = Math.floor(h / 2) * w + Math.min(252, w - 12);
+      data.fill(2 ** 70, mid - w, mid - w + 12);
+      data.fill(1, mid, mid + 12);
+      data.fill(-(2 ** 70), mid + w, mid + w + 12);
+      const actual = plan.run(image).data;
+      // Keep real neighbors on both sides, but stay below the SIMD width
+      // cutoff even at radius 16. The scalar SDK uses identical kernel bits.
+      const radius = 4 * sigma;
+      for (let x = 0; x < w; x += 31) {
+        const stop = Math.min(x + 31, w), left = Math.max(0, x - radius);
+        const width = Math.min(w, stop + radius) - left;
+        const strip = NDArray.zeros([h, width], 'float32');
+        for (let y = 0; y < h; ++y)
+          strip.data.set(data.subarray(y * w + left, y * w + left + width), y * width);
+        const expected = plan.run(strip).data;
+        for (let y = 0; y < h; ++y) {
+          const offset = y * width - left;
+          assert.deepEqual(actual.subarray(y * w + x, y * w + stop), expected.subarray(offset + x, offset + stop),
+            `${mode} sigma=${sigma} at row ${y}, columns ${x}..${stop - 1}`);
+        }
+      }
+    } finally { plan.dispose(); }
+  }
+});
+
 test('catalog profiles distinguish equal-volume layouts and recheck vector arguments and paired arrays', () => {
   const p = sdk.pipeline(), x = p.input(), y = p.input(), sigma = p.input(), target = p.input(), scales = p.input();
   const plan = p.compile(p.call(sdk.metrics.mean_squared_error, x, y), p.call(sdk.filters.gaussian, x, { sigma }),

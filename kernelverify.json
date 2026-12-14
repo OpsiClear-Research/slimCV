@@ -1,6 +1,6 @@
 {
   "name": "slimcv",
-  "description": "Gaussian worker, ring and shared-branch invariants, SIMD refinement, numerical checks and calibrated CPU benchmarks.",
+  "description": "Gaussian and branch invariants, SIMD and packed-mask refinement, numerical checks and calibrated CPU benchmarks.",
   "repo_root": ".",
   "lean_axioms_file": "formal/lean/SlimCVProofs/AxiomsCheck.lean",
   "lean_theorems": [
@@ -204,6 +204,76 @@
       "command": [
         "{bin}/kv_slim_simd",
         "--boundary"
+      ]
+    },
+    {
+      "name": "mask-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_mask_equiv.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 6
+    },
+    {
+      "name": "mask-boundaries",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_verify_masks.py"
+      ]
+    },
+    {
+      "name": "masks-cpu",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "formal/verify_masks.py",
+        "--backend",
+        "cpu",
+        "--receipt",
+        "build/verify-receipts/masks-cpu.json"
+      ]
+    },
+    {
+      "name": "masks-cpu-evidence",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "tools/verify_release_receipts.py",
+        "--mask-receipt",
+        "build/verify-receipts/masks-cpu.json",
+        "--check-fingerprint"
+      ]
+    },
+    {
+      "name": "masks-scalar",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "formal/verify_masks.py",
+        "--backend",
+        "cpu",
+        "--receipt",
+        "build/verify-receipts/masks-scalar.json"
+      ],
+      "env": {
+        "SLIMCV_DISABLE_SIMD": "1"
+      }
+    },
+    {
+      "name": "masks-scalar-evidence",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "tools/verify_release_receipts.py",
+        "--mask-receipt",
+        "build/verify-receipts/masks-scalar.json",
+        "--check-fingerprint"
       ]
     },
     {

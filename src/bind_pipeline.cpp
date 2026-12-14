@@ -656,6 +656,11 @@ DeviceImage upload_image(nb::handle value, bool rgb) {
     return DeviceImage::upload(view);
 }
 
+slimcv::DihedralOp device_orientation(int tag) {
+    if (tag < 1 || tag > 8) throw nb::value_error("EXIF orientation must be in 1..8");
+    return static_cast<slimcv::DihedralOp>(tag);
+}
+
 struct DeviceShape {
     Py_ssize_t dims[max_spatial_rank+1];
     int rank;
@@ -1225,6 +1230,19 @@ void bind_pipeline(nb::module_& m) {
         .def_prop_ro("dtype", [](const DeviceImage& image) { return numpy_type(image.layout().dtype); })
         .def_prop_ro("channels", [](const DeviceImage& image) { return image.layout().channels; })
         .def_prop_ro("device", &DeviceImage::device)
+        .def("orient", [](const DeviceImage& image, int orientation) {
+            const auto op = device_orientation(orientation);
+            nb::gil_scoped_release release;
+            return image.orient(op);
+        }, nb::arg("orientation"), "Apply EXIF orientation 1..8 to each spatial plane on CUDA, preserving pixel bits.")
+        .def("crop", [](const DeviceImage& image, std::size_t top, std::size_t left, std::size_t height,
+                        std::size_t width, int orientation) {
+            const auto op = device_orientation(orientation);
+            nb::gil_scoped_release release;
+            return image.crop(top, left, height, width, op);
+        }, nb::arg("top"), nb::arg("left"), nb::arg("height"), nb::arg("width"),
+           nb::kw_only(), nb::arg("orientation") = 1,
+           "Crop a nonempty, in-bounds rectangle on the last two spatial axes, then orient it on CUDA.")
         .def("download", &download_image, "Copy the image to an independent NumPy array.");
     nb::class_<Node>(m, "Node", nb::is_final(), "A value in one Pipeline.");
     auto plan_type = nb::class_<BoundPlan>(m, "Plan", nb::is_final(), nb::is_weak_referenceable(),

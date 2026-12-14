@@ -1,5 +1,6 @@
 #include "slimcv/pipeline_gpu.hpp"
 #include "../src/image_gaussian.hpp"
+#include "../src/pipeline_gpu_detail.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -449,11 +450,13 @@ void resident_images(bool available) {
     int refusals = 0;
     try { (void)DeviceImage::upload(input); } catch (const std::runtime_error&) { ++refusals; }
     try { (void)source.run(blur); } catch (const std::runtime_error&) { ++refusals; }
+    try { (void)source.crop(1, 2, 5, 7); } catch (const std::runtime_error&) { ++refusals; }
+    try { (void)source.orient(DihedralOp::identity); } catch (const std::runtime_error&) { ++refusals; }
     try { result.download_into(output); } catch (const std::runtime_error&) { ++refusals; }
     CUgraph graph;
     size_t nodes = 0;
     require(cuStreamEndCapture(CU_STREAM_PER_THREAD, &graph) == CUDA_SUCCESS &&
-            cuGraphGetNodes(graph, nullptr, &nodes) == CUDA_SUCCESS && nodes == 1 && refusals == 3 &&
+            cuGraphGetNodes(graph, nullptr, &nodes) == CUDA_SUCCESS && nodes == 1 && refusals == 5 &&
             std::all_of(pixels.begin(), pixels.end(), [](float x) { return x == -3; }),
             "resident operation altered a caller capture or wrote an output");
     require(cuGraphDestroy(graph) == CUDA_SUCCESS && cuMemFree(word) == CUDA_SUCCESS &&
@@ -462,6 +465,152 @@ void resident_images(bool available) {
 #endif
     source.run(blur).download_into(output);
     require(!std::memcmp(pixels.data(), expected.data(), output.size()), "resident image could not resume after decline");
+}
+
+template<class T>
+void resident_planes(size_t channels, DType type = dtype<T>) {
+    constexpr size_t planes = 6, h = 13, w = 37, rows = 10, cols = 33;
+    constexpr std::array<size_t, 4> shape{2, 3, h, w};
+    auto src = data<T>(planes*h*w*channels);
+    const auto first = (2*w+3)*channels;
+    if constexpr (std::is_same_v<T, double>) {
+        src[first] = std::bit_cast<double>(UINT64_C(0x7ff00000000041ab));
+        src[first+1] = -0.0;
+    } else if constexpr (std::is_same_v<T, float>) {
+        src[first] = std::bit_cast<float>(UINT32_C(0x7fc12345));
+        src[first+1] = -0.0f;
+    } else {
+        src[first] = 254; // including noncanonical true bytes
+        src[first+1] = 0;
+    }
+    const auto view = View::from_shape(src.data(), shape, type, channels);
+    const auto uploaded = DeviceImage::upload(view);
+    const size_t plane = rows*cols*channels;
+    std::vector<T> cropped(plane*planes), expected(plane*planes);
+    for (size_t z = 0; z < planes; ++z)
+        for (size_t y = 0; y < rows; ++y)
+            std::copy_n(src.data()+z*h*w*channels+first+y*w*channels, cols*channels,
+                        cropped.data()+z*plane+y*cols*channels);
+    for (int tag = 1; tag <= 8; ++tag) {
+        const auto op = static_cast<DihedralOp>(tag);
+        for (size_t z = 0; z < planes; ++z)
+            orient_2d_into(cropped.data()+z*plane, expected.data()+z*plane, rows, cols, channels*sizeof(T), op);
+        const auto result = uploaded.crop(2, 3, rows, cols, op);
+        const auto layout = result.layout();
+        auto target = std::array<size_t, 4>{2, 3, rows, cols};
+        if (tag >= 5) std::swap(target[2], target[3]);
+        require(layout.rank() == 4 && layout.shape() == target && layout.dtype == type && layout.channels == channels,
+                "resident orientation changed an outer extent, dtype or channel axis");
+        require(!std::memcmp(result.download().data(), expected.data(), expected.size()*sizeof(T)),
+                "resident crop/EXIF mapping changed pixel bits or crossed planes");
+    }
+    const auto roundtrip = uploaded.orient(DihedralOp::rotate_90_cw).orient(DihedralOp::rotate_270_cw);
+    require(!std::memcmp(roundtrip.download().data(), src.data(), src.size()*sizeof(T)) &&
+            !std::memcmp(uploaded.download().data(), src.data(), src.size()*sizeof(T)),
+            "resident quarter turns were not inverse or mutated the source");
+}
+
+void grouped_transfers() {
+    constexpr size_t h = 13, w = 35, n = h*w;
+    auto src = data<float>(n);
+    const View input{src.data(), h, w, 1, DType::f32};
+    const auto smooth = gaussian(src.data(), h, w, 0.75, Border::reflect);
+    const auto edge = gradient(smooth.data(), std::array{h, w}, EdgeFilter::scharr);
+    const auto threshold = double(edge[n/2]);
+    const std::vector<double> promoted(smooth.begin(), smooth.end());
+    const auto precise = gaussian(promoted.data(), h, w, 1.125);
+    const Transform blur{Op::gaussian, 0.75, Border::reflect};
+    const Transform mask[] = {blur, {Op::scharr}, {Op::greater, threshold}};
+    const Transform wide[] = {blur, {Op::cast_f64}, {Op::gaussian, 1.125}};
+    const Transform flip[] = {blur, {Op::invert}};
+    using Ops = std::span<const Transform>;
+    const Ops paths[]{mask, wide, flip};
+    std::vector<U8> binary(n+2, 91);
+    std::vector<double> doubles(n+2, 91);
+    std::vector<float> inverse(n+2, 91);
+    void* outputs[]{binary.data()+1, doubles.data()+1, inverse.data()+1};
+    const auto estimate = gpu_cost(input, paths);
+    GpuGroupStats stats;
+    int workers = 2;
+    require(gpu_run_group(input, paths, outputs, workers, stats), "multi-output CUDA submission failed");
+    require(stats.prefix == 1 && stats.payload == 16*n+(n+7)/8 && stats.payload == estimate.payload &&
+            estimate.transfer == 16*n+(n+255)/256*32 && stats.transfer >= estimate.transfer,
+            "CUDA group did not share the upload or included the intermediate blur in the transfer");
+    require(!std::memcmp(doubles.data()+1, precise.data(), n*sizeof(double)) &&
+            binary.front() == 91 && binary.back() == 91 && doubles.front() == 91 && doubles.back() == 91 &&
+            inverse.front() == 91 && inverse.back() == 91, "CUDA branch workspace or output boundary corrupted");
+    for (size_t i = 0; i < n; ++i)
+        require(binary[i+1] == (edge[i] > threshold) && inverse[i+1] == 1.0f-smooth[i],
+                "packed mask or rounded branch inherited another output's layout");
+
+    // In a private prefix NaNs can be consumed by masks. They cannot be
+    // published as floating values, even when a later output is clean.
+    const Transform bad[] = {blur, {Op::add, std::numeric_limits<double>::quiet_NaN()}};
+    const Ops rejected[]{mask, bad, flip};
+    std::fill(binary.begin(), binary.end(), 91);
+    std::fill(inverse.begin(), inverse.end(), 91);
+    std::vector<float> nan(n, 91);
+    void* targets[]{binary.data()+1, nan.data(), inverse.data()+1};
+    workers = 3;
+    require(!gpu_run_group(input, rejected, targets, workers, stats) && workers == 3 &&
+            std::all_of(binary.begin(), binary.end(), [](U8 x) { return x == 91; }) &&
+            std::all_of(nan.begin(), nan.end(), [](float x) { return x == 91; }) &&
+            std::all_of(inverse.begin(), inverse.end(), [](float x) { return x == 91; }),
+            "CUDA decline published a clean sibling or reset its status between floating outputs");
+    if (forced()) {
+        ImageEngine engine;
+        engine.run_horizontal_into(input, rejected, targets);
+        require(engine.explain().find("backend=cpu") != std::string::npos &&
+                engine.explain().find("cuda fallback") != std::string::npos &&
+                std::all_of(nan.begin(), nan.end(), [](float x) { return std::isnan(x); }),
+                "forced CUDA fan-out did not fall back as one group");
+        engine.run_horizontal_into(input, paths, outputs);
+        require(engine.explain().find("backend=cuda") != std::string::npos &&
+                engine.explain().find("cuda_prefix_stages=1") != std::string::npos &&
+                !std::memcmp(doubles.data()+1, precise.data(), n*sizeof(double)),
+                "failed fan-out poisoned the following CUDA submission");
+    }
+
+    // Repartition the same flat bytecode at a different branch boundary.
+    // A cache key consisting only of concatenated transforms is ambiguous.
+    const Transform ops[] = {{Op::invert}, {Op::add, 0.125}, {Op::scale, 0.5}};
+    for (const size_t cut : {1u, 2u, 1u}) {
+        const Ops split[]{Ops(ops).first(cut), Ops(ops).subspan(cut)};
+        void* out[]{inverse.data()+1, nan.data()};
+        require(gpu_run_group(input, split, out, workers, stats), "repartitioned CUDA group failed");
+        for (size_t i = 0; i < n; ++i) {
+            const float x = 1.0f-src[i];
+            require(inverse[i+1] == (cut == 1 ? x : float(double(x)+0.125)) &&
+                    nan[i] == (cut == 1 ? float(double(src[i])+0.125) : src[i])*0.5f,
+                    "CUDA cached a different branch partition");
+        }
+    }
+}
+
+void narrow_group_masks() {
+    // Each stencil ballot pads its own row. A three-pixel row is cheaper
+    // uncompressed; a five-pixel row is still cheaper as a word.
+    for (const size_t w : {3u, 5u, 33u}) {
+        constexpr size_t h = 39;
+        const size_t n = h*w;
+        const auto src = data<U8>(n);
+        const View input{src.data(), h, w, 1, DType::u8};
+        std::vector<U8> inverse(n), a(n), b(n);
+        invert_into(src.data(), inverse.data(), h, w);
+        const auto edge = sobel(inverse.data(), std::array{h, w});
+        const auto threshold = edge[n/2];
+        const Transform tiled[] = {{Op::invert}, {Op::sobel}, {Op::greater, threshold}};
+        const Transform linear[] = {{Op::greater, 127}};
+        const std::span<const Transform> paths[]{tiled, linear};
+        void* out[]{a.data(), b.data()};
+        const auto expected = n+std::min(n, h*((w+31)/32)*4)+(n+255)/256*32;
+        GpuGroupStats stats;
+        int workers = 1;
+        require(gpu_cost(input, paths).transfer == expected && gpu_run_group(input, paths, out, workers, stats) &&
+                stats.prefix == 0 && stats.transfer == expected, "CUDA mask transfer and dispatch costs disagree");
+        for (size_t i = 0; i < n; ++i)
+            require(a[i] == (edge[i] > threshold) && b[i] == (src[i] > 127), "CUDA narrow branch dropped a row");
+    }
 }
 
 void bytes_and_casts() {
@@ -620,6 +769,17 @@ void reject_without_writes(bool available) {
     require(!gpu_supports(nd, color) && !gpu_run(nd, color, out.data()), "spatial axis consumed as RGB");
     require(!gpu_run(nd, stencil, src.data()) && src == original, "aliased ND stencil accepted");
     const Transform invert[] = {{Op::invert}};
+    const Transform compare[] = {{Op::greater, 2}};
+    const std::span<const Transform> paths[]{invert, compare};
+    std::array<U8, 6> mask{};
+    mask.fill(91);
+    void* targets[]{out.data(), mask.data()};
+    const auto group_declined = [&] {
+        GpuGroupStats stats;
+        int workers = 2;
+        return !gpu_run_group(v, paths, targets, workers, stats) && workers == 2 &&
+               std::all_of(mask.begin(), mask.end(), [](U8 x) { return x == 91; }) && out == untouched;
+    };
     const Transform bad[] = {{Op::greater, 0}, {Op::sobel}};
     const Transform invalid[] = {{Op::gaussian, -1}};
     const Transform fast[] = {{Op::cast_f32}, {Op::gaussian, 0, Border::reflect, 4, GaussianPrecision::fast}};
@@ -631,11 +791,13 @@ void reject_without_writes(bool available) {
     require(!gpu_run(v, invert, nullptr) && !gpu_run(v, invert, reinterpret_cast<U8*>(out.data())+1), "bad output accepted");
     if (!available) {
         require(!gpu_supports(v, invert) && !gpu_run(v, invert, out.data()) &&
-                !gpu_supports(nd, stencil) && !gpu_run(nd, stencil, out.data()), "unavailable device advertised");
+                !gpu_supports(nd, stencil) && !gpu_run(nd, stencil, out.data()) && group_declined(),
+                "unavailable device advertised or published a group");
     } else {
         const int old = std::fegetround();
         if (std::fesetround(FE_DOWNWARD) == 0) {
-            const bool ran = gpu_run(v, invert, out.data()) || gpu_supports(nd, stencil) || gpu_run(nd, stencil, out.data());
+            const bool ran = gpu_run(v, invert, out.data()) || gpu_supports(nd, stencil) ||
+                             gpu_run(nd, stencil, out.data()) || !group_declined();
             std::fesetround(old);
             require(!ran, "CUDA ignored caller's directed rounding");
         }
@@ -703,6 +865,12 @@ int main() {
     prefix_nan();
     signed_zeros_nd();
     whole_image_fold();
+    resident_planes<U8>(3);
+    resident_planes<U8>(1, DType::boolean);
+    resident_planes<float>(1);
+    resident_planes<double>(3);
+    grouped_transfers();
+    narrow_group_masks();
     bytes_and_casts();
     mask_transfers();
     auto other = std::async(std::launch::async, pointwise<float>);

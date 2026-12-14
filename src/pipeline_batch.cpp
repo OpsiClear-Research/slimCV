@@ -248,9 +248,12 @@ struct ImageBatch::Program {
         bool materialize = false;
     };
 
-    PrefixMode prefix_mode(const View& input, bool split) const {
+    PrefixMode prefix_mode(const View& input, bool split, bool cuda) const {
         if (!prefix) return {"none"};
         if (branches.size() == 1) return {"inline"};
+        // Keep a private prefix inside the same horizontal submission.
+        // Materializing it here would download and then re-upload it.
+        if (cuda && !split) return {"grouped"};
         if (!split && !groups.front().cost.neighborhood) return {"shared"};
         if (prefix->cost.neighborhood) {
             const auto first = prefix->ops.front().op;
@@ -277,11 +280,13 @@ struct ImageBatch::Program {
         if (omp_in_parallel()) limit = 1;
 #endif
         slimcv::detail::WorkerScope scope(limit);
-        // Horizontal execution is CPU-only. Explicit CUDA requests must still
-        // give each engine its own eligibility check and CPU fallback.
-        const bool split = groups.size() < branches.size() && ImageEngine::cuda_requested();
+        // One stream and one upload per source. An identity-only branch is
+        // still a host copy; let its siblings retain their CUDA eligibility.
+        const bool cuda = groups.size() < branches.size() && ImageEngine::cuda_requested();
+        const bool split = cuda && std::any_of(branches.begin(), branches.end(),
+            [](const Branch& b) { return b.ops.empty(); });
         const size_t jobs = split ? branches.size() : groups.size();
-        const auto mode = prefix_mode(source(inputs, branches.front().input), split);
+        const auto mode = prefix_mode(source(inputs, branches.front().input), split, cuda);
         const bool materialize = mode.materialize;
         const bool cross_group = jobs > 1 || materialize;
         if (cross_group || !outputs.empty()) validate(inputs, outputs, cross_group);

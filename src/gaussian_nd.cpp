@@ -1,15 +1,18 @@
 #include "slimcv/gaussian_nd.hpp"
 #include "slimcv/pipeline_resources.hpp"
 #include "checked_math.hpp"
+#include "compare_images.hpp"
 #include "gaussian_volume.hpp"
 #include "separable_stencil.hpp"
 #include "slimcv/runtime.hpp"
 #include "execution.hpp"
+#include "pipeline_fp.hpp"
 #include "simd.hpp"
 #include "simd_gaussian_nd_avx2.hpp"
 #include "resize_gaussian.hpp"
 #include "resize_cast.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -451,37 +454,70 @@ template<class T> struct TensorRows {
         edges(x_edge,width);
     }
 
-    void run(const T* input,T* output,std::size_t rows,int workers) const {
+    // Pair only within one image. Adjacent nine-tap windows share eight
+    // widened rows, but each Y result still rounds to T before its X pass.
+    template<bool Pair=false>
+    bool run(const T* input,T* output,std::size_t rows,int workers) const {
+        constexpr std::size_t step=Pair ? 2 : 1,pitch=capacity+2*volume_max_radius;
+        const auto jobs=(rows+Pair)/step;
+        std::atomic<bool> accepted{true};
         // A split strip is at least half a row buffer wide, so all internal
         // halos come directly from the same contiguous Y convolution.
         const auto base=width/across,extra=width%across;
-        detail::partition(rows*across,workers,[&](auto begin,auto end,auto) {
-            alignas(64) T padded[capacity+2*volume_max_radius];
-            auto* row=padded+volume_max_radius;
-            VolumeWindow<T> vertical,horizontal;
-            horizontal.linear(row,r,1);
-            auto tile=begin%across,line=begin/across,y=line%height;
+        detail::partition(jobs*across,workers,[&](auto begin,auto end,auto) {
+            if constexpr(Pair) {
+                if(!pipeline::resource::standard_fp()) {
+                    accepted.store(false,std::memory_order_relaxed);
+                    return;
+                }
+            }
+            alignas(64) T padded[step*pitch];
+            auto* first=padded+volume_max_radius;
+            VolumeWindow<T> vertical,horizontal[step];
+            for(std::size_t i=0;i<step;++i)horizontal[i].linear(first+i*pitch,r,1);
+            auto tile=begin%across,line=begin/across*step,y=line%height;
             for(;begin<end;++begin) {
+                const bool paired=Pair && line+1<rows;
                 const auto x=tile*base+std::min(tile,extra),cols=base+(tile<extra);
                 const auto left=tile ? r : 0,right=tile+1<across ? r : 0;
                 const auto* center=input+line*width+x-left;
-                if(y>=r && y+r<height)vertical.linear(center,r,width);
+                if(y>=r && y+r+paired<height)vertical.linear(center,r,width,paired);
                 else vertical.mapped(y,r,[&](std::size_t coord) {
                     const auto index=coord<r ? std::size_t(y_edge[coord]) :
                         coord<height+r ? coord-r : std::size_t(y_edge[coord-height]);
                     return center-y*width+index*width;
-                });
-                vertical.convolve(center,row-left,left+cols+right,r,weights,0.,vectorized,true);
-                if(!left)for(std::size_t j=0;j<r;++j)(row-r)[j]=row[x_edge[j]];
-                if(!right)for(std::size_t j=0;j<r;++j)row[cols+j]=row[std::size_t(x_edge[r+j])-x];
-                horizontal.convolve(row,output+line*width+x,cols,r,weights,0.,vectorized,true);
+                },paired);
+                vertical.convolve(center,first-left,left+cols+right,r,weights,0.,vectorized,true,
+                                  paired ? first+pitch-left : nullptr);
+                for(std::size_t i=0;i<=std::size_t(paired);++i) {
+                    auto* row=first+i*pitch;
+                    if(!left)for(std::size_t j=0;j<r;++j)(row-r)[j]=row[x_edge[j]];
+                    if(!right)for(std::size_t j=0;j<r;++j)row[cols+j]=row[std::size_t(x_edge[r+j])-x];
+                    auto* dst=output+(line+i)*width+x;
+                    horizontal[i].convolve(row,dst,cols,r,weights,0.,vectorized,true);
+                    // Reordered SIMD lanes can select different NaN payloads.
+                    // Every tap participates, so a nonfinite input or Y result
+                    // reaches X. Check the hot output, not a serial input scan.
+                    if constexpr(Pair) {
+                        // Integer exponent tests (also in the tail) don't raise
+                        // a denormal-operand flag on exact subnormal results.
+                        constexpr auto type=std::is_same_v<T,float> ? PixelType::float32 : PixelType::float64;
+                        if(!simd::compare_finite(dst,cols,type)) {
+                            accepted.store(false,std::memory_order_relaxed);
+                            return;
+                        }
+                    }
+                }
                 if(++tile==across) {
                     tile=0;
-                    ++line;
-                    if(++y==height)y=0;
+                    line+=step;
+                    y+=step;
+                    if(y>=height)y=0;
                 }
             }
         });
+        if constexpr(Pair)return accepted.load(std::memory_order_relaxed);
+        return true;
     }
 };
 
@@ -695,6 +731,23 @@ ConversionInfo gaussian_nd_uniform_into(const void* input,void* output,PixelType
     if(source!=PixelType::float32 && source!=PixelType::float64) {
         return gaussian_nd_uniform_integer(input,output,source,target,dims,ndim,weights,wlen,border,cval,preserve,has_passes,count,workers);
     }
+#ifdef SLIMCV_AVX2
+    // Unlike the SDK's 2D image kernel, ND folds even the borders and tails.
+    // Stream two padded rows instead of materializing the whole first pass.
+    // A constant halo is double precision; a split wrap needs distant columns.
+    if(ndim==2 && source==PixelType::float32 && target==source && wlen==9 && dims[1]>=64 &&
+       border!=GaussianBorder::constant && (border!=GaussianBorder::wrap || dims[1]<=TensorRows<float>::capacity) &&
+       has_avx2()) {
+        // Pairing can bring another worker's halo onto the caller. If the
+        // stream is rejected, only the generic traversal may add sticky flags.
+        pipeline::fp::Environment entry;
+        if(entry.save()) {
+            const TensorRows<float> rows(dims[0],dims[1],wlen/2,weights,border);
+            if(rows.run<true>(static_cast<const float*>(input),static_cast<float*>(output),dims[0],workers))return {};
+            entry.restore();
+        }
+    }
+#endif
     // Stay outside filter_uniform: integer preparation may reuse its output
     // as the source, whereas a streaming volume needs disjoint storage.
     if(ndim==3 && has_passes && source==target && pipeline::resource::active()) {

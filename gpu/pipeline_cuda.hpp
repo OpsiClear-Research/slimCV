@@ -16,6 +16,7 @@ namespace slimcv::pipeline::backend::cuda {
     enum class Mode : int { point, gray, gradient, gaussian }; \
     enum class Code : int { invert, greater, scale, add, clamp, cast, normalize }; \
     struct Layout { int pixels, rank, extent[4], stride[4]; }; \
+    struct PlaneMap { int pixels, width, height, source_plane, origin, row, col, channels, bytes; }; \
     struct Step { double parameter; Code code; Pixel output; }; \
     struct Params { \
         Mode mode; Pixel input, intermediate; int axis, avx, radius, reflect, pair_axes, fast; \
@@ -26,6 +27,27 @@ SLIMCV_KERNEL_ABI
 #define SLIMCV_STRINGIFY_IMPL(...) #__VA_ARGS__
 #define SLIMCV_STRINGIFY(...) SLIMCV_STRINGIFY_IMPL(__VA_ARGS__)
 constexpr char kernels[] = SLIMCV_STRINGIFY(SLIMCV_KERNEL_ABI) R"CUDA(
+
+// The host folds both crop and orientation into a signed source stride
+// per destination axis. Copy words, not arithmetic values: even signaling
+// NaNs and noncanonical boolean bytes are unchanged by a permutation.
+template<class Word>
+__device__ void copy_pixel(const void* src, void* dst, int from, int to, int channels) {
+    const auto* in = static_cast<const Word*>(src);
+    auto* out = static_cast<Word*>(dst);
+    for (int c = 0; c < channels; ++c) out[to*channels+c] = in[from*channels+c];
+}
+
+extern "C" __global__ void reindex(const void* src, void* dst, PlaneMap map) {
+    const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= map.pixels) return;
+    const int y = i/map.width;
+    const int j = (y/map.height)*map.source_plane + map.origin
+                + (y%map.height)*map.row + (i%map.width)*map.col;
+    if (map.bytes == 8) copy_pixel<unsigned long long>(src, dst, j, i, map.channels);
+    else if (map.bytes == 4) copy_pixel<unsigned>(src, dst, j, i, map.channels);
+    else copy_pixel<unsigned char>(src, dst, j, i, map.channels);
+}
 
 __device__ double load(const void* src, Pixel type, int i) {
     if (type == Pixel::f32) return static_cast<const float*>(src)[i];

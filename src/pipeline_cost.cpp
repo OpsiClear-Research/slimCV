@@ -1,6 +1,7 @@
 #include "pipeline_cost_detail.hpp"
 #include "slimcv/pipeline_vector.hpp"
 #include "slimcv/worker_scope.hpp"
+#include "checked_math.hpp"
 #include "execution.hpp"
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <locale>
 #include <memory>
 #include <new>
@@ -613,20 +615,30 @@ int cost::initial_workers(OperatorInfo info, size_t pixels, int limit, size_t al
     return workers;
 }
 
-cost::DeviceCost cost::device_cost(DType input, DType output, size_t upload, size_t result,
-                                   double operations, size_t passes) {
+bool cost::DeviceTraffic::add(DType output, size_t bytes, size_t transferred) {
+    const size_t logical = output == DType::boolean ? bytes/8 + (bytes%8 != 0) : bytes;
+    const size_t limit = std::numeric_limits<size_t>::max() - upload;
+    if (!slimcv::detail::try_add(payload, logical, limit, payload) ||
+        !slimcv::detail::try_add(download, transferred, limit, download) ||
+        !slimcv::detail::try_add(result, bytes, limit, result)) return false;
+    if (widest == DType::boolean || (output != DType::boolean && output > widest)) widest = output;
+    ++outputs;
+    return true;
+}
+
+cost::DeviceCost cost::device_cost(DType input, const DeviceTraffic& traffic, double operations, size_t launches) {
     Environment env;
-    if (!env.held) return {};
-    const size_t download = output == DType::boolean ? (result+7)/8 : result;
+    if (!env.held || !traffic.outputs) return {};
     const auto* host = measured.load(std::memory_order_acquire);
     const double copy_gbps = host && host->bandwidth_measured ? host->bandwidth_gbps : 20;
-    // Cold priors, not measurements: one synchronization, pass launches,
-    // pageable DMA, then a host read and write (or mask expansion). Charge
-    // only the two endpoints on the link, not intermediate device planes.
-    const double transfer = double(upload+download)/16000 + double(download+result)/(1000*copy_gbps);
-    const double kernel = operations / (input == DType::f64 || output == DType::f64 ? 500000 : 1000000);
-    const size_t bucket = 2*(4*size_t(input)+size_t(output)) + (kernel > transfer);
-    return {upload+download, bucket, 24 + 6*double(passes) + transfer + kernel};
+    // Cold priors, not measurements: one synchronization, actual launches,
+    // pageable DMA and publication of every result. Do not train a single
+    // output's crossover with a fan-out's different transfer/compute ratio.
+    const size_t wire = traffic.upload + traffic.download;
+    const double transfer = double(wire)/16000 + (double(traffic.payload)+traffic.result)/(1000*copy_gbps);
+    const double kernel = operations / (input == DType::f64 || traffic.widest == DType::f64 ? 500000 : 1000000);
+    const size_t bucket = 4*(4*size_t(input)+size_t(traffic.widest)) + 2*(traffic.outputs > 1) + (kernel > transfer);
+    return {traffic.upload+traffic.payload, wire, bucket, 24 + 6*double(launches) + transfer + kernel};
 }
 
 double cost::DeviceHistory::estimate(const DeviceCost& work) const {

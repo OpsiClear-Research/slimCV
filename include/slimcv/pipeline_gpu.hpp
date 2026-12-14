@@ -1,5 +1,6 @@
 #pragma once
 
+#include "image_layout_stats.hpp"
 #include "pipeline_image.hpp"
 #include <utility>
 
@@ -7,7 +8,7 @@ namespace slimcv::pipeline {
 
 // Immutable, owning CUDA image on the first visible device. Copies share the
 // allocation; a run never overwrites a live image, even across calling threads.
-// All three operations complete before returning. Unlike automatic dispatch,
+// All operations complete before returning. Unlike automatic dispatch,
 // explicit device operations throw instead of falling back or losing NaN bits.
 class DeviceImage {
 public:
@@ -15,6 +16,12 @@ public:
     View layout() const; // shape and dtype only; data is null
     int device() const;
     [[nodiscard]] DeviceImage run(std::span<const Transform> ops) const;
+    // Reorder the last two spatial axes of every plane, never the channels.
+    // A crop is nonempty, in bounds and precedes the optional orientation.
+    // Both are bitwise operations, including for floating NaN payloads.
+    [[nodiscard]] DeviceImage orient(DihedralOp orientation) const;
+    [[nodiscard]] DeviceImage crop(std::size_t top, std::size_t left, std::size_t height, std::size_t width,
+                                   DihedralOp orientation = DihedralOp::identity) const;
     [[nodiscard]] Image download() const;
     // Supply exactly byte_size(layout()) writable, naturally aligned host bytes.
     void download_into(std::span<std::byte> output) const;

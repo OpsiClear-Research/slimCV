@@ -16,12 +16,21 @@ import time
 from typing import Any
 
 if __package__:
+    from .smt.checks import valid_mask_checks
     from .smt.gaussian_checks import valid_gaussian_checks
 else:
+    from smt.checks import valid_mask_checks
     from smt.gaussian_checks import valid_gaussian_checks
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SMT_VERIFIERS = {
+    "verify_resize_cast.py": None,
+    "verify_fft_angle.py": None,
+    "verify_simd_equiv.py": None,
+    "verify_gaussian_equiv.py": valid_gaussian_checks,
+    "verify_mask_equiv.py": valid_mask_checks,
+}
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 AXIOM_LINE_RE = re.compile(r"depends on axioms:\s*\[([^\]]*)\]")
 
@@ -196,12 +205,7 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
             "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
         }
 
-    scripts = [
-        smt_dir / "verify_resize_cast.py",
-        smt_dir / "verify_fft_angle.py",
-        smt_dir / "verify_simd_equiv.py",
-        smt_dir / "verify_gaussian_equiv.py",
-    ]
+    scripts = [smt_dir / name for name in SMT_VERIFIERS]
     missing = [str(s) for s in scripts if not s.is_file()]
     if missing:
         return {
@@ -214,7 +218,7 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
     results = []
     all_ok = True
     caught_negatives = 0
-    caught_gaussian = 0
+    original_controls = 0
     child_env = dict(env)
     child_env["SLIMCV_FORMAL_CLANG"] = clang
     for script in scripts:
@@ -232,9 +236,11 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
             checks = []
             script_ok = False
         caught = sum(1 for c in checks if c.get("status") == "CAUGHT")
-        if script.name == "verify_gaussian_equiv.py":
-            script_ok = script_ok and valid_gaussian_checks(checks)
-            caught_gaussian = caught
+        validator = SMT_VERIFIERS[script.name]
+        if validator is None:
+            original_controls += caught
+        else:
+            script_ok = script_ok and validator(checks)
         caught_negatives += caught
         if not script_ok:
             all_ok = False
@@ -246,7 +252,7 @@ def run_smt_suite(smt_dir: Path, env: dict[str, str], require_tools: bool) -> di
             "stderr_tail": (proc.stderr or "").strip()[-600:],
         })
 
-    if caught_negatives == caught_gaussian:  # Retain the original suite's independent control gate.
+    if not original_controls:  # Named suites cannot replace the original independent control gate.
         all_ok = False
     return {
         "status": "passed" if all_ok else "failed",

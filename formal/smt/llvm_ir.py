@@ -701,26 +701,35 @@ class Checks:
                               detail=detail))
 
 
-def run_cli(tool, verify):
+def run_cli(tool, verify, *, validator=None, argv=None):
     parser = argparse.ArgumentParser(description=verify.__doc__)
     parser.add_argument("--json", action="store_true", help="emit one JSON object")
-    parser.add_argument("--skip-missing-clang", action="store_true",
-                        help="report SKIPPED and exit successfully if clang++ is unavailable")
-    options = parser.parse_args()
+    if validator is None:
+        parser.add_argument("--skip-missing-clang", action="store_true",
+                            help="report SKIPPED and exit successfully if clang++ is unavailable")
+    else:
+        parser.add_argument("--kernelverify", action="store_true", help="emit KernelVerify lowercase statuses")
+    options = parser.parse_args(argv)
     checks = Checks()
     try:
-        if not find_clang() and options.skip_missing_clang:
+        if validator is None and options.skip_missing_clang and not find_clang():
             checks.rows.append(dict(name="compiler", status="SKIPPED", kind="setup",
                                     detail="clang++ not found"))
         else:
             verify(checks)
-    except (IRError, z3.Z3Exception, OSError, KeyError, ValueError) as exc:
+    except (IRError, z3.Z3Exception, OSError, KeyError, ValueError, IndexError) as exc:
         checks.rows.append(dict(name=tool, status="ERROR", kind="setup", detail=str(exc)))
-    failed = not checks.rows or any(row["status"] not in ("PROVED", "CAUGHT", "SKIPPED")
-                                    for row in checks.rows)
-    if options.json:
-        print(json.dumps(dict(tool=tool, passed=not failed, checks=checks.rows), indent=2))
+    if validator is None:
+        passed = bool(checks.rows) and all(row["status"] in ("PROVED", "CAUGHT", "SKIPPED") for row in checks.rows)
+    else:
+        passed = validator(checks.rows)
+    if validator is not None and options.kernelverify:
+        for row in checks.rows:
+            row["status"] = row["status"].lower()
+        print(json.dumps(dict(passed=passed, checks=checks.rows)))
+    elif options.json:
+        print(json.dumps(dict(tool=tool, passed=passed, checks=checks.rows), indent=2))
     else:
         for row in checks.rows:
             print(f"{row['status']:7} {row['name']}  {row['detail']}")
-    return int(failed)
+    return int(not passed)

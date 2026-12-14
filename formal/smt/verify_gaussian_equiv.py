@@ -1,7 +1,5 @@
 """Bounded Gaussian AVX2 window, replay and pipeline rewrite refinements."""
 
-import argparse
-import json
 import re
 
 import z3
@@ -9,11 +7,11 @@ import z3
 if __package__:
     from .gaussian_checks import valid_gaussian_checks
     from .gaussian_ir import binary, rounded, window
-    from .llvm_ir import Checks, Function, IRError, SRC, bv, compile_ir, pack, unpack
+    from .llvm_ir import Function, IRError, SRC, bv, compile_ir, pack, run_cli, unpack
 else:
     from gaussian_checks import valid_gaussian_checks
     from gaussian_ir import binary, rounded, window
-    from llvm_ir import Checks, Function, IRError, SRC, bv, compile_ir, pack, unpack
+    from llvm_ir import Function, IRError, SRC, bv, compile_ir, pack, run_cli, unpack
 
 
 TAPS = (5, 9, 17)
@@ -54,10 +52,10 @@ def _windows(simd, band):
     product = "_mm256_mul_pd(load4(center+x),wc)"
     wrong_zero = _mutate(folded, f"_mm256_add_pd(_mm256_setzero_pd(),{product})", product).replace(
         "gaussian_folded(", "wrong_zero(")
-    # Specialize one four-lane half of the paired nine-tap update. The two
-    # entering rows are already widened, as at the refill.next -> fold boundary.
-    pair = _slice(kernels, "void gaussian_vertical_pair(", "template<class Sources, class Output>")
-    fold = _slice(pair, "const auto w0 =", "\n    for (std::size_t x = 0;")
+    # Specialize one four-lane iteration at the next_pair boundary. Keep
+    # the production fold call, including its ordering of the entering rows.
+    kernels = _mutate(kernels, "const auto rows = refill.next_pair(x);",
+                      "const Gaussian8 rows{load4(src[8]+x),load4(src[9]+x)};")
     rows = ",".join(f"row+{4*i}" for i in range(10))
     code = [f"""
 {helpers}
@@ -68,8 +66,7 @@ def _windows(simd, band):
 extern "C" void pair9(double* row, const double* kernel) {{
     GaussianRefill refill{{}};
     double* src[] = {{{rows}}};
-    {fold}
-    fold(0,load4(src[8]),load4(src[9]));
+    [[clang::always_inline]] gaussian_vertical_pair(src,4,kernel,refill);
 }}
 """]
     for taps in TAPS:
@@ -181,11 +178,14 @@ extern "C" bool commit_band(bool band_ok, bool replay) {{
 def _rewrites(cpu, gpu):
     same = _slice(cpu, "std::uint64_t bits(double x)", "enum GaussianMode")
     identity = _slice(cpu, "bool identity(const Transform& t,", "\n}") + "\n}"
+    # CUDA shares this predicate between prefix selection and plan reuse.
+    # Reject a detached helper even if its own equality proof still passes.
+    gpu_same = _slice(gpu, "bool same(const Transform& a, const Transform& b) {", "\n}") + "\n}"
+    prefix = _slice(gpu, "size_t common_prefix(GpuBranches paths) {", "\n}")
+    _extract(prefix, r"while \(i < count && same\(first\[i\], path\[i\]\)\) \+\+i;")
     cache = _slice(gpu, "struct CachedPlan {", "\n};")
-    gpu_same = _slice(cache, "const auto same =", "\n        };") + "\n        };"
-    # Give the extracted predicate a stable name, avoiding local-lambda
-    # mangling and quoted basic-block identifiers in the register lifter.
-    gpu_same = gpu_same.replace("const auto same = []", "bool gpu_same")
+    matches = _slice(cache, "bool matches(View input, GpuBranches paths, bool on_device) const {", "\n    }")
+    _extract(matches, r"\|\|\s*!std::equal\(path\.begin\(\), path\.end\(\), stored, same\)\) return false;")
     mutant = _mutate(same[same.index("bool same_op("):], " && a.precision == b.precision", "").replace(
         "same_op(", "ignore_precision(")
     code = [f"""
@@ -200,7 +200,7 @@ extern "C" bool can_copy(bool fast, std::size_t radius) {{
     return identity(a,DType::f32,2,radius);
 }}
 """]
-    for name, target in (("cpu_share", "same_op"), ("gpu_cache", "gpu_same"), ("bad_share", "ignore_precision")):
+    for name, target in (("cpu_share", "same_op"), ("gpu_cache", "same"), ("bad_share", "ignore_precision")):
         code.append(f"""
 extern "C" bool {name}(bool fast_a, bool fast_b, double sa, double sb, double ta, double tb,
                         bool near_a, bool near_b) {{
@@ -264,9 +264,11 @@ def _arithmetic(checks, ir):
             violations = [value != _reference(row[i:i+taps], weights, mode == "folded")
                           for i, value in enumerate(actual)]
             # SMT FP equality (not fp.eq) distinguishes the signs of zero.
+            order = "4+1 left-to-right"
+            if mode == "folded":
+                order = ("6x4 rolling" if taps == 9 else "16+8") + " center then outside-in pairs"
             checks.check(f"gaussian.{mode}.{taps}", z3.Or(*violations),
-                         detail=f"compiled {count} output lanes, {taps} taps, binary64 RNE -> binary32; "
-                                + ("16+8 center then outside-in pairs" if mode == "folded" else "4+1 left-to-right"))
+                         detail=f"compiled {count} output lanes, {taps} taps, binary64 RNE -> binary32; {order}")
     pair = window(ir, "pair9", {"row": row.copy(), "kernel": weights[:5]}, "row", 8)
     checks.check("gaussian.vertical_pair.9", z3.Or(*(
         result != rounded(_reference(row[i:i+33:4], weights, True), 64) for i, result in enumerate(pair))),
@@ -361,7 +363,7 @@ def _rewrite_checks(checks, ir):
     copy = Function(ir, "can_copy").run(a, radius)
     guards.append(copy.differs(z3.If(radius == 0, a, bv(0, 1))))
     checks.check("gaussian.precision", z3.Or(*guards),
-                 detail="CPU sharing and GPU cache compare precision, border and parameter bits; "
+                 detail="CPU sharing and GPU cache/prefix keys compare precision, border and parameter bits; "
                         "only fast 2D f32 zero-radius passes can become a copy")
     bad = Function(ir, "bad_share").run(0, 1, s, s, u, u, 1, 1)
     checks.check("gaussian.mutant.precision", z3.And(bad.defined, bad.bits == 1), negative=True,
@@ -369,6 +371,7 @@ def _rewrite_checks(checks, ir):
 
 
 def verify(checks):
+    """Verify bounded Gaussian AVX2 windows, replay and pipeline rewrites."""
     ir = compile_ir(harness(), avx2=True)
     _arithmetic(checks, ir)
     _geometry_checks(checks, ir)
@@ -377,26 +380,7 @@ def verify(checks):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--json", action="store_true", help="emit a formal-runner JSON object")
-    parser.add_argument("--kernelverify", action="store_true", help="emit KernelVerify lowercase statuses")
-    args = parser.parse_args(argv)
-    checks = Checks()
-    try:
-        verify(checks)
-    except (IRError, OSError, ValueError, KeyError, IndexError, z3.Z3Exception) as exc:
-        checks.rows.append(dict(name="gaussian.harness", status="ERROR", kind="setup", detail=str(exc)))
-    passed = valid_gaussian_checks(checks.rows)
-    if args.kernelverify:
-        for row in checks.rows:
-            row["status"] = row["status"].lower()
-        print(json.dumps(dict(passed=passed, checks=checks.rows)))
-    elif args.json:
-        print(json.dumps(dict(tool="verify_gaussian_equiv", passed=passed, checks=checks.rows)))
-    else:
-        for row in checks.rows:
-            print(f"{row['status']:7} {row['name']}  {row['detail']}")
-    return int(not passed)
+    return run_cli("verify_gaussian_equiv", verify, validator=valid_gaussian_checks, argv=argv)
 
 
 if __name__ == "__main__":

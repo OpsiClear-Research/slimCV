@@ -10,6 +10,7 @@ import pytest
 import slimcv as cv
 
 from formal import verify_gaussian as gate
+from formal.pipeline_execution import dispatch
 
 
 def _run(backend, receipt, **env):
@@ -46,7 +47,7 @@ def test_host_result_cannot_be_claimed_as_cuda(monkeypatch):
     plan = p.compile(p.gaussian(p.input()))
     plan.run(np.ones((5, 33), np.float32))
     with pytest.raises(RuntimeError, match='cuda'):
-        gate._dispatch(plan.explain(), 'cuda')
+        dispatch(plan.explain(), 'cuda')
 
 
 def test_bitwise_check_rejects_changed_zero_sign():

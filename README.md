@@ -251,6 +251,8 @@ Python `run_into` avoids input and output conversion copies and requires aligned
 
 For `run` and `run_into`, `SLIMCV_PIPELINE_BACKEND=auto` starts on CPU and compares measured CPU time with estimated CUDA setup and transfer costs on repeated calls. `cpu` skips CUDA; `cuda` requests the first visible GPU at any size but **still allows CPU fallback** for in-place operation, unsupported inputs or floating-point modes, NaNs in floating-point results and GPU failures. Check `plan.explain()` for `backend=cuda`. For scalar execution set **both** `SLIMCV_PIPELINE_BACKEND=cpu` and `SLIMCV_DISABLE_SIMD=1`.
 
+Eligible branches of one host plan can share a single CUDA upload and reuse their common prefix on the GPU. Each requested result still crosses back to the host. Automatic dispatch accounts for those transfers, including the packed or byte layout of Boolean masks.
+
 **Keeping images on the GPU.** `run` and `run_into` return completed host results. To avoid transferring pixels between calls, upload once and pass each `DeviceImage` to the next plan. Using `rgb` from Quick Start:
 
 ```python
@@ -268,6 +270,7 @@ if slimcv.gpu_available():
 ```
 
 - `upload` takes an aligned, C-contiguous NumPy array with a native `uint8`, `float32`, `float64` or `bool` dtype without metadata. Use 1–4 nonempty spatial axes (at most `INT_MAX / 3` pixels). Only pass `rgb=True` for an extra trailing axis of length 3 feeding `rgb2gray`.
+- `image.orient(orientation)` applies an EXIF orientation (1–8). `image.crop(top, left, height, width, orientation=1)` crops first, then applies the orientation without downloading pixels. For example, `image.crop(0, 0, 128, 256, orientation=6)` rotates the top-left rectangle 90° clockwise, producing 256 rows and 128 columns. The rectangle must be nonempty and inside the image. Both operations act on the last two spatial axes of a 2D–4D device image, preserving leading axes, RGB channels and pixel bits.
 - `run_device` accepts one input and one or more outputs made from explicit image transforms. Start with `rgb2gray` for RGB input. Callbacks such as `p.call` are not supported. One output returns a `DeviceImage`; multiple outputs return a tuple in compile order. Shared prefixes stay on the GPU. For example, with an uploaded 2D `float32` image:
 
   ```python
@@ -280,7 +283,7 @@ if slimcv.gpu_available():
 - Upload makes an immutable snapshot. `run_device` leaves its input unchanged; `download()` returns an independent NumPy copy. Calls are synchronous. You can reuse an image across plans. Dropping the last reference releases its storage for reuse in a bounded cache.
 - This path ignores the backend preference and **never falls back to CPU**. CUDA unavailability or failure, active stream capture, incompatible floating-point modes and NaNs in floating-point transform results raise `RuntimeError`. Use `run` on host arrays if you need automatic fallback.
 
-In C++, include `<slimcv/pipeline_gpu.hpp>` and use `slimcv::pipeline::DeviceImage::upload(view)`, `image.run(ops)` with a span of `Transform`, and `image.download()` to get an owning `Image`. Copies of a `DeviceImage` share its device storage.
+In C++, include `<slimcv/pipeline_gpu.hpp>` and use `slimcv::pipeline::DeviceImage::upload(view)`, `image.run(ops)` with a span of `Transform`, and `image.download()` to get an owning `Image`. Use `image.orient(op)` or `image.crop(top, left, height, width, op)` with a `slimcv::DihedralOp`. Copies of a `DeviceImage` share its device storage.
 
 **CPU image chains.** `plan.explain()` reports `rgb=streamed` for a `uint8` RGB → grayscale → Gaussian → gradient mask chain that runs in strips. `gaussian=streamed` means gradient masks consume a floating-point Gaussian result a few rows at a time. For multiple masks, `prefix=streamed` marks the shared blur and `shared-derivatives` marks the shared neighborhood calculation. Each mask retains its own threshold and output buffer. Requesting the blurred image as an additional output keeps the full image.
 
@@ -453,7 +456,7 @@ QEMU NEON and Bochs AVX-512 each reproduced the exact 256² contrast mask (check
 | Evidence | Scope |
 | --- | --- |
 | [Lean 4](formal/lean/SlimCVProofs) | Structural models of Gaussian worker partitions, ring-buffer indexing and shared device outputs. SHA-256 pins tie the models to specific C++ source regions; they do not prove the entire implementation. |
-| [LLVM IR + Z3](formal/smt) | Selected resize, FFT, SIMD and Gaussian computations, with deliberately incorrect variants as negative controls. |
+| [LLVM IR + Z3](formal/smt) | Selected resize, FFT, SIMD, Gaussian and threshold-mask computations, with deliberately incorrect variants as negative controls. |
 | Runtime checks | CPU boundary tests, normal and forced-scalar Gaussian cases, and ASan/UBSan. The separate CUDA run checks actual device dispatch, resident outputs and memory access with Compute Sanitizer. These are sampled checks, not proofs for all inputs. |
 | Measurements | Gaussian throughput and worker scaling on CPU; resident versus transfer-inclusive timings and shared versus independent branches on CUDA. Results apply to the measured workloads and hardware. |
 
@@ -469,15 +472,29 @@ kernelverify receipt --registry kernelverify.json --out build/verify-receipts/kv
 python tools/verify_release_receipts.py --kernelverify-receipt build/verify-receipts/kv-cpu.json
 ```
 
-**CUDA is opt-in.** A CPU receipt does not establish GPU execution. The CUDA registry requires a CUDA-enabled SlimCV build, a visible NVIDIA GPU with a compatible driver and `compute-sanitizer` on `PATH`. CPU fallback does not count.
+**CUDA is opt-in.** A CPU receipt does not establish GPU execution. The CUDA registry requires a CUDA-enabled SlimCV build, a visible NVIDIA GPU with a compatible driver, `clang++` for the mask checks and `compute-sanitizer` on `PATH`. CPU fallback does not count.
 
 ```bash
-python -m pip install -Ccmake.define.SLIMCV_CUDA=ON ".[test]"
+python -m pip install -Ccmake.define.SLIMCV_CUDA=ON ".[test]" z3-solver
 mkdir -p build/verify-receipts
 kernelverify contract --registry kernelverify-cuda.json
 kernelverify receipt --registry kernelverify-cuda.json --out build/verify-receipts/kv-cuda.json
 python tools/verify_release_receipts.py --kernelverify-receipt build/verify-receipts/kv-cuda.json
 ```
+
+### Bounded schedule comparison
+
+```bash
+python formal/verify_schedule.py --out build/verify-receipts/schedule --kernelverify /path/to/kernelverify
+```
+
+This example compares ways to compute a precise 9-tap Gaussian followed by Sobel and Scharr masks. It checks both outputs against unfused operations and records the executed schedule. The optional KernelVerify `optimality` command checks the selected cost against the complete **declared** schedule space. The objective counts logical arithmetic, not machine instructions or latency. The graph and cost assumptions are available in `model.json` alongside `claim.json` and the execution evidence.
+
+Use `--backend cuda` for the forced-device case or `--pairs 10` for separate warm timings against independent plans. Omit `--kernelverify` to export the inputs without claiming a checked optimum.
+
+### Standalone threshold-mask checks
+
+Run `python formal/smt/verify_mask_equiv.py --json` for the bounded source checks. To test the installed extension, run `python formal/verify_masks.py --backend cpu --receipt masks.json`, then `python tools/verify_release_receipts.py --mask-receipt masks.json --check-fingerprint`. For device evidence, use `--backend cuda` and add `--require-cuda` to the validation command.
 
 ### Standalone Gaussian checks
 

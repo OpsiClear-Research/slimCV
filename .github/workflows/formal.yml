@@ -8,6 +8,8 @@ on:
       - 'cmake/**'
       - 'formal/**'
       - 'kernelverify.toml'
+      - 'kernelverify.json'
+      - 'kernelverify-cuda.json'
       - 'tools/verify.py'
       - 'tools/verify_release_receipts.py'
       - 'gpu/pipeline_cuda.hpp'
@@ -31,10 +33,13 @@ on:
       - 'src/tv_chambolle.cpp'
       - 'src/util_views.cpp'
       - 'tests/*gaussian*.py'
+      - 'tests/test_formal_mask_smt.py'
       - 'tests/test_formal_runner.py'
       - 'tests/test_llvm_ir_range.py'
+      - 'tests/test_native_receipt.py'
       - 'tests/test_pipeline_gpu*'
       - 'tests/test_repo_contracts.py'
+      - 'tests/test_verify_masks.py'
       - 'tests/test_verify_tool.py'
       - 'tests/test_verification_profiles.py'
       - 'tests/test_release_receipts.py'
@@ -46,6 +51,8 @@ on:
       - 'cmake/**'
       - 'formal/**'
       - 'kernelverify.toml'
+      - 'kernelverify.json'
+      - 'kernelverify-cuda.json'
       - 'tools/verify.py'
       - 'tools/verify_release_receipts.py'
       - 'gpu/pipeline_cuda.hpp'
@@ -69,10 +76,13 @@ on:
       - 'src/tv_chambolle.cpp'
       - 'src/util_views.cpp'
       - 'tests/*gaussian*.py'
+      - 'tests/test_formal_mask_smt.py'
       - 'tests/test_formal_runner.py'
       - 'tests/test_llvm_ir_range.py'
+      - 'tests/test_native_receipt.py'
       - 'tests/test_pipeline_gpu*'
       - 'tests/test_repo_contracts.py'
+      - 'tests/test_verify_masks.py'
       - 'tests/test_verify_tool.py'
       - 'tests/test_verification_profiles.py'
       - 'tests/test_release_receipts.py'
@@ -102,7 +112,10 @@ jobs:
       - name: Test verification runners, receipts, and repository contracts
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: pytest -q tests/test_formal_runner.py tests/test_llvm_ir_range.py tests/test_repo_contracts.py tests/test_verify_tool.py tests/test_verification_profiles.py tests/test_release_receipts.py
+        run: >-
+          pytest -q tests/test_formal_runner.py tests/test_llvm_ir_range.py tests/test_formal_mask_smt.py
+          tests/test_repo_contracts.py tests/test_verify_tool.py tests/test_verification_profiles.py
+          tests/test_release_receipts.py tests/test_native_receipt.py
       - name: Run Lean 4 + LLVM-IR/Z3 proofs and source pins
         run: |
           python formal/run_formal.py --all --require-tools --receipt build/verify-receipts/formal-verify.json

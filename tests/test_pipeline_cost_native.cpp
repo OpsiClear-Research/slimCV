@@ -226,13 +226,30 @@ template<size_t n> void check_cold_replay() {
 void check_device_crossover() {
     cost::DeviceHistory history;
     constexpr size_t n = 512*512 + 1;
-    const auto blur = cost::device_cost(DType::f32, DType::f32, 4*n, 4*n, 36.*n, 1);
-    const auto wide = cost::device_cost(DType::f64, DType::f64, 8*n, 8*n, 36.*n, 1);
-    const auto mask = cost::device_cost(DType::u8, DType::boolean, n, n, 2.*n, 1);
-    const auto bytes = cost::device_cost(DType::u8, DType::u8, n, n, 2.*n, 1);
-    const auto chain = cost::device_cost(DType::f32, DType::f32, 4*n, 4*n, 2000.*n, 3);
+    cost::DeviceTraffic floats{4*n}, doubles{8*n}, packed_mask{n}, grayscale{n};
+    require(floats.add(DType::f32, 4*n, 4*n) && doubles.add(DType::f64, 8*n, 8*n) &&
+            packed_mask.add(DType::boolean, n, (n+255)/256*32) && grayscale.add(DType::u8, n, n),
+            "valid device transfer overflowed");
+    const auto blur = cost::device_cost(DType::f32, floats, 36.*n, 1);
+    const auto wide = cost::device_cost(DType::f64, doubles, 36.*n, 1);
+    const auto mask = cost::device_cost(DType::u8, packed_mask, 2.*n, 1);
+    const auto bytes = cost::device_cost(DType::u8, grayscale, 2.*n, 1);
+    const auto chain = cost::device_cost(DType::f32, floats, 2000.*n, 3);
     require(mask.payload == n+(n+7)/8 && blur.payload == 8*n && chain.payload == blur.payload,
             "device estimate lost a partial mask byte or uploaded intermediates");
+    cost::DeviceTraffic narrow{n};
+    require(narrow.add(DType::boolean, n, 4*(n/5)), "five-pixel rows rejected");
+    const auto padded = cost::device_cost(DType::u8, narrow, 2.*n, 1);
+    require(padded.payload == mask.payload && padded.transfer == n+4*(n/5) &&
+            history.estimate(padded) > history.estimate(mask),
+            "word-padded rows were priced as a contiguous bitstream");
+    require(floats.add(DType::boolean, n, (n+255)/256*32), "mixed device output rejected");
+    const auto group = cost::device_cost(DType::f32, floats, 36.*n, 2);
+    const auto group_estimate = history.estimate(group);
+    require(group.payload == 8*n+(n+7)/8 && group.transfer == 8*n+(n+255)/256*32 &&
+            group_estimate > history.estimate(blur), "fan-out lost an output or charged a second upload");
+    cost::DeviceTraffic overflow{std::numeric_limits<size_t>::max()-n/2};
+    require(!overflow.add(DType::boolean, n, 4*(n/5)), "device transfer size wrapped");
     const auto base = history.estimate(blur);
     const auto packed = history.estimate(mask);
     require(packed < history.estimate(bytes) && history.estimate(bytes) < base &&
@@ -242,7 +259,8 @@ void check_device_crossover() {
             !history.probe(blur, 0.9*base, 4) && history.probe(blur, 0.9*base, 16),
             "cold or marginal calls did not account for reuse");
     history.observe(blur, 3*base);
-    require(!history.probe(blur, 2*base, 4) && history.estimate(mask) == packed,
+    require(!history.probe(blur, 2*base, 4) && history.estimate(mask) == packed &&
+            history.estimate(group) == group_estimate,
             "slow floating results failed to move the crossover or penalized packed masks");
     for (int i = 0; i < 8; ++i) history.observe(blur, base/2);
     require(history.probe(blur, base, 4), "device crossover never recovered from contention");

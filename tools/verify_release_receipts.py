@@ -124,7 +124,7 @@ def _validate_commands(layer: dict, name: str) -> None:
 
 
 def _validate_current_formal(entries: list, smt: dict) -> None:
-    from formal.smt.gaussian_checks import valid_gaussian_checks
+    from formal.run_formal import SMT_VERIFIERS
 
     # Multiple independent slices can come from a single source file.
     manifest = json.loads((ROOT / "formal/source_pins.json").read_text(encoding="utf-8"))
@@ -137,7 +137,6 @@ def _validate_current_formal(entries: list, smt: dict) -> None:
     if expected:
         raise AssertionError("Missing formal source pins")
 
-    required = {"verify_resize_cast.py", "verify_fft_angle.py", "verify_simd_equiv.py", "verify_gaussian_equiv.py"}
     seen = set()
     caught = 0
     for script in smt["scripts"]:
@@ -146,8 +145,9 @@ def _validate_current_formal(entries: list, smt: dict) -> None:
             raise AssertionError(f"Duplicate SMT script: {name}")
         seen.add(name)
         checks = _nonempty_list(script, "checks")
-        if name == "verify_gaussian_equiv.py" and not valid_gaussian_checks(checks):
-            raise AssertionError("Missing or invalid Gaussian proofs or negative controls")
+        validator = SMT_VERIFIERS.get(name)
+        if validator is not None and not validator(checks):
+            raise AssertionError(f"{name}: missing or invalid proofs or negative controls")
         controls = 0
         for check in checks:
             if not isinstance(check, dict) or (check.get("kind"), check.get("status")) not in (
@@ -158,7 +158,7 @@ def _validate_current_formal(entries: list, smt: dict) -> None:
         if not 0 < controls < len(checks):
             raise AssertionError(f"{name}: expected both proofs and negative controls")
         caught += controls
-    if not required <= seen or caught != smt["caught_negative_controls"]:
+    if not SMT_VERIFIERS.keys() <= seen or caught != smt["caught_negative_controls"]:
         raise AssertionError("Missing SMT scripts or inconsistent negative control count")
 
 
@@ -220,6 +220,18 @@ def validate_gaussian_receipt(
             validate_performance(receipt)
             if receipt["baseline"]["mode"] == "compare":
                 validate_evidence(receipt["baseline"]["reference"], require_cuda=require_cuda)
+    except ValueError as exc:
+        raise AssertionError(str(exc)) from exc
+
+
+def validate_mask_receipt(
+    receipt: dict, *, require_cuda: bool = False, check_fingerprint: bool = False
+) -> None:
+    """Require complete, bitwise mask executions with no implicit backend fallback."""
+    from formal.mask_evidence import validate_evidence
+
+    try:
+        validate_evidence(receipt, require_cuda=require_cuda, check_fingerprint=check_fingerprint)
     except ValueError as exc:
         raise AssertionError(str(exc)) from exc
 
@@ -300,17 +312,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--formal-receipt", type=Path)
     parser.add_argument("--kernelverify-receipt", type=Path)
     parser.add_argument("--gaussian-receipt", type=Path, help="Gaussian correctness or performance evidence")
-    parser.add_argument("--require-cuda", action="store_true", help="Reject non-CUDA Gaussian evidence")
+    parser.add_argument("--mask-receipt", type=Path, help="Threshold and packed mask correctness evidence")
+    parser.add_argument("--require-cuda", action="store_true", help="Reject non-CUDA Gaussian or mask evidence")
     parser.add_argument("--bench-receipt", type=Path, default=None)
     parser.add_argument("--check-fingerprint", action="store_true")
     args = parser.parse_args(argv)
-    if args.require_cuda and not args.gaussian_receipt:
-        parser.error("--require-cuda requires --gaussian-receipt")
+    if args.require_cuda and not (args.gaussian_receipt or args.mask_receipt):
+        parser.error("--require-cuda requires --gaussian-receipt or --mask-receipt")
     for path, validate in (
         (args.formal_receipt, validate_formal_receipt),
         (args.kernelverify_receipt, validate_kernelverify_receipt),
         (args.gaussian_receipt, partial(validate_gaussian_receipt, require_cuda=args.require_cuda,
                                         check_fingerprint=args.check_fingerprint)),
+        (args.mask_receipt, partial(validate_mask_receipt, require_cuda=args.require_cuda,
+                                    check_fingerprint=args.check_fingerprint)),
     ):
         if path is not None:
             try:

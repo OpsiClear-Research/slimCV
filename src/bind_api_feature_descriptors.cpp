@@ -448,28 +448,64 @@ object basic(object im, bool intensity, bool edges, bool texture, double lo, dou
             compute(a[nb::make_tuple(nb::ellipsis(), k)]);
     return n.attr("stack")(fields, "axis"_a = -1);
 }
-object matches(object first, object second, object metric, double p, double max_distance, bool cross,
-               double ratio) {
-    auto a = packed(first), b = packed(second);
-    if (a.ndim() != 2 || b.ndim() != 2 || a.shape(1) != b.shape(1))
+// SciPy cdist accumulates each distance in descriptor order. A pairwise sum can
+// change both the first minimum of a tie and a strict distance/ratio cutoff.
+object descriptor_norms(const array &x, const array &y, double p, bool squared = false) {
+    const auto dt = sb::dtype::of<double>();
+    const sb::ValidatedView left(x, dt, "left descriptors changed during allocation");
+    const sb::ValidatedView right(y, dt, "right descriptors changed during allocation");
+    if (x.ndim() != 2 || y.ndim() != 2 || x.shape(1) != y.shape(1))
         throw nb::value_error("Descriptor length must equal.");
-    bool callable = PyCallable_Check(metric.ptr());
-    auto name = callable           ? std::string()
-                : metric.is_none() ? (a.dtype().kind() == 'b' ? "hamming" : "euclidean")
-                                   : nb::cast<std::string>(metric);
-    if (name == "hamming") {
-        auto result = core().attr("match_descriptors_bool")(a, b, max_distance, cross, ratio);
-        if (!result.is_none())
-            return result;
-    }
+    const auto rows = x.shape(0), cols = y.shape(0), width = x.shape(1);
+    auto distances = sb::alloc_c_array<double>({rows, cols});
+    const sb::ValidatedView output(distances, dt, "distance matrix changed during allocation",
+                                   {.writeable = true});
+    auto compute = [&](auto reduce, auto finish) {
+        sb::ValidatedView::with_gil_released<const double, const double, double>(
+            [&](auto a, auto b, auto out) {
+                for (Py_ssize_t i = 0; i < rows; ++i)
+                    for (Py_ssize_t j = 0; j < cols; ++j) {
+                        double value = 0;
+                        for (Py_ssize_t k = 0; k < width; ++k)
+                            value = reduce(value, std::abs(a[i * width + k] - b[j * width + k]));
+                        out[i * cols + j] = finish(value);
+                    }
+            }, left, right, output);
+    };
+    auto identity = [](double v) { return v; };
+    if (p == 1.)
+        compute([](double v, double d) { return v + d; }, identity);
+    else if (p == 2.)
+        compute([](double v, double d) { return v + d * d; },
+                [squared](double v) { return squared ? v : std::sqrt(v); });
+    else if (std::isinf(p))
+        compute([](double v, double d) { return std::max(v, d); }, identity);
+    else
+        compute([p](double v, double d) { return v + std::pow(d, p); },
+                [inv = 1. / p](double v) { return std::pow(v, inv); });
+    return distances;
+}
+
+object descriptor_distances(const array &a, const array &b, object metric, std::string name, double p) {
     auto n = np();
+    if (PyCallable_Check(metric.ptr())) {
+        auto dist = n.attr("empty")(nb::make_tuple(a.shape(0), b.shape(0)));
+        for (Py_ssize_t i = 0; i < a.shape(0); ++i)
+            for (Py_ssize_t j = 0; j < b.shape(0); ++j)
+                dist[nb::make_tuple(i, j)] = metric(at(a, i), at(b, j));
+        return dist;
+    }
+    // skimage only forwards p for the literal metric name, before cdist
+    // lowercases and resolves aliases such as "mi" and "pnorm".
+    if (name != "minkowski")
+        p = 2.;
     auto x = contiguous(a, NPY_DOUBLE), y = contiguous(b, NPY_DOUBLE);
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return char(std::tolower(c)); });
     for (auto aliases : {std::vector<std::string>{"euclidean", "euclid", "eu", "e"},
                          {"sqeuclidean", "sqe", "sqeuclid"},
                          {"cityblock", "cblock", "cb", "c"},
-                         {"chebyshev", "chebychev", "cheb", "ch"},
+                         {"chebyshev", "chebychev", "cheby", "cheb", "ch"},
                          {"minkowski", "mi", "m", "pnorm"},
                          {"correlation", "co"},
                          {"cosine", "cos"},
@@ -481,6 +517,14 @@ object matches(object first, object second, object metric, double p, double max_
         if (std::find(aliases.begin(), aliases.end(), name) != aliases.end())
             name = aliases.front();
     }
+    if (name == "minkowski")
+        return descriptor_norms(x, y, p);
+    if (name == "euclidean" || name == "sqeuclidean")
+        return descriptor_norms(x, y, 2., name == "sqeuclidean");
+    if (name == "cityblock" || name == "manhattan")
+        return descriptor_norms(x, y, 1.);
+    if (name == "chebyshev")
+        return descriptor_norms(x, y, infinity);
     object dispersion;
     if (name == "seuclidean" || name == "mahalanobis") {
         auto both = n.attr("vstack")(nb::make_tuple(x, y));
@@ -490,22 +534,9 @@ object matches(object first, object second, object metric, double p, double max_
             dispersion = n.attr("linalg").attr("inv")(n.attr("atleast_2d")(n.attr("cov")(both.attr("T"))));
     }
     auto dist = n.attr("empty")(nb::make_tuple(a.shape(0), b.shape(0)));
-    for (int i = 0; i < a.shape(0); ++i) {
-        object diff = x[nb::int_(i)] - y, ab = n.attr("abs")(diff);
-        if (callable) {
-            for (Py_ssize_t j = 0; j < b.shape(0); ++j)
-                dist[nb::make_tuple(i, j)] = metric(at(a, i), at(b, j));
-        } else if (name == "hamming")
+    for (Py_ssize_t i = 0; i < a.shape(0); ++i) {
+        if (name == "hamming")
             dist[i] = n.attr("not_equal")(x[nb::int_(i)], y).attr("mean")(1);
-        else if (name == "euclidean" || name == "sqeuclidean") {
-            object sq = (diff * diff).attr("sum")(1);
-            dist[i] = name == "euclidean" ? n.attr("sqrt")(sq) : sq;
-        } else if (name == "cityblock" || name == "manhattan")
-            dist[i] = ab.attr("sum")(1);
-        else if (name == "chebyshev")
-            dist[i] = ab.attr("max")(1);
-        else if (name == "minkowski")
-            dist[i] = n.attr("power")(n.attr("power")(ab, p).attr("sum")(1), 1 / p);
         else if (name == "cosine" || name == "correlation") {
             object row = at(x, i), others = y;
             if (name == "correlation") {
@@ -516,11 +547,12 @@ object matches(object first, object second, object metric, double p, double max_
                                                        (n.attr("linalg").attr("norm")(others, "axis"_a = 1) *
                                                         n.attr("linalg").attr("norm")(row)),
                                      0, 2);
-        } else if (name == "seuclidean")
-            dist[i] = n.attr("sqrt")((diff * diff / dispersion).attr("sum")(1));
-        else if (name == "mahalanobis")
-            dist[i] = n.attr("sqrt")((n.attr("dot")(diff, dispersion) * diff).attr("sum")(1));
-        else {
+        } else if (name == "seuclidean" || name == "mahalanobis") {
+            object diff = x[nb::int_(i)] - y;
+            object terms = name == "seuclidean" ? diff * diff / dispersion
+                                                : n.attr("dot")(diff, dispersion) * diff;
+            dist[i] = n.attr("sqrt")(terms.attr("sum")(1));
+        } else {
             auto left = sb::as_c_array<double>(x), right = sb::as_c_array<double>(y);
             for (Py_ssize_t j = 0; j < b.shape(0); ++j) {
                 double tt = 0, ff = 0, tf = 0, ft = 0, numerator = 0, denominator = 0, js = 0;
@@ -591,21 +623,43 @@ object matches(object first, object second, object metric, double p, double max_
             }
         }
     }
-    auto left = n.attr("arange")(a.shape(0)), right = dist.attr("argmin")(1);
-    auto keep = n.attr("ones")(a.shape(0), "bool");
-    if (cross)
-        keep = n.attr("equal")(dist.attr("argmin")(0)[right], left);
-    auto ix = nb::make_tuple(left, right);
-    object closest = dist[ix];
-    if (std::isfinite(max_distance))
-        keep = n.attr("logical_and")(keep, n.attr("less")(closest, max_distance));
-    if (ratio < 1) {
-        dist[ix] = nb::float_(infinity);
-        auto next = dist.attr("min")(1);
-        next[n.attr("equal")(next, 0)] = n.attr("finfo")("float64").attr("eps");
-        keep = n.attr("logical_and")(keep, n.attr("less")(closest / next, ratio));
+    return dist;
+}
+
+object matches(object first, object second, object metric, double p, double max_distance, bool cross,
+               double ratio) {
+    auto a = packed(first), b = packed(second);
+    if (a.ndim() != 2 || b.ndim() != 2 || a.shape(1) != b.shape(1))
+        throw nb::value_error("Descriptor length must equal.");
+    auto name = PyCallable_Check(metric.ptr()) ? std::string()
+                : metric.is_none() ? (a.dtype().kind() == 'b' ? "hamming" : "euclidean")
+                                   : nb::cast<std::string>(metric);
+    if (name == "hamming") {
+        auto result = core().attr("match_descriptors_bool")(a, b, max_distance, cross, ratio);
+        if (!result.is_none())
+            return result;
     }
-    return n.attr("column_stack")(nb::make_tuple(left[keep], right[keep]));
+    auto n = np();
+    auto dist = descriptor_distances(a, b, metric, std::move(name), p);
+    auto left = n.attr("arange")(a.shape(0)), right = dist.attr("argmin")(1);
+    auto select = [&](object keep) {
+        left = left[keep];
+        right = right[keep];
+    };
+    if (cross)
+        select(n.attr("equal")(dist.attr("argmin")(0)[right], left));
+    if (max_distance < infinity)
+        select(n.attr("less")(dist[nb::make_tuple(left, right)], max_distance));
+    if (ratio < 1) {
+        // Discarded matches must not participate in e.g. an inf / inf ratio.
+        auto ix = nb::make_tuple(left, right);
+        object closest = dist[ix];
+        dist[ix] = nb::float_(infinity);
+        object next = dist.attr("min")(1)[left];
+        next[n.attr("equal")(next, 0)] = n.attr("finfo")("float64").attr("eps");
+        select(n.attr("less")(closest / next, ratio));
+    }
+    return n.attr("column_stack")(nb::make_tuple(left, right));
 }
 } // namespace
 void bind_descriptors(nb::module_ &f) {

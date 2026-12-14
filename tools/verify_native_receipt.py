@@ -39,9 +39,16 @@ def _binary(record: dict, path_key: str, digest_key: str) -> None:
 
 
 def _llvm(result: dict, name: str, minimum: int) -> None:
+    from formal.smt.checks import valid_mask_checks
+    from formal.smt.gaussian_checks import valid_gaussian_checks
+
+    checks = _rows(result, "checks")
+    validator = {"gaussian-refinement": valid_gaussian_checks, "mask-refinement": valid_mask_checks}.get(name)
+    if validator is not None and not validator(checks, native=True):
+        raise AssertionError(f"{name}: missing or invalid named proofs or negative controls")
     proved = False
     caught = set()
-    for claim in _rows(result, "checks"):
+    for claim in checks:
         label, status = claim.get("name"), claim.get("status")
         if not isinstance(label, str) or not label.strip() or "\0" in label or not isinstance(claim.get("detail"), str):
             raise AssertionError(f"{name}: invalid LLVM obligation")

@@ -13,6 +13,12 @@
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86_FP)
+#include <xmmintrin.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#endif
 
 namespace {
 using namespace slimcv;
@@ -155,6 +161,52 @@ void gaussian_bands() {
     set_num_threads(1);
 #endif
 }
+
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86_FP)
+void gaussian_uniform_fp() {
+    const std::vector<double> taps{1./256,8./256,28./256,56./256,70./256,56./256,28./256,8./256,1./256};
+    const std::vector<GaussianPass> passes{{0,taps},{1,taps}};
+    const auto compare = [&](const std::vector<float>& input, size_t width, unsigned mode = 0) {
+        const std::vector<size_t> shape{input.size()/width,width};
+        std::vector<float> expected(input.size()), actual(input.size());
+        const auto saved = _mm_getcsr();
+        const unsigned entry = 0x1f80u | _MM_EXCEPT_DIV_ZERO | mode;
+        _mm_setcsr(entry);
+        gaussian_nd_into(input.data(),expected.data(),type<float>,type<float>,shape,passes);
+        const auto reference = _mm_getcsr();
+        _mm_setcsr(entry);
+        gaussian_nd_uniform_into(input.data(),actual.data(),type<float>,type<float>,shape.data(),shape.size(),
+                                 taps.data(),taps.size(),GaussianBorder::nearest,0.);
+        const auto observed = _mm_getcsr();
+        _mm_setcsr(saved);
+        require(observed == reference && (observed & _MM_EXCEPT_DIV_ZERO),
+                "uniform Gaussian changed caller FP controls or sticky flags");
+        exact(actual,expected,"uniform Gaussian changed results under caller FP controls");
+    };
+
+    // Y stays normal. Only the final stores produce subnormals, including
+    // both a full vector and the scalar tail. FTZ must use the original path.
+    std::vector<float> tiny(2*65);
+    tiny[60] = tiny[65+60] = std::numeric_limits<float>::min();
+    compare(tiny,65);
+    compare(tiny,65,_MM_FLUSH_ZERO_ON);
+    tiny[0] = std::bit_cast<float>(UINT32_C(0x7f800001));
+    compare(tiny,65); // The caller's own invalid exception must survive replay.
+
+#ifdef _OPENMP
+    // The paired caller reaches row 257 and reads row 261. The generic
+    // caller stops in row 256, so only the second worker sees this sNaN.
+    std::vector<float> halo(513*512);
+    halo[261*512] = std::bit_cast<float>(UINT32_C(0x7f800001));
+    const int workers = get_num_threads(), dynamic = omp_get_dynamic();
+    omp_set_dynamic(0);
+    set_num_threads(2);
+    compare(halo,512);
+    set_num_threads(workers);
+    omp_set_dynamic(dynamic);
+#endif
+}
+#endif
 
 void reflected_magnitudes() {
     // Overlapping borders, interior vectors, repeated groups and row tails.
@@ -408,6 +460,9 @@ int main() try {
     validation();
     impulse();
     gaussian_bands();
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86_FP)
+    gaussian_uniform_fp();
+#endif
     reflected_magnitudes();
     exercise<U8>();
     exercise<float>();

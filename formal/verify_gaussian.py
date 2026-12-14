@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import json
 import math
-import os
 from pathlib import Path
-import re
 
 import numpy as np
 from scipy.ndimage import gaussian_filter
@@ -15,8 +12,10 @@ import slimcv as cv
 
 if __package__:
     from .gaussian_evidence import evidence, fast_error_bound
+    from .pipeline_execution import download as _download, equal as _equal, host as _host
 else:
     from gaussian_evidence import evidence, fast_error_bound
+    from pipeline_execution import download as _download, equal as _equal, host as _host
 
 
 def _cases():
@@ -42,13 +41,6 @@ def _cases():
     yield 'subnormals', tiny, 1., 'nearest', 4.
     yield 'bytes', rng.integers(0, 256, (11, 67), dtype=np.uint8), .5, 'reflect', 4.
     yield 'double', rng.standard_normal((7, 65)), 2., 'nearest', 4.
-
-
-def _equal(actual, expected, label):
-    if actual.shape != expected.shape or actual.dtype != expected.dtype:
-        raise AssertionError(f'{label}: expected {expected.shape} {expected.dtype}, got {actual.shape} {actual.dtype}')
-    bits = f'u{actual.itemsize}'
-    np.testing.assert_array_equal(actual.view(bits), expected.view(bits), err_msg=label)
 
 
 def _pass_axis0(data, kernel, mode):
@@ -93,51 +85,6 @@ def _check_error(actual, data, sigma, mode, radius, max_abs_input):
     if not math.isfinite(bound) or not 0 <= error <= bound:
         raise AssertionError(f'fast Gaussian error {error} exceeds bound {bound} at radius {radius}')
     return error, bound
-
-
-@contextmanager
-def _backend(name):
-    key = 'SLIMCV_PIPELINE_BACKEND'
-    saved = os.environ.get(key)
-    os.environ[key] = name
-    try:
-        yield
-    finally:
-        if saved is None:
-            del os.environ[key]
-        else:
-            os.environ[key] = saved
-
-
-def _dispatch(report, backend):
-    # The pipeline header reports host capabilities, not the executed kernel.
-    schedules = re.findall(r'\bsimd=(\S+)\s+backend=(\S+)', report)
-    if (not schedules or len(schedules) != report.count('backend=') or 'cuda fallback' in report
-            or any(ran != backend for _, ran in schedules)):
-        raise RuntimeError(f'expected executed {backend} schedule without fallback: {report}')
-    for simd, _ in schedules:
-        if backend == 'cpu' and (simd == 'none' or ('SLIMCV_DISABLE_SIMD' in os.environ and simd != 'scalar')):
-            raise RuntimeError(f'invalid CPU dispatch: {report}')
-    return schedules[0][0]
-
-
-def _host(plan, data, backend='cpu', out=None):
-    with _backend(backend):
-        result = plan.run(data) if out is None else plan.run_into(out, data)
-        report = plan.explain()
-    simd = _dispatch(report, backend)
-    if out is not None and result is not out:
-        raise AssertionError('run_into did not return the supplied output')
-    execution = dict(backend=backend, explain=report)
-    if backend == 'cpu':
-        execution['simd'] = simd
-    return result, execution
-
-
-def _download(image, device):
-    if not isinstance(image, cv.DeviceImage) or image.device != device:
-        raise RuntimeError(f'expected a resident CUDA result on device {device}')
-    return image.download()
 
 
 def _branches(data, options, precise, fast, backend):

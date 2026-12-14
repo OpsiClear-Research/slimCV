@@ -27,20 +27,25 @@ int initial_workers(OperatorInfo info, std::size_t pixels, int limit, std::size_
 // Without calibration, keep this decision independent of hardware discovery.
 int sdk_stencil_workers(OperatorInfo info, std::size_t pixels, int limit, std::size_t alignment);
 
-// A payload excludes padding, status words and reusable coefficients. The
-// caller also pays for publishing a full CPU result, even for packed masks.
+// One upload per group. Distinguish the logical payload from the bytes
+// actually crossing the link (including padded ballots). Publication writes
+// full host pixels even for packed masks. Reusable weights are not endpoints.
+struct DeviceTraffic {
+    std::size_t upload, payload = 0, download = 0, result = 0, outputs = 0;
+    DType widest = DType::boolean;
+    bool add(DType output, std::size_t bytes, std::size_t transferred);
+};
 struct DeviceCost {
-    std::size_t payload = 0, bucket = 0;
+    std::size_t payload = 0, transfer = 0, bucket = 0;
     double prior_us = 0;
     explicit operator bool() const { return payload != 0; }
 };
-DeviceCost device_cost(DType input, DType output, std::size_t upload, std::size_t result,
-                       double operations, std::size_t passes);
+DeviceCost device_cost(DType input, const DeviceTraffic& traffic, double operations, std::size_t launches);
 
 // Only warm, successful end-to-end submissions train the first visible
 // device. Separate input/output types and compute- vs transfer-heavy calls.
 class DeviceHistory {
-    std::array<std::atomic<float>, 4*4*2> factors_{};
+    std::array<std::atomic<float>, 4*4*2*2> factors_{};
 public:
     double estimate(const DeviceCost& work) const;
     bool probe(const DeviceCost& work, double cpu_us, std::size_t samples) const;

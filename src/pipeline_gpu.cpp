@@ -1,9 +1,11 @@
 #include "slimcv/pipeline_gpu.hpp"
+#include "pipeline_gpu_detail.hpp"
 #include <stdexcept>
 
 #if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
 #include "checked_math.hpp"
 #include "execution.hpp"
+#include "gradient_nd_detail.hpp"
 #include "image_gaussian.hpp"
 #include "image_validation.hpp"
 // On drivers without source-ordered copies the upload uses the calling
@@ -36,6 +38,8 @@ namespace slimcv::pipeline::backend {
 namespace {
 using namespace cuda;
 using std::size_t;
+using Ops = std::span<const Transform>;
+using Outputs = std::span<void* const>;
 
 // Bound signed device strides, RGB offsets and reflection. The image engine
 // separately verifies that spatial extents multiply to height*width.
@@ -105,16 +109,19 @@ size_t packed_row_bytes(size_t width) {
     return (width+tile_width-1)/tile_width*sizeof(std::uint32_t);
 }
 
+enum class Kind { host, resident, prefix, branch };
+
 struct Plan {
-    Layout layout{};
+    cuda::Layout layout{};
     std::vector<Pass> passes;
-    std::vector<double> weights;
     size_t slots[2]{}, output_bytes = 0, staging_bytes = 0;
+    size_t host_offset = 0, chain_size = 0, launches = 0;
+    DType output{};
     bool floating = false;
 
     // Share one symmetric half across axes. Only the 2D SDK folds uint8
     // normalization into the first pass's coefficients instead of its samples.
-    void gaussian_weights(int radius, double sigma, bool scaled, bool fast) {
+    static void gaussian_weights(std::vector<double>& weights, int radius, double sigma, bool scaled, bool fast) {
         const auto start = weights.size();
         weights.resize(start + (radius+1)*(scaled ? 2 : 1));
         auto* w = weights.data()+start;
@@ -133,7 +140,9 @@ struct Plan {
     // including packed masks, can stream directly into mapped host staging.
     bool mapped_output(bool unified) const noexcept { return unified && !floating; }
 
-    bool lower(View input, std::span<const Transform> ops, View output, bool unified) {
+    // Pricing uses the same fusion and packing decisions, but needs only
+    // the last pass and never allocates bytecode or generates coefficients.
+    bool lower(View input, Ops ops, Kind kind, bool unified, std::vector<double>* weights) {
         const auto shape = input.shape();
         layout.rank = static_cast<int>(input.rank());
         layout.pixels = 1;
@@ -144,11 +153,20 @@ struct Plan {
         }
         Pixel type = pixel(input.dtype);
         const bool avx = layout.rank == 2 && has_avx2();
+        Pass estimate;
+        Pass* last = nullptr;
         const auto begin = [&](Mode mode, Pixel intermediate) -> Pass& {
-            auto& capacity = slots[passes.size()%2];
-            const auto pixels = size_t(layout.pixels)*(mode == Mode::gray ? 3u : 1u);
-            capacity = std::max(capacity, pixels*size(type));
-            auto& pass = passes.emplace_back();
+            // Resident images and branches read an external, immutable first
+            // source. Size subsequent slots from the raw input before fusion.
+            if (weights && (last || kind == Kind::host || kind == Kind::prefix)) {
+                auto& capacity = slots[passes.size()%2];
+                const auto pixels = size_t(layout.pixels)*(mode == Mode::gray ? 3u : 1u);
+                capacity = std::max(capacity, pixels*size(type));
+            }
+            ++launches;
+            if (!weights) estimate = {};
+            last = weights ? &passes.emplace_back() : &estimate;
+            auto& pass = *last;
             pass.blocks = (layout.pixels+block_width-1)/block_width;
             auto& p = pass.params;
             p.mode = mode;
@@ -161,9 +179,9 @@ struct Plan {
             // An inspection needs the entire rounded prefix as a linear image.
             // Otherwise replace the producer in place, retaining its source
             // slot and bytecode; no intermediate frame or extra launch.
-            if (layout.rank != 2 || radius > paired_radius || inspect || passes.empty())
+            if (layout.rank != 2 || radius > paired_radius || inspect || !last)
                 return begin(mode, promoted);
-            auto& pass = passes.back();
+            auto& pass = *last;
             auto& p = pass.params;
             if (p.mode != Mode::point && p.mode != Mode::gray) return begin(mode, promoted);
             p.source = p.input;
@@ -204,13 +222,14 @@ struct Plan {
                 if (r) {
                     const bool scaled = layout.rank == 2 && type == Pixel::u8;
                     const bool fast = t.precision == GaussianPrecision::fast;
-                    const auto start = weights.size();
-                    gaussian_weights(r, t.parameter, scaled, fast);
+                    const auto start = weights ? weights->size() : 0;
+                    if (weights) gaussian_weights(*weights, r, t.parameter, scaled, fast);
                     // Byte RGB conversion alone guarantees bounded doubles.
                     // A suffix (e.g. scale) can invalidate that proof.
-                    const bool gray_bytes = !passes.empty() && passes.back().params.mode == Mode::gray &&
-                                            passes.back().params.input == Pixel::u8 && !passes.back().params.count;
+                    const bool gray_bytes = last && last->params.mode == Mode::gray &&
+                                            last->params.input == Pixel::u8 && !last->params.count;
                     const bool inspect = avx && layout.extent[1] >= 8 && type == Pixel::f64 && !gray_bytes;
+                    launches += inspect;
                     for (int axis = 0; axis < layout.rank; ++axis) {
                         auto& pass = axis == 0 ? neighborhood(Mode::gaussian, promoted, r, inspect, fast)
                                                : begin(Mode::gaussian, promoted);
@@ -228,7 +247,7 @@ struct Plan {
                 }
             }
             // Fuse pointwise work directly into the preceding output store.
-            if (passes.empty() || passes.back().params.count == static_cast<int>(std::size(passes.back().params.steps)))
+            if (!last || last->params.count == static_cast<int>(std::size(last->params.steps)))
                 begin(Mode::point, type);
             Code code;
             switch (t.op) {
@@ -242,23 +261,31 @@ struct Plan {
             case Op::clamp: code = Code::clamp; break;
             default: return false;
             }
-            auto& p = passes.back().params;
+            auto& p = last->params;
             p.steps[p.count++] = {t.parameter, code, type};
         }
-        output_bytes = bytes(output);
-        floating = output.dtype == DType::f32 || output.dtype == DType::f64;
-        // Only the last store can pack a mask: any intermediate boolean
-        // image is still read back by the next pass as one byte per pixel.
-        auto& tail = passes.back().params;
-        tail.pack = output.dtype == DType::boolean;
-        if (!tail.pack) staging_bytes = output_bytes + (floating ? sizeof(int) : 0);
-        else if (passes.back().shared_bytes)
-            staging_bytes = layout.extent[0]*packed_row_bytes(layout.extent[1]);
-        else staging_bytes = (output_bytes+block_width-1)/block_width*(block_width/8);
-        if (!mapped_output(unified)) {
-            auto& final = slots[passes.size()%2];
-            final = std::max(final, unified ? output_bytes : staging_bytes);
-        }
+        output = type == Pixel::boolean ? DType::boolean : type == Pixel::u8 ? DType::u8 :
+                 type == Pixel::f32 ? DType::f32 : DType::f64;
+        output_bytes = size_t(layout.pixels)*size(type);
+        // Private prefixes can contain NaNs: only published floating results
+        // need a payload check. Both kinds of device result retain byte masks.
+        floating = kind != Kind::prefix && (type == Pixel::f32 || type == Pixel::f64);
+        if (kind == Kind::host || kind == Kind::branch) {
+            staging_bytes = output_bytes;
+            if (type == Pixel::boolean) {
+                const auto packed = last->shared_bytes ? layout.extent[0]*packed_row_bytes(layout.extent[1])
+                    : (output_bytes+block_width-1)/block_width*(block_width/8);
+                // A padded ballot can be larger than a narrow row of bytes.
+                if (packed < output_bytes) {
+                    last->params.pack = 1;
+                    staging_bytes = packed;
+                }
+            } else if (floating && !unified) staging_bytes += sizeof(int);
+            if (!mapped_output(unified)) {
+                auto& final = slots[passes.size()%2];
+                final = std::max(final, staging_bytes);
+            }
+        } else if (kind == Kind::resident && floating && !unified) staging_bytes = sizeof(int);
         for (auto& slot : slots) slot = (slot+255) & ~size_t{255};
         return true;
     }
@@ -354,27 +381,105 @@ struct Context {
     }
 };
 
+bool same(const Transform& a, const Transform& b) {
+    const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+    return a.op == b.op && a.border == b.border && a.precision == b.precision &&
+           bits(a.parameter) == bits(b.parameter) && bits(a.truncate) == bits(b.truncate);
+}
+
+// Leave each output a real store, even when it requests the shared prefix
+// itself. No identity kernel, storage alias or extra D2D copy is needed.
+size_t common_prefix(GpuBranches paths) {
+    if (paths.size() == 1) return 0;
+    const auto first = paths.front();
+    size_t count = first.size()-1;
+    for (const auto path : paths.subspan(1)) {
+        count = std::min(count, path.size()-1);
+        size_t i = 0;
+        while (i < count && same(first[i], path[i])) ++i;
+        count = i;
+        if (!count) break;
+    }
+    return count;
+}
+
 struct CachedPlan {
     View layout{};
     std::vector<Transform> ops;
-    Plan plan;
-    bool resident = false;
+    std::vector<double> weights;
+    Plan plan; // single chain, or the private common prefix of a group
+    std::vector<Plan> branches;
+    size_t slots[2]{}, shared_bytes = 0, staging_bytes = 0;
+    bool resident = false, floating = false;
+    GpuGroupStats stats;
 
-    bool matches(View input, std::span<const Transform> requested, bool on_device) const {
-        const auto same = [](const Transform& a, const Transform& b) {
-            const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
-            return a.op == b.op && a.border == b.border && a.precision == b.precision &&
-                   bits(a.parameter) == bits(b.parameter) && bits(a.truncate) == bits(b.truncate);
-        };
-        return resident == on_device && ops.size() == requested.size() &&
-               layout.dtype == input.dtype && layout.channels == input.channels &&
-               layout.shape() == input.shape() &&
-               plan.passes.front().params.avx == (input.rank() == 2 && has_avx2()) &&
-               std::equal(ops.begin(), ops.end(), requested.begin(), requested.end(), same);
+    bool matches(View input, GpuBranches paths, bool on_device) const {
+        if (ops.empty() || resident != on_device || paths.size() != (branches.empty() ? 1 : branches.size()) ||
+            layout.dtype != input.dtype || layout.channels != input.channels || layout.shape() != input.shape())
+            return false;
+        const auto& first = branches.empty() ? plan : branches.front();
+        if (first.passes.front().params.avx != (input.rank() == 2 && has_avx2())) return false;
+        auto stored = ops.begin();
+        for (size_t i = 0; i < paths.size(); ++i) {
+            const auto path = paths[i];
+            if (path.size() != (branches.empty() ? ops.size() : branches[i].chain_size) ||
+                !std::equal(path.begin(), path.end(), stored, same)) return false;
+            stored += path.size();
+        }
+        return true;
     }
+
+    bool lower(View input, GpuBranches paths, bool unified, bool on_device) {
+        layout = input;
+        layout.data = nullptr;
+        resident = on_device;
+        const auto include = [&](Plan& part, Ops chain, Kind kind) {
+            if (!part.lower(input, chain, kind, unified, &weights)) return false;
+            for (size_t i = 0; i < 2; ++i) slots[i] = std::max(slots[i], part.slots[i]);
+            floating |= part.floating;
+            // Separate every mapped word and keep D2H status flags aligned.
+            constexpr auto limit = std::numeric_limits<size_t>::max()-16;
+            part.host_offset = (staging_bytes+7) & ~size_t{7};
+            return slimcv::detail::try_add(part.host_offset, part.staging_bytes, limit, staging_bytes);
+        };
+        if (paths.size() == 1) {
+            if (!include(plan, paths.front(), resident ? Kind::resident : Kind::host)) return false;
+        } else {
+            const auto common = common_prefix(paths);
+            cost::DeviceTraffic traffic{bytes(input)};
+            if (common) {
+                if (!include(plan, paths.front().first(common), Kind::prefix)) return false;
+                input.dtype = plan.output;
+                input.channels = 1;
+            }
+            // A single, immutable source survives all branches. Intermediate
+            // planes and D2H source slots are recycled in stream order.
+            shared_bytes = (bytes(input)+255) & ~size_t{255};
+            branches.resize(paths.size());
+            size_t launches = plan.launches;
+            for (size_t i = 0; i < paths.size(); ++i) {
+                auto& branch = branches[i];
+                branch.chain_size = paths[i].size();
+                if (!include(branch, paths[i].subspan(common), Kind::branch) ||
+                    !traffic.add(branch.output, branch.output_bytes, branch.staging_bytes)) return false;
+                launches += branch.launches;
+            }
+            stats = {traffic.upload+traffic.payload, traffic.upload+traffic.download, common, launches};
+        }
+        if (unified && floating) staging_bytes += sizeof(int);
+        size_t count = 0;
+        for (const auto path : paths)
+            if (!slimcv::detail::try_add(count, path.size(), ops.max_size(), count)) return false;
+        ops.reserve(count);
+        for (const auto path : paths) ops.insert(ops.end(), path.begin(), path.end());
+        return true;
+    }
+
     size_t retained() const {
-        return ops.capacity()*sizeof(Transform) + plan.passes.capacity()*sizeof(Pass) +
-               plan.weights.capacity()*sizeof(double);
+        auto n = ops.capacity()*sizeof(Transform) + plan.passes.capacity()*sizeof(Pass) +
+                 weights.capacity()*sizeof(double) + branches.capacity()*sizeof(Plan);
+        for (const auto& branch : branches) n += branch.passes.capacity()*sizeof(Pass);
+        return n;
     }
 };
 
@@ -427,11 +532,24 @@ struct Workspace {
         }
         return reserve(staging, pinned, required, cuMemAllocHost, cuMemFreeHost);
     }
-    unsigned char* result_flag(bool unified) const noexcept {
-        // Without UVA the copy engine appends the flag to the actual result,
-        // not to the capacity of a possibly much larger reused allocation.
-        const auto end = unified ? pinned : cached.plan.staging_bytes;
-        return static_cast<unsigned char*>(staging)+(end-sizeof(int));
+    unsigned char* mapped_flag() const noexcept {
+        return static_cast<unsigned char*>(staging)+(pinned-sizeof(int));
+    }
+    bool has_nan(bool unified) const noexcept {
+        if (!cached.floating) return false;
+        const auto set = [](const void* flag) {
+            int value;
+            std::memcpy(&value, flag, sizeof(value));
+            return value != 0;
+        };
+        if (unified) return set(mapped_flag());
+        // Without UVA each floating D2H copy carries its own status word.
+        const auto failed = [&](const Plan& part) {
+            return part.floating && set(static_cast<unsigned char*>(staging) +
+                                        part.host_offset + part.staging_bytes - sizeof(int));
+        };
+        return cached.branches.empty() ? failed(cached.plan) :
+               std::any_of(cached.branches.begin(), cached.branches.end(), failed);
     }
     void release() noexcept {
         discard(storage, capacity, cuMemFree);
@@ -450,53 +568,29 @@ struct Workspace {
         quarantined = true;
         return false;
     }
-    bool prepare(View input, std::span<const Transform> ops, View result, bool unified, bool resident,
-                 size_t pinned_budget, bool& upload) {
+    bool prepare(View input, GpuBranches paths, bool unified, bool resident, size_t pinned_budget, bool& upload) {
         // A plan prepared in isolation may first need upload space on a
         // later, overlapping lease. Never grow it for isolated submissions.
-        if (cached.matches(input, ops, resident))
+        if (cached.matches(input, paths, resident))
             return !overlapping || resident || reserve_host(0, bytes(input), pinned_budget);
         CachedPlan next;
-        if (!next.plan.lower(input, ops, result, unified)) return false;
-        next.resident = resident;
-        if (resident) {
-            // The first source and final destination belong to DeviceImages.
-            // Only the inputs to subsequent passes need ping-pong storage.
-            auto& plan = next.plan;
-            plan.slots[0] = plan.slots[1] = 0;
-            for (size_t i = 1; i < plan.passes.size(); ++i) {
-                auto& slot = plan.slots[i%2];
-                // A tiled prefix may narrow the incoming storage type before
-                // the stencil. Its raw source, not its arithmetic, sizes the slot.
-                const auto& pass = plan.passes[i];
-                const auto raw = pass.shared_bytes ? pass.params.source : pass.params.input;
-                const auto n = size_t(plan.layout.pixels)*size(raw);
-                slot = std::max(slot, (n+255) & ~size_t{255});
-            }
-            // A later invocation must be able to read a mask as an image.
-            plan.passes.back().params.pack = 0;
-            plan.staging_bytes = plan.floating ? sizeof(int) : 0;
-        }
-        next.layout = input;
-        next.layout.data = nullptr; // never retain a caller's buffer
-        next.ops.assign(ops.begin(), ops.end());
-
-        const auto& plan = next.plan;
-        const size_t weights = plan.weights.size()*sizeof(double);
+        if (!next.lower(input, paths, unified, resident)) return false;
+        const size_t weights = next.weights.size()*sizeof(double);
         // Reserve the whole-image inspection word before the first aligned weight.
         const size_t padding = weights ? sizeof(double) : 0;
         const size_t limit = std::numeric_limits<size_t>::max()-padding;
         size_t required;
-        if (!slimcv::detail::try_add(plan.slots[0], plan.slots[1], limit, required) ||
+        if (!slimcv::detail::try_add(next.slots[0], next.slots[1], limit, required) ||
+            !slimcv::detail::try_add(required, next.shared_bytes, limit, required) ||
             !slimcv::detail::try_add(required, weights, limit, required)) return false;
         required += padding;
         // Coefficients live at the end of the allocation, independent of
         // the ping-pong frame sizes or the other operations in the chain.
-        upload = weights && (required > capacity || plan.weights.size() != cached.plan.weights.size() ||
-                             std::memcmp(plan.weights.data(), cached.plan.weights.data(), weights) != 0);
+        upload = weights && (required > capacity || next.weights.size() != cached.weights.size() ||
+                             std::memcmp(next.weights.data(), cached.weights.data(), weights) != 0);
         if (!ensure_stream()) return false;
         if (!reserve(storage, capacity, required, cuMemAlloc, cuMemFree) ||
-            !reserve_host(plan.staging_bytes, resident ? 0 : bytes(input), pinned_budget)) {
+            !reserve_host(next.staging_bytes, resident ? 0 : bytes(input), pinned_budget)) {
             release();
             return false;
         }
@@ -529,7 +623,7 @@ struct Device {
     CUdevice id{};
     CUcontext context{};
     CUmodule module{};
-    CUfunction inspect{}, transform{}, stencil{};
+    CUfunction inspect{}, transform{}, stencil{}, reindex{};
     char name[256]{};
     int arch = 0;
     bool unified = false;
@@ -577,7 +671,8 @@ struct Device {
         if (cuModuleLoadData(&candidate, image) != CUDA_SUCCESS) return false;
         if (cuModuleGetFunction(&inspect, candidate, "inspect") != CUDA_SUCCESS ||
             cuModuleGetFunction(&transform, candidate, "transform") != CUDA_SUCCESS ||
-            cuModuleGetFunction(&stencil, candidate, "stencil") != CUDA_SUCCESS) {
+            cuModuleGetFunction(&stencil, candidate, "stencil") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&reindex, candidate, "reindex") != CUDA_SUCCESS) {
             cuModuleUnload(candidate);
             return false;
         }
@@ -708,7 +803,7 @@ struct Device {
         cuDevicePrimaryCtxRelease(id);
     }
 
-    Workspace* acquire(View input, std::span<const Transform> ops, bool resident) {
+    Workspace* acquire(View input, GpuBranches paths, bool resident) {
         std::unique_lock lock(mutex);
         for (;;) {
             Workspace* slot = nullptr;
@@ -718,7 +813,7 @@ struct Device {
                 if (!slot) slot = &w;
                 // Preserve matching plans and their device-side coefficients
                 // across changing arrival orders. Bound lock-held comparisons.
-                if (ops.empty() || (ops.size() <= 16 && w.cached.matches(input, ops, resident))) {
+                if (paths.empty() || (w.cached.ops.size() <= 16 && w.cached.matches(input, paths, resident))) {
                     slot = &w;
                     break;
                 }
@@ -739,8 +834,8 @@ struct Device {
         Device& device;
         Workspace* slot;
 
-        Lease(Device& gpu, View input, std::span<const Transform> ops, bool resident)
-            : device(gpu), slot(gpu.acquire(input, ops, resident)) {}
+        Lease(Device& gpu, View input, GpuBranches paths, bool resident)
+            : device(gpu), slot(gpu.acquire(input, paths, resident)) {}
         Lease(const Lease&) = delete;
         Lease& operator=(const Lease&) = delete;
         ~Lease() {
@@ -771,7 +866,7 @@ struct Device {
             std::memcpy(w.staging, input.data, n);
             return cuMemcpyHtoDAsync(destination, w.staging, n, w.stream) == CUDA_SUCCESS;
         }
-        const auto* coefficients = w.cached.plan.weights.data();
+        const auto* coefficients = w.cached.weights.data();
 #if CUDA_VERSION >= 12080
         if (batch) {
             // Unlike a plain asynchronous upload, this explicitly consumes
@@ -812,15 +907,10 @@ struct Device {
         return true;
     }
 
-    bool enqueue(Workspace& w, View input, bool upload_weights, Buffer* source, Buffer* destination) noexcept {
-        const auto& plan = w.cached.plan;
+    bool submit(Workspace& w, const Plan& plan, CUdeviceptr src, CUdeviceptr result, CUdeviceptr weights) noexcept {
         const auto stream = w.stream;
-        const bool mapped = !source && plan.mapped_output(unified);
-        const size_t weight_bytes = plan.weights.size()*sizeof(double);
-        const CUdeviceptr weights = w.storage+w.capacity-weight_bytes;
-        if (!upload(w, input, w.storage, weights, upload_weights ? weight_bytes : 0)) return false;
+        const bool mapped = !result && plan.mapped_output(unified);
         const int n = plan.layout.pixels;
-        CUdeviceptr src = source ? source->address : w.storage;
         CUdeviceptr unsafe = 0;
         for (size_t i = 0; i < plan.passes.size(); ++i) {
             const auto& pass = plan.passes[i];
@@ -830,19 +920,14 @@ struct Device {
                 if (unsafe && (cuMemsetD32Async(unsafe, 0, 1, stream) != CUDA_SUCCESS ||
                                !launch(stream, inspect, (n+block_width-1)/block_width, 0, src, n, unsafe))) return false;
             }
-            CUdeviceptr dst = w.storage + (i%2 ? 0 : plan.slots[0]);
+            CUdeviceptr dst = w.storage + (i%2 ? 0 : w.cached.slots[0]);
             CUdeviceptr check = 0;
             if (i+1 == plan.passes.size()) {
-                if (destination) dst = destination->address;
-                else if (mapped) dst = reinterpret_cast<CUdeviceptr>(w.staging);
+                if (result) dst = result;
+                else if (mapped) dst = reinterpret_cast<CUdeviceptr>(w.staging)+plan.host_offset;
                 if (plan.floating) {
                     if (unified) {
-                        // Only NaN-producing warps touch this mapped word.
-                        // Keep normal floating payloads on the copy engine,
-                        // without a device memset or a status DMA of their own.
-                        auto* flag = w.result_flag(true);
-                        std::memset(flag, 0, sizeof(int));
-                        check = reinterpret_cast<CUdeviceptr>(flag);
+                        check = reinterpret_cast<CUdeviceptr>(w.mapped_flag());
                     } else {
                         check = dst+plan.output_bytes;
                         if (cuMemsetD32Async(check, 0, 1, stream) != CUDA_SUCCESS) return false;
@@ -853,17 +938,35 @@ struct Device {
                         src, dst, plan.layout, p, weights+pass.offset*sizeof(double), unsafe, check)) return false;
             src = dst;
         }
-        if (source)
+        if (result)
             return !plan.floating || unified ||
                    cuMemcpyDtoHAsync(w.staging, src+plan.output_bytes, sizeof(int), stream) == CUDA_SUCCESS;
-        const size_t transfer = unified && plan.floating ? plan.output_bytes : plan.staging_bytes;
-        return mapped || cuMemcpyDtoHAsync(w.staging, src, transfer, stream) == CUDA_SUCCESS;
+        return mapped || cuMemcpyDtoHAsync(static_cast<unsigned char*>(w.staging)+plan.host_offset,
+                                          src, plan.staging_bytes, stream) == CUDA_SUCCESS;
     }
 
-    Status run(Workspace& w, View input, std::span<const Transform> ops, View result, void* output, int* workers,
-               Buffer* source = nullptr, Buffer* destination = nullptr) {
+    bool enqueue(Workspace& w, View input, bool upload_weights, Buffer* source, Buffer* destination) noexcept {
+        const auto& job = w.cached;
+        const size_t weight_bytes = job.weights.size()*sizeof(double);
+        const CUdeviceptr weights = w.storage+w.capacity-weight_bytes;
+        const CUdeviceptr shared = w.storage+job.slots[0]+job.slots[1];
+        const CUdeviceptr ingress = job.plan.passes.empty() ? shared : w.storage;
+        // Reset once, never between outputs: a late clean sibling must not
+        // erase an earlier NaN. The flag lies beyond the pinned upload too.
+        if (unified && job.floating) std::memset(w.mapped_flag(), 0, sizeof(int));
+        if (!upload(w, input, ingress, weights, upload_weights ? weight_bytes : 0)) return false;
+        if (job.branches.empty())
+            return submit(w, job.plan, source ? source->address : ingress, destination ? destination->address : 0, weights);
+        if (!job.plan.passes.empty() && !submit(w, job.plan, ingress, shared, weights)) return false;
+        for (const auto& branch : job.branches)
+            if (!submit(w, branch, shared, 0, weights)) return false;
+        return true;
+    }
+
+    Status run(Workspace& w, View input, GpuBranches paths, Outputs outputs, int* workers,
+               Buffer* source = nullptr, Buffer* destination = nullptr, GpuGroupStats* stats = nullptr) {
         bool upload_weights = false;
-        if (!w.prepare(input, ops, result, unified, source != nullptr, pinned_budget(), upload_weights))
+        if (!w.prepare(input, paths, unified, source != nullptr, pinned_budget(), upload_weights))
             return Status::failure;
         // All potentially throwing preparation precedes the first enqueue.
         // Drain even a partially submitted chain before touching its buffers.
@@ -877,13 +980,18 @@ struct Device {
         }
         Status status = Status::failure;
         if (submitted) {
-            int nan = 0;
-            if (w.cached.plan.floating) std::memcpy(&nan, w.result_flag(unified), sizeof(nan));
-            status = nan ? Status::nan : Status::success;
-            if (!nan && !source) {
-                int team = workers && !w.overlapping && active.load(std::memory_order_relaxed) == 1 ? *workers : 1;
-                w.cached.plan.publish(w.staging, output, team);
-                if (workers) *workers = team;
+            status = w.has_nan(unified) ? Status::nan : Status::success;
+            if (status == Status::success && !source) {
+                const int cap = workers && !w.overlapping && active.load(std::memory_order_relaxed) == 1 ? *workers : 1;
+                int used = 1;
+                for (size_t i = 0; i < outputs.size(); ++i) {
+                    const auto& plan = w.cached.branches.empty() ? w.cached.plan : w.cached.branches[i];
+                    int team = cap;
+                    plan.publish(static_cast<unsigned char*>(w.staging)+plan.host_offset, outputs[i], team);
+                    used = std::max(used, team);
+                }
+                if (workers) *workers = used;
+                if (stats) *stats = w.cached.stats;
             }
         }
         // Keep the same total idle-workspace budget at either stream count.
@@ -907,14 +1015,54 @@ bool gpu_supports(View input, std::span<const Transform> ops) {
     return eligible(input, ops, result) && gpu_available();
 }
 
-bool gpu_run(View input, std::span<const Transform> ops, void* output, int* workers) {
-    View result;
-    if (!eligible(input, ops, result) || !disjoint(input, ops, result, output, workers)) return false;
+cost::DeviceCost gpu_cost(View input, GpuBranches paths) {
+    if (!addressable(input)) return {};
+    ir::Environment env;
+    if (!env.held) return {};
+    cost::DeviceTraffic traffic{bytes(input)};
+    size_t launches = 0;
+    double operations = 0;
+    const auto count = [&](View source, Ops ops, Kind kind) {
+        Plan part;
+        if (!part.lower(source, ops, kind, true, nullptr)) return false;
+        launches += part.launches;
+        for (const auto& t : ops) {
+            if (t.op == Op::gaussian) operations += describe(t).ops_per_pixel*0.5*source.rank();
+            else if (t.op == Op::sobel || t.op == Op::scharr || t.op == Op::prewitt) {
+                if (source.rank() == 1) operations += source.dtype == DType::u8 ? 3 : 1;
+                else if (source.rank() == 2) operations += describe(t).ops_per_pixel;
+                else operations += 2.0*source.rank()*slimcv::detail::gradient_nd_taps(source.rank());
+            } else operations += describe(t).ops_per_pixel;
+        }
+        if (kind != Kind::prefix) return traffic.add(part.output, part.output_bytes, part.staging_bytes);
+        input.dtype = part.output;
+        input.channels = 1;
+        return true;
+    };
+    const auto original = input.dtype;
+    const auto common = common_prefix(paths);
+    if (common && !count(input, paths.front().first(common), Kind::prefix)) return {};
+    for (const auto path : paths)
+        if (!count(input, path.subspan(common), Kind::branch)) return {};
+    return cost::device_cost(original, traffic, operations*input.height*input.width, launches);
+}
+
+static bool run_host(View input, GpuBranches paths, Outputs outputs, int* workers, GpuGroupStats* stats = nullptr) {
     auto& gpu = *device();
     Context current(gpu.context);
     if (!gpu.initialize(current)) return false;
-    Device::Lease lease(gpu, input, ops, false);
-    return lease.slot && gpu.run(*lease.slot, input, ops, result, output, workers) == Status::success;
+    Device::Lease lease(gpu, input, paths, false);
+    return lease.slot && gpu.run(*lease.slot, input, paths, outputs, workers, nullptr, nullptr, stats) == Status::success;
+}
+
+bool gpu_run_group(View input, GpuBranches paths, Outputs outputs, int& workers, GpuGroupStats& stats) {
+    return addressable(input) && supported_fp() && run_host(input, paths, outputs, &workers, &stats);
+}
+
+bool gpu_run(View input, std::span<const Transform> ops, void* output, int* workers) {
+    View result;
+    return eligible(input, ops, result) && disjoint(input, ops, result, output, workers) &&
+           run_host(input, {&ops, 1}, {&output, 1}, workers);
 }
 } // namespace slimcv::pipeline::backend
 
@@ -973,13 +1121,62 @@ DeviceImage DeviceImage::run(std::span<const Transform> ops) const {
     const bool floating = result.dtype == DType::f32 || result.dtype == DType::f64;
     const auto n = backend::bytes(result)+(!gpu->unified && floating ? sizeof(int) : 0);
     // Queue before allocating so waiting callers consume no extra device space.
-    backend::Device::Lease lease(*gpu, src.layout, ops, true);
+    const backend::GpuBranches paths{&ops, 1};
+    backend::Device::Lease lease(*gpu, src.layout, paths, true);
     if (!lease.slot) throw std::runtime_error("CUDA transform stream unavailable");
     auto dst = std::make_shared<Storage>(result, gpu, n);
-    const auto status = gpu->run(*lease.slot, src.layout, ops, result, nullptr, nullptr, src.buffer.get(), dst->buffer.get());
+    const auto status = gpu->run(*lease.slot, src.layout, paths, {}, nullptr, src.buffer.get(), dst->buffer.get());
     if (status == backend::Status::nan)
         throw std::runtime_error("CUDA cannot preserve NaN payloads in floating-point results");
     if (status != backend::Status::success) throw std::runtime_error("CUDA image transform failed");
+    return DeviceImage(std::move(dst));
+}
+
+DeviceImage DeviceImage::crop(std::size_t top, std::size_t left, std::size_t height, std::size_t width,
+                              DihedralOp orientation) const {
+    const auto& src = storage();
+    auto shape = src.layout.shape();
+    const auto rank = src.layout.rank();
+    if (rank < 2) throw std::invalid_argument("CUDA plane operations require at least two spatial axes");
+    const auto h = shape[rank-2], w = shape[rank-1];
+    if (!height || height > h || top > h-height || !width || width > w || left > w-width)
+        throw std::invalid_argument("CUDA crop must be nonempty and within the image");
+    if (orientation < DihedralOp::identity || orientation > DihedralOp::rotate_270_cw)
+        throw std::invalid_argument("EXIF orientation must be in 1..8");
+    const auto& gpu = src.owner;
+    backend::Context current(gpu->context);
+    gpu->require(current);
+    if (height == h && width == w && orientation == DihedralOp::identity) return *this;
+
+    const bool flip_y = orientation == DihedralOp::rotate_180 || orientation == DihedralOp::flip_v ||
+                        orientation == DihedralOp::rotate_90_cw || orientation == DihedralOp::transverse;
+    const bool flip_x = orientation == DihedralOp::flip_h || orientation == DihedralOp::rotate_180 ||
+                        orientation == DihedralOp::transverse || orientation == DihedralOp::rotate_270_cw;
+    const auto origin = (top+(flip_y ? height-1 : 0))*w + left+(flip_x ? width-1 : 0);
+    int row = flip_y ? -int(w) : int(w), col = flip_x ? -1 : 1;
+    if (orientation >= DihedralOp::transpose) {
+        std::swap(height, width);
+        std::swap(row, col);
+    }
+    shape[rank-2] = height;
+    shape[rank-1] = width;
+    const auto result = View::from_shape(nullptr, {shape.data(), rank}, src.layout.dtype, src.layout.channels);
+    // Upload bounded the whole image by INT_MAX/3 pixels. Each signed
+    // stride walks within one plane, including for interleaved RGB.
+    const backend::cuda::PlaneMap map{int(result.height*result.width), int(width), int(height), int(h*w),
+                                      int(origin), row, col, int(result.channels), int(backend::size(backend::pixel(result.dtype)))};
+    backend::Device::Lease lease(*gpu, src.layout, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) throw std::runtime_error("CUDA reindex stream unavailable");
+    auto dst = std::make_shared<Storage>(result, gpu, backend::bytes(result));
+    constexpr auto block = backend::cuda::block_width;
+    const bool submitted = backend::launch(lease.slot->stream, gpu->reindex, (map.pixels+block-1)/block, 0,
+                                           src.buffer->address, dst->buffer->address, map);
+    if (!lease.slot->drain()) {
+        src.buffer->unsafe.store(true, std::memory_order_relaxed);
+        dst->buffer->unsafe.store(true, std::memory_order_relaxed);
+        throw std::runtime_error("CUDA reindex synchronization failed");
+    }
+    if (!submitted) throw std::runtime_error("CUDA reindex failed");
     return DeviceImage(std::move(dst));
 }
 
@@ -1004,6 +1201,8 @@ bool gpu_available() { return false; }
 std::string gpu_name() { return {}; }
 bool gpu_supports(View, std::span<const Transform>) { return false; }
 bool gpu_run(View, std::span<const Transform>, void*, int*) { return false; }
+cost::DeviceCost gpu_cost(View, GpuBranches) { return {}; }
+bool gpu_run_group(View, GpuBranches, std::span<void* const>, int&, GpuGroupStats&) { return false; }
 } // namespace slimcv::pipeline::backend
 
 namespace slimcv::pipeline {
@@ -1015,11 +1214,18 @@ DeviceImage DeviceImage::upload(View) { cuda_disabled(); }
 View DeviceImage::layout() const { cuda_disabled(); }
 int DeviceImage::device() const { cuda_disabled(); }
 DeviceImage DeviceImage::run(std::span<const Transform>) const { cuda_disabled(); }
+DeviceImage DeviceImage::crop(std::size_t, std::size_t, std::size_t, std::size_t, DihedralOp) const { cuda_disabled(); }
 void DeviceImage::download_into(std::span<std::byte>) const { cuda_disabled(); }
 } // namespace slimcv::pipeline
 #endif
 
 namespace slimcv::pipeline {
+DeviceImage DeviceImage::orient(DihedralOp orientation) const {
+    const auto view = layout();
+    if (view.rank() < 2) throw std::invalid_argument("CUDA plane operations require at least two spatial axes");
+    return crop(0, 0, view.shape()[view.rank()-2], view.width, orientation);
+}
+
 Image DeviceImage::download() const {
     Image result(layout(), Image::Uninitialized{});
     download_into({static_cast<std::byte*>(result.data()), ImageEngine::byte_size(result.view())});

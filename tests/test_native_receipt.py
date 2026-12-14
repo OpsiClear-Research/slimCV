@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from formal.smt.checks import MASK_CONTROLS, MASK_PROOFS
+from formal.smt.gaussian_checks import GAUSSIAN_CONTROLS, GAUSSIAN_PROOFS
 from tools.verify_release_receipts import validate_kernelverify_receipt
 
 
@@ -23,9 +25,12 @@ def _check(spec):
         "digest_scope": "direct_command_only", "status": "tested",
     }
     if kind == "llvm":
-        proofs = [{"name": "equivalence", "status": "proved", "detail": "UNSAT"}]
-        proofs.extend({"name": f"mutant{i}", "status": "caught", "detail": "SAT"}
-                      for i in range(spec.get("require_negative_controls", 1)))
+        names, controls = {
+            "gaussian-refinement": (GAUSSIAN_PROOFS, GAUSSIAN_CONTROLS),
+            "mask-refinement": (MASK_PROOFS, MASK_CONTROLS),
+        }.get(spec["name"], (("equivalence",), ("mutant",)))
+        proofs = [{"name": name, "status": "proved", "detail": "UNSAT"} for name in sorted(names)]
+        proofs.extend({"name": name, "status": "caught", "detail": "SAT"} for name in sorted(controls))
         row.update(status="proved", result={"passed": True, "checks": proofs})
     elif kind == "performance":
         row.update(status="measured", result={"passed": True, "metrics": {"median_ns": 123}})
@@ -140,6 +145,26 @@ def test_proof_and_control_thresholds_are_per_check(damage):
     else:
         result["passed"] = False
     with pytest.raises(AssertionError):
+        validate_kernelverify_receipt(receipt)
+
+
+def test_native_gaussian_requires_paired_vertical_window():
+    receipt = _receipt()
+    row = next(r for r in receipt["project_checks"]["checks"] if r["name"] == "gaussian-refinement")
+    claims = row["result"]["checks"]
+    row["result"]["checks"] = [c for c in claims if c["name"] != "gaussian.vertical_pair.9"]
+    with pytest.raises(AssertionError, match="gaussian-refinement"):
+        validate_kernelverify_receipt(receipt)
+
+
+@pytest.mark.parametrize("filename", ["kernelverify.json", "kernelverify-cuda.json"])
+@pytest.mark.parametrize("status", ["proved", "caught"])
+def test_unrelated_claim_cannot_replace_a_named_mask_obligation(filename, status):
+    receipt = _receipt(filename)
+    row = next(r for r in receipt["project_checks"]["checks"] if r["name"] == "mask-refinement")
+    claim = next(claim for claim in row["result"]["checks"] if claim["status"] == status)
+    claim["name"] = "unrelated"
+    with pytest.raises(AssertionError, match="mask-refinement"):
         validate_kernelverify_receipt(receipt)
 
 

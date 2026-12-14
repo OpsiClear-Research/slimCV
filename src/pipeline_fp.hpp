@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(_OPENMP) && !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
 #include <cfenv>
 #include <stdexcept>
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86_FP)
@@ -9,7 +9,7 @@
 #endif
 
 namespace slimcv::pipeline::fp {
-#if defined(_OPENMP) && !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
 
 // fenv_t carries the platform's arithmetic environment. Preserve the complete
 // SIMD control word too: not all C runtimes expose FTZ/DAZ through fenv_t.
@@ -33,6 +33,8 @@ struct Environment {
     }
 };
 
+#endif
+#if defined(_OPENMP) && !defined(__EMSCRIPTEN__)
 // Opt in at the pipeline boundary. The same hook covers tile teams, batches
 // and the SDK kernels' own partitions on whole-frame schedules.
 class Controls {
