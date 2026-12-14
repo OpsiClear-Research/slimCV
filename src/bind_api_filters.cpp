@@ -1,18 +1,28 @@
 #include "bind_api_common.hpp"
+#include "bind_threshold_mean.hpp"
+#include "butterworth_plan.hpp"
 #include "window_internal.hpp"
 #include "fft_internal.hpp"
 #include "spline_detail.hpp"
 #include "separable_stencil.hpp"
+#include "slimcv/threshold.hpp"
+#include "execution.hpp"
+#include "numpy_pairwise.hpp"
+#include "simd_li_avx2.hpp"
+#include <cstring>
+#include <cstdlib>
 #include <numpy/ufuncobject.h>
 
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <limits>
 #include <numeric>
 #include <string_view>
+#include <type_traits>
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
@@ -20,6 +30,7 @@ using namespace nb::literals;
 using nb::object;
 using b::array;
 using b::dtype;
+using b::make_np_scalar;
 
 void bind_api_filters_rank(nb::module_&);
 namespace slimcv::api {
@@ -51,6 +62,35 @@ bool truth(nb::handle v) {
 }
 void warn(const std::string& message, PyObject* category = PyExc_UserWarning) {
     if (PyErr_WarnEx(category, message.c_str(), 1)) throw nb::python_error();
+}
+bool is_real_scalar(nb::handle v) {
+    return PyBool_Check(v.ptr()) || PyLong_Check(v.ptr()) || PyFloat_Check(v.ptr()) ||
+           PyArray_IsScalar(v.ptr(), Integer) || PyArray_IsScalar(v.ptr(), Floating) ||
+           PyArray_IsScalar(v.ptr(), Bool);
+}
+template<class T>
+T threshold_mean_sum(const T* data, std::size_t count) {
+#ifdef SLIMCV_AVX2
+    if constexpr (std::is_same_v<T, double>) {
+        // Li's vectorized leaves preserve the same eight lanes and recursive splits.
+        if (count >= 8 && slimcv::has_avx2())
+            return slimcv::simd::li_pairwise_sum(data, count, false);
+    }
+#endif
+    return slimcv::detail::pairwise_sum<T>(count, [data](std::size_t i) { return data[i]; });
+}
+std::size_t li_reduction_block() {
+    static const bool buffered = [] {
+        auto ver = nb::cast<std::string>(np().attr("__version__"));
+        int major = 0, minor = 0;
+        auto dot1 = ver.find('.');
+        if (dot1 != std::string::npos) {
+            major = std::atoi(ver.c_str());
+            minor = std::atoi(ver.c_str() + dot1 + 1);
+        }
+        return major < 2 || (major == 2 && minor < 3);
+    }();
+    return buffered ? nb::cast<std::size_t>(np().attr("getbufsize")()) : std::size_t{0};
 }
 void check_2d(const array& a, const char* name = "image") {
     if (!a.size()) throw nb::value_error(("The parameter `" + std::string(name) + "` cannot be an empty array").c_str());
@@ -225,6 +265,28 @@ object edge(const std::string& name, object image, object mask, object axis, obj
         ((axes.size() == 1 && axes.front() >= 0) || axis.is_none())) {
         if (name == "sobel" && direction < 0 && axis.is_none() && mask.is_none()) return core().attr("sobel")(a);
         return masked(core().attr("gradient")(a, name, axes.size() == 1 ? axes.front() : -1), mask);
+    }
+    if (n != 2 && n <= 4 && a.size() && mask.is_none() && cval == 0 &&
+        (axis.is_none() || axes.size() == 1) && PyUnicode_CheckExact(mode.ptr()) &&
+        PyUnicode_CompareWithASCIIString(mode.ptr(), "reflect") == 0 && !b::has_metadata(a.dtype())) {
+        // Leave exceptional arithmetic to the NumPy operations below so that
+        // seterr, callbacks and warnings still identify the actual operation.
+        const auto dt = a.dtype();
+        bool safe = dt.num() == NPY_UINT8;
+        if ((dt.num() == NPY_FLOAT || dt.num() == NPY_DOUBLE) &&
+            nb::cast<std::string>(np().attr("geterr")()["under"]) == "ignore") {
+            const b::ValidatedView input(a, dt, "gradient input changed during dispatch");
+            const auto bounded = []<class T>(std::span<const T> samples) {
+                // Each derivative has L1 norm 2, with up to four squares.
+                const auto limit = std::sqrt(std::numeric_limits<T>::max()) / T(8);
+                return std::all_of(samples.begin(), samples.end(), [limit](T v) { return std::abs(v) <= limit; });
+            };
+            safe = dt.num() == NPY_FLOAT
+                ? b::ValidatedView::with_optional_gil_released<const float>(a.size() >= 4096, bounded, input)
+                : b::ValidatedView::with_optional_gil_released<const double>(a.size() >= 4096, bounded, input);
+        }
+        if (safe)
+            return core().attr("gradient")(a, name, axis.is_none() ? -1 : (axes.front() + n) % n);
     }
     // The N-D kernel is an outer product of a derivative and smoothing factors.
     // Sparse correlation uses the same half-sample symmetric border convention.
@@ -586,7 +648,24 @@ object ridge(const std::string& name, object image, object sigmas, object scale_
     return name == "hessian" ? c.attr("ridge_hessian_finish")(state) : state;
 }
 
-struct Histogram { object counts, centers; };
+// NumPy 1.x linspace promotes scalar endpoints to double; 2.x keeps their
+// precision. Match its separate multiply and add before rounding to the bin dtype.
+template<class T, class Work>
+std::vector<T> histogram_linspace(Work lo, Work hi, std::size_t bins) {
+    const Work step = (hi - lo) / Work(bins);
+    if (!std::isnormal(step)) return {};  // Let NumPy handle overflow and denormals.
+    std::vector<T> edges(bins + 1);
+    for (std::size_t i = 0; i < bins; ++i) {
+        const Work offset = Work(i) * step;
+        edges[i] = T(lo + offset);
+    }
+    edges.back() = T(hi);
+    for (std::size_t i = 0; i < bins; ++i)
+        if (!(edges[i] < edges[i + 1])) return {};
+    return edges;
+}
+
+struct Histogram { object counts, centers; int constant = -1; };
 Histogram histogram(object image, object hist, object bins) {
     auto n = np();
     if (!hist.is_none()) {
@@ -597,13 +676,13 @@ Histogram histogram(object image, object hist, object bins) {
             throw nb::value_error("histogram counts and bin centers must be matching nonempty vectors");
         if (!truth(counts[0]) || !truth(counts[counts.size()-1])) {
             auto nz = n.attr("flatnonzero")(n.attr("greater")(counts, 0));
-            if (!nb::len(nz)) return {counts[slice(0,counts.size(),1)], centers[slice(0,centers.size(),1)]};
+            if (!nb::len(nz)) return {counts[slice(0,counts.size(),1)], centers[slice(0,centers.size(),1)], -1};
             if (nb::len(nz)) {
                 auto sl = slice(nb::cast<Py_ssize_t>(nz[0]), nb::cast<Py_ssize_t>(nz[nb::len(nz)-1])+1, 1);
-                return {counts[sl], centers[sl]};
+                return {counts[sl], centers[sl], -1};
             }
         }
-        return {counts, centers};
+        return {counts, centers, -1};
     }
     if (image.is_none()) {PyErr_SetString(PyExc_Exception,"Either image or hist must be provided."); throw nb::python_error();}
     auto a = image_array(image);
@@ -611,7 +690,7 @@ Histogram histogram(object image, object hist, object bins) {
         if (!a.size()) a.attr("min")();
         if (a.dtype().num() == NPY_UINT8) {
             auto h = core().attr("histogram_u8")(a);
-            return {h[0],h[1]};
+            return {h[0], h[1], nb::len(nb::object(h[1])) == 1 ? 1 : 0};
         }
         object low = nb::int_(a.attr("min")()), high = nb::int_(a.attr("max")());
         if (truth((high-low).attr("__ge__")(nb::int_(PY_SSIZE_T_MAX / sizeof(double)))))
@@ -620,11 +699,60 @@ Histogram histogram(object image, object hist, object bins) {
         auto offset=n.attr("uint64")(low.attr("__and__")(nb::int_(UINT64_MAX)));
         object indices=(flat-offset).attr("astype")("intp");
         auto counts = n.attr("bincount")(indices);
-        return {counts,n.attr("arange")(low, high + nb::int_(1))};
+        return {counts, n.attr("arange")(low, high + nb::int_(1)), low.equal(high) ? 1 : 0};
+    }
+    int known_constant = -1;
+    const int tnum = a.dtype().num();
+    if ((tnum == NPY_FLOAT || tnum == NPY_DOUBLE) && a.size() > 0 &&
+        b::is_aligned_c(a) && b::is_native_byteorder(a.dtype()) && !b::has_metadata(a.dtype()) &&
+        PyIndex_Check(bins.ptr()) && !PyBool_Check(bins.ptr()) && !sequence(bins)) {
+        auto idx_obj = nb::steal<object>(PyNumber_Index(bins.ptr()));
+        if (!idx_obj.is_valid()) throw nb::python_error();
+        const Py_ssize_t nbins = nb::cast<Py_ssize_t>(idx_obj);
+        if (nbins >= 1) {
+            auto run_float_hist = [&]<class T>() -> Histogram {
+                const auto* data = static_cast<const T*>(a.data());
+                const auto count = std::size_t(a.size());
+                T lo = data[0], hi = data[0];
+                bool all_finite = true;
+                {
+                    b::optional_gil_release release(count >= 4096);
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const T v = data[i];
+                        if (!std::isfinite(v)) { all_finite = false; break; }
+                        if (v < lo) lo = v;
+                        if (v > hi) hi = v;
+                    }
+                }
+                if (!all_finite) return {};
+                if (lo == hi) { known_constant = 1; return {}; }
+                const bool widen = std::is_same_v<T, float> && PyArray_GetNDArrayCFeatureVersion() < 0x12;
+                auto edges = widen ? histogram_linspace<T>(double(lo), double(hi), std::size_t(nbins))
+                                   : histogram_linspace<T>(lo, hi, std::size_t(nbins));
+                if (edges.empty()) return {};
+                std::vector<std::uint64_t> counts_vec;
+                {
+                    b::optional_gil_release release(count >= 4096);
+                    counts_vec = slimcv::histogram_edges(data, count, edges.data(), std::size_t(nbins));
+                }
+                auto counts_arr = b::alloc_c_array<std::intptr_t>({nbins});
+                auto centers_arr = b::alloc_c_array<T>({nbins});
+                auto* cd = counts_arr.mutable_data();
+                auto* xd = centers_arr.mutable_data();
+                for (Py_ssize_t i = 0; i < nbins; ++i) {
+                    cd[i] = static_cast<std::intptr_t>(counts_vec[std::size_t(i)]);
+                    xd[i] = T(T(edges[std::size_t(i)] + edges[std::size_t(i) + 1]) / T(2));
+                }
+                return {counts_arr, centers_arr, 0};
+            };
+            Histogram fast = tnum == NPY_FLOAT ? run_float_hist.template operator()<float>()
+                                               : run_float_hist.template operator()<double>();
+            if (fast.counts.is_valid()) return fast;
+        }
     }
     auto h = n.attr("histogram")(a, bins);
     object edges = h[1];
-    return {h[0], (edges[slice(0, nb::len(edges)-1, 1)] + edges[slice(1, nb::len(edges), 1)]) / nb::float_(2.)};
+    return {h[0], (edges[slice(0, nb::len(edges)-1, 1)] + edges[slice(1, nb::len(edges), 1)]) / nb::float_(2.), known_constant};
 }
 object hist_threshold(const std::string& method, object image, object bins, object hist, bool all, object iterations, int classes) {
     auto n = np();
@@ -636,12 +764,19 @@ object hist_threshold(const std::string& method, object image, object bins, obje
         if (method == "otsu" && a.size() && truth(n.attr("all")(n.attr("equal")(a, a.attr("ravel")()[0])))) return a.attr("ravel")()[0];
     }
     if(method=="triangle" && image.is_none()) throw nb::type_error("image is required");
-    auto [counts, centers] = histogram(image, hist, bins);
+    auto hist_res = histogram(image, hist, bins);
+    auto& counts = hist_res.counts;
+    auto& centers = hist_res.centers;
     auto c = core();
     if (method == "triangle") {
-        auto a = image_array(image);
-        if (!a.size()) throw nb::index_error("index 0 is out of bounds for axis 0 with size 0");
-        if (nb::len(centers) == 1 || a.attr("min")().equal(a.attr("max")())) return a.attr("ravel")()[0];
+        // Explicit edges can group distinct values into one bin or exclude them all.
+        if (hist_res.constant < 0) {
+            const auto occupied = nb::cast<Py_ssize_t>(n.attr("count_nonzero")(counts));
+            if (!occupied) throw nb::index_error("index 0 is out of bounds for axis 0 with size 0");
+            hist_res.constant = occupied == 1;
+        }
+        if (nb::len(centers) == 1 || hist_res.constant)
+            return image_array(image).attr("ravel")()[0];
     }
     if (method == "multiotsu" && hist.is_none()) counts = counts / counts.attr("sum")();
     if (method != "triangle") counts = counts.attr("astype")("float32", "copy"_a = false);
@@ -715,10 +850,45 @@ object li(object image, object tolerance, object guess, object callback) {
     auto n = np(); auto c = core();
     object scalar = a.dtype().attr("type");
     int type = a.dtype().num();
+    const std::size_t block = li_reduction_block();
     if (tolerance.is_none() && guess.is_none() && callback.is_none() &&
-        (type == NPY_UINT8 || type == NPY_FLOAT || type == NPY_DOUBLE)) {
-        auto fast = c.attr("threshold_li_default")(a, 0);
+        a.size() <= 1024 && (type == NPY_UINT8 || type == NPY_FLOAT || type == NPY_DOUBLE)) {
+        auto fast = c.attr("threshold_li_default")(a, block);
         if (!fast.is_none()) return fast;
+    }
+    if (type == NPY_BOOL || type == NPY_UINT8 || type == NPY_UINT16 ||
+        type == NPY_FLOAT || type == NPY_DOUBLE) {
+        const bool tol_scalar = !tolerance.is_none() && is_real_scalar(tolerance);
+        const bool has_tol = tol_scalar && truth(tolerance);
+        const bool tol_ok = tolerance.is_none() || tol_scalar;
+        const bool has_guess = !guess.is_none() && is_real_scalar(guess);
+        const bool guess_ok = guess.is_none() || has_guess;
+        const bool can_run = callback.is_none() && tol_ok && guess_ok;
+        auto res = nb::cast<nb::tuple>(c.attr("threshold_li_fast")(
+            a, has_tol, has_tol ? tolerance : nb::none(),
+            has_guess, has_guess ? guess : nb::none(), can_run, block));
+        const int kind = nb::cast<int>(res[0]);
+        const double val = nb::cast<double>(res[1]);
+        const bool updated = nb::cast<bool>(res[2]);
+        const unsigned status = nb::cast<unsigned>(res[3]);
+        const bool spacing_nan = nb::cast<bool>(res[4]);
+        if (kind == 1) return n.attr("nan");
+        if (kind == 2) {
+            if (type == NPY_BOOL) return make_np_scalar<bool>(val != 0.0);
+            if (type == NPY_UINT8) return make_np_scalar<std::uint8_t>(static_cast<std::uint8_t>(val));
+            if (type == NPY_UINT16) return make_np_scalar<std::uint16_t>(static_cast<std::uint16_t>(val));
+            if (type == NPY_FLOAT) return make_np_scalar<float>(static_cast<float>(val));
+            return make_np_scalar<double>(val);
+        }
+        if (kind == 3) return nb::float_(0.);
+        if (kind == 0 && can_run && !spacing_nan && status == 0) {
+            if (type == NPY_FLOAT) return make_np_scalar<float>(static_cast<float>(val));
+            if ((type == NPY_UINT8 || type == NPY_UINT16) && has_guess && !updated) {
+                if (type == NPY_UINT8) return make_np_scalar<std::uint8_t>(static_cast<std::uint8_t>(val));
+                return make_np_scalar<std::uint16_t>(static_cast<std::uint16_t>(val));
+            }
+            return make_np_scalar<double>(val);
+        }
     }
     object values = a[n.attr("logical_not")(n.attr("isnan")(a))];
     if (!nb::len(values)) return n.attr("nan");
@@ -794,10 +964,14 @@ Shape odd_window(object window, int ndim, bool block) {
 object local_stats(bool sauvola, object image, object window, object k, object r) {
     auto a = image_array(image);
     auto sizes = odd_window(window, int(a.ndim()), false);
-    if(!sequence(window) && PyArray_IsScalar(window.ptr(),UnsignedInteger))
-        throw nb::type_error("`pad_width` must be of integral type.");
-    if (!a.size()) throw nb::value_error("can't extend empty axis using modes other than 'constant' or 'empty'");
     auto n = np();
+    if (PyArray_IsScalar(window.ptr(), UnsignedInteger)) {
+        // np.pad requires signed widths; promotion of window // 2 depends on NumPy.
+        auto half = n.attr("floor_divide")(window, 2);
+        if (!PyArray_IsScalar(half.ptr(), SignedInteger))
+            throw nb::type_error("`pad_width` must be of integral type.");
+    }
+    if (!a.size()) throw nb::value_error("can't extend empty axis using modes other than 'constant' or 'empty'");
     auto type = float_type(a);
     if (sauvola && r.is_none()) {
         auto limits = slimcv::api::limits(a.dtype(), false);
@@ -879,11 +1053,12 @@ object threshold_local(object image, object block, const std::string& method, ob
 using Samples = std::vector<double>;
 Samples slepian(size_t n, double nw) {
     if (!(nw > 0 && nw < n*.5)) throw nb::value_error("NW must be positive and less than M/2.");
-    Samples diag(n), off(n-1), piv(n), x(n,1.);
+    Samples diag(n), off(n-1), piv(n), mult(n > 1 ? n - 1 : 0), x(n,1.);
     double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    const double cos_term = std::cos(2*pi*nw/n);
     for (size_t i=0; i<n; ++i) {
         double t = .5*(double(n)-1-2.*i);
-        diag[i] = t*t*std::cos(2*pi*nw/n);
+        diag[i] = t*t*cos_term;
         if (i+1<n) off[i] = .5*(i+1)*(n-i-1);
         double radius = (i ? off[i-1]:0.) + (i+1<n ? off[i]:0.);
         lo = std::min(lo,diag[i]-radius); hi = std::max(hi,diag[i]+radius);
@@ -902,13 +1077,14 @@ Samples slepian(size_t n, double nw) {
         if (count<n) lo=mid; else hi=mid;
     }
     const double shift = hi + std::max(1.,std::abs(hi))*1e-11;
+    // Factor the shifted symmetric tridiagonal matrix once outside the 4 inverse-iteration steps.
+    piv[0] = diag[0] - shift;
+    for (size_t i = 1; i < n; ++i) {
+        mult[i-1] = off[i-1] / piv[i-1];
+        piv[i] = diag[i] - shift - mult[i-1] * off[i-1];
+    }
     for (int j=0;j<4;++j) {
-        piv[0]=diag[0]-shift;
-        for(size_t i=1;i<n;++i) {
-            double mult = off[i-1]/piv[i-1];
-            piv[i] = diag[i]-shift-mult*off[i-1];
-            x[i] -= mult*x[i-1];
-        }
+        for(size_t i=1;i<n;++i) x[i] -= mult[i-1]*x[i-1];
         x.back()/=piv.back();
         for(size_t i=n-1;i-->0;) x[i]=(x[i]-off[i]*x[i+1])/piv[i];
         double peak=x[n/2];
@@ -1002,37 +1178,122 @@ Samples make_window(object spec, size_t n) {
         }
         normalize=args.size()<3 || truth(args[2]);
     }
-    double middle=(n-1)/2.;
-    Samples w(n);
-    for(size_t i=0;i<n;++i) {
-        double x=i-middle, t=double(i)/(n-1), v=std::abs(x)/middle, y=std::abs(x)/(n/2.);
-        double z=1.;
-        if(!coefficients.empty() || name=="general_cosine") {
-            z=0.; double angle=-pi+(2*pi/(n-1))*i;
-            for(size_t k=0;k<coefficients.size();++k) z+=coefficients[k]*std::cos(k*angle);
-        } else if(name=="triang") z=1-std::abs(x)/((n+(n%2))/2.);
-        else if(name=="bartlett") z= i<=middle ? 2.*i/(n-1) : 2.-2.*i/(n-1);
-        else if(name=="parzen") z=std::abs(x)<=(n-1)/4. ? 1-6*y*y+6*y*y*y : 2*std::pow(1-y,3);
-        else if(name=="bohman") z=(i==0 || i==n-1) ? 0 : (1-v)*std::cos(pi*v)+std::sin(pi*v)/pi;
-        else if(name=="barthann") z=.62-.48*std::abs(t-.5)+.38*std::cos(2*pi*std::abs(t-.5));
-        else if(name=="cosine") z=std::sin(pi/n*(i+.5));
-        else if(name=="lanczos") z=x==0 ? 1 : std::sin(pi*v)/(pi*v);
-        else if(name=="exponential") z=std::exp(-std::abs(x)/arg(1,1));
-        else if(name=="tukey") {
-            double alpha=arg(0,.5);
-            if(alpha>=1) z=.5-.5*std::cos(2*pi*t);
-            else if(alpha>0 && std::min(t,1-t)<alpha/2) z=.5*(1-std::cos(2*pi*std::min(t,1-t)/alpha));
-        } else if(name=="kaiser") {
-            double beta=std::abs(arg(0,0));
-            z=std::isfinite(beta) ? std::cyl_bessel_i(0.,beta*std::sqrt(std::max(0.,1-v*v)))/std::cyl_bessel_i(0.,beta)
-                                  : std::numeric_limits<double>::quiet_NaN();
-        } else if(name=="gaussian") z=std::exp(-x*x/(2*std::pow(arg(0,1),2)));
-        else if(name=="general_gaussian") z=std::exp(-.5*std::pow(std::abs(x/arg(1,1)),2*arg(0,1)));
-        else if(name=="taylor") {
-            for(size_t k=0;k<taylor.size();++k) z+=2*taylor[k]*std::cos(2*pi*(k+1)*x/n);
-            if(normalize) z/=1+2*std::accumulate(taylor.begin(),taylor.end(),0.);
+    const double middle = (n - 1) / 2.;
+    const size_t half = (n + 1) / 2;
+    Samples w(n, 1.);
+    auto fill_sym = [&](auto eval) {
+        for (size_t i = 0; i < half; ++i) {
+            const double z = eval(i);
+            w[i] = z;
+            w[n - 1 - i] = z;
         }
-        w[i]=z;
+    };
+    if (name == "boxcar") {
+        // Already filled with 1.0
+    } else if (!coefficients.empty() || name == "general_cosine") {
+        const double step = 2. * pi / double(n - 1);
+        const size_t m = coefficients.size();
+        fill_sym([&](size_t i) {
+            double z = 0.;
+            const double angle = -pi + step * double(i);
+            for (size_t k = 0; k < m; ++k) z += coefficients[k] * std::cos(double(k) * angle);
+            return z;
+        });
+    } else if (name == "triang") {
+        const double denom = double(n + (n % 2)) * 0.5;
+        fill_sym([&](size_t i) { return 1. - std::abs(double(i) - middle) / denom; });
+    } else if (name == "bartlett") {
+        const double inv_nm1 = 2. / double(n - 1);
+        fill_sym([&](size_t i) { return double(i) * inv_nm1; });
+    } else if (name == "parzen") {
+        const double quarter = double(n - 1) / 4.;
+        const double inv_half_n = 2. / double(n);
+        fill_sym([&](size_t i) {
+            const double ax = std::abs(double(i) - middle);
+            const double y = ax * inv_half_n;
+            if (ax <= quarter) return 1. - 6. * y * y + 6. * y * y * y;
+            const double om = 1. - y;
+            return 2. * om * om * om;
+        });
+    } else if (name == "bohman") {
+        const double inv_mid = 1. / middle;
+        const double inv_pi = 1. / pi;
+        fill_sym([&](size_t i) {
+            if (i == 0) return 0.;
+            const double v = std::abs(double(i) - middle) * inv_mid;
+            const double pv = pi * v;
+            return (1. - v) * std::cos(pv) + std::sin(pv) * inv_pi;
+        });
+    } else if (name == "barthann") {
+        const double inv_nm1 = 1. / double(n - 1);
+        fill_sym([&](size_t i) {
+            const double u = std::abs(double(i) * inv_nm1 - 0.5);
+            return 0.62 - 0.48 * u + 0.38 * std::cos(2. * pi * u);
+        });
+    } else if (name == "cosine") {
+        const double step = pi / double(n);
+        fill_sym([&](size_t i) { return std::sin(step * (double(i) + 0.5)); });
+    } else if (name == "lanczos") {
+        const double inv_mid = 1. / middle;
+        fill_sym([&](size_t i) {
+            const double x = double(i) - middle;
+            if (x == 0.) return 1.;
+            const double pv = pi * std::abs(x) * inv_mid;
+            return std::sin(pv) / pv;
+        });
+    } else if (name == "exponential") {
+        const double tau = arg(1, 1.);
+        fill_sym([&](size_t i) { return std::exp(-std::abs(double(i) - middle) / tau); });
+    } else if (name == "tukey") {
+        const double alpha = arg(0, 0.5);
+        const double inv_nm1 = 1. / double(n - 1);
+        if (alpha >= 1.) {
+            fill_sym([&](size_t i) { return 0.5 - 0.5 * std::cos(2. * pi * (double(i) * inv_nm1)); });
+        } else if (alpha > 0.) {
+            const double cut = alpha * 0.5;
+            const double freq = 2. * pi / alpha;
+            fill_sym([&](size_t i) {
+                const double t = double(i) * inv_nm1;
+                return t < cut ? 0.5 * (1. - std::cos(freq * t)) : 1.;
+            });
+        }
+    } else if (name == "kaiser") {
+        const double beta = std::abs(arg(0, 0.));
+        if (!std::isfinite(beta)) {
+            std::fill(w.begin(), w.end(), std::numeric_limits<double>::quiet_NaN());
+        } else {
+            const double denom = std::cyl_bessel_i(0., beta);
+            const double inv_mid = 1. / middle;
+            fill_sym([&](size_t i) {
+                const double v = std::abs(double(i) - middle) * inv_mid;
+                return std::cyl_bessel_i(0., beta * std::sqrt(std::max(0., 1. - v * v))) / denom;
+            });
+        }
+    } else if (name == "gaussian") {
+        const double sigma = arg(0, 1.);
+        const double denom = 2. * sigma * sigma;
+        fill_sym([&](size_t i) {
+            const double x = double(i) - middle;
+            return std::exp(-x * x / denom);
+        });
+    } else if (name == "general_gaussian") {
+        const double p = arg(0, 1.);
+        const double sig = arg(1, 1.);
+        const double p2 = 2. * p;
+        fill_sym([&](size_t i) {
+            const double x = double(i) - middle;
+            return std::exp(-0.5 * std::pow(std::abs(x / sig), p2));
+        });
+    } else if (name == "taylor") {
+        const double norm_denom = normalize ? 1. + 2. * std::accumulate(taylor.begin(), taylor.end(), 0.) : 1.;
+        const double step = 2. * pi / double(n);
+        fill_sym([&](size_t i) {
+            const double x = double(i) - middle;
+            double z = 1.;
+            for (size_t k = 0; k < taylor.size(); ++k)
+                z += 2. * taylor[k] * std::cos(step * double(k + 1) * x);
+            return normalize ? z / norm_denom : z;
+        });
     }
     return w;
 }
@@ -1073,51 +1334,124 @@ object window(object spec, object size, object kwargs) {
         }
     }
 
-    auto coords=b::alloc_c_array<float>(dims);
-    auto result=b::alloc_c_array<double>(dims);
-    size_t count=result.size();
-    int workers=b::current_workers();
-    double lo=*std::min_element(weights.begin(),weights.end()), hi=*std::max_element(weights.begin(),weights.end());
-    double center=(length-1)*.5;
-    Shape idx(dims.size(),0);
-    std::vector<double> step;
-    for(auto d:dims) step.push_back(d ? double(length)/d : 0);
+    auto result = b::alloc_c_array<double>(dims);
+    const size_t count = result.size();
+    const int workers = b::current_workers();
+    double lo = *std::min_element(weights.begin(), weights.end());
+    double hi = *std::max_element(weights.begin(), weights.end());
+    const double center = (length - 1) * 0.5;
+    std::vector<double> step(dims.size());
+    for (size_t j = 0; j < dims.size(); ++j) step[j] = dims[j] ? double(length) / double(dims[j]) : 0.;
     {
         nb::gil_scoped_release release;
-        for(size_t i=0;i<count;++i) {
-            double dist=0;
-            for(size_t j=0;j<dims.size();++j) {
-                double x=double(idx[j])*step[j]-center;
-                dist+=x*x;
+        auto* dst = result.mutable_data();
+        const bool all_nan = clip && count &&
+            std::all_of(weights.begin(), weights.end(), [](double x) { return std::isnan(x); });
+        if (all_nan) {
+            std::fill_n(dst, count, std::numeric_limits<double>::quiet_NaN());
+        } else if (count) {
+            std::vector<double> spline_coeff;
+            constexpr int pad = 12;
+            if (order > 1) {
+                spline_coeff.assign(weights.size() + 2 * pad, 0.);
+                std::copy(weights.begin(), weights.end(), spline_coeff.begin() + pad);
+                slimcv::detail::spline_filter_into(
+                    spline_coeff.data(), spline_coeff.data(), {spline_coeff.size()},
+                    order, slimcv::GaussianBorder::constant);
             }
-            coords.mutable_data()[i]=float(std::sqrt(dist)+center);
-            for(size_t j=dims.size();j-->0;) {if(++idx[j]<dims[j]) break; idx[j]=0;}
-        }
-        auto dst=result.mutable_data();
-        if (order <= 1) {
-            slimcv::detail::window_sample(weights.data(),weights.size(),coords.data(),count,dst,order,workers);
-        } else {
-            // grid-constant prefiltering extends twelve samples at either end.
-            constexpr int pad=12;
-            std::vector<double> coeff(weights.size()+2*pad,0.);
-            std::copy(weights.begin(),weights.end(),coeff.begin()+pad);
-            slimcv::detail::spline_filter_into(coeff.data(),coeff.data(),{coeff.size()},order,slimcv::GaussianBorder::constant);
-            for(size_t i=0;i<count;++i) {
-                double x=double(coords.data()[i])+pad;
-                auto taps=slimcv::detail::spline_weights(x,order);
-                auto start=Py_ssize_t(std::floor(x+(order%2 ? 0. : .5)))-order/2;
-                double value=0;
-                for(int j=0;j<=order;++j)
-                    if(start+j>=0 && size_t(start+j)<coeff.size()) value+=coeff[start+j]*taps[j];
-                dst[i]=value;
+            auto sample_spline = [&](const float* c_ptr, double* out_ptr, size_t n_pts) {
+                for (size_t i = 0; i < n_pts; ++i) {
+                    const double x = double(c_ptr[i]) + pad;
+                    const auto taps = slimcv::detail::spline_weights(x, order);
+                    const auto start = Py_ssize_t(std::floor(x + (order % 2 ? 0. : 0.5))) - order / 2;
+                    double value = 0.;
+                    for (int j = 0; j <= order; ++j)
+                        if (start + j >= 0 && size_t(start + j) < spline_coeff.size())
+                            value += spline_coeff[size_t(start + j)] * taps[j];
+                    out_ptr[i] = value;
+                }
+            };
+            if (dims.size() == 2) {
+                const size_t H = size_t(dims[0]), W = size_t(dims[1]);
+                const bool sym_y = (dims[0] == length);
+                const bool sym_x = (dims[1] == length);
+                const size_t rows_calc = sym_y ? (H + 1) / 2 : H;
+                const size_t cols_calc = sym_x ? (W + 1) / 2 : W;
+                std::vector<double> y2(rows_calc), x2(cols_calc);
+                for (size_t r = 0; r < rows_calc; ++r) {
+                    const double v = double(r) * step[0] - center;
+                    y2[r] = v * v;
+                }
+                for (size_t c = 0; c < cols_calc; ++c) {
+                    const double v = double(c) * step[1] - center;
+                    x2[c] = v * v;
+                }
+                const int team = slimcv::detail::active_workers(rows_calc * cols_calc);
+                slimcv::detail::partition(rows_calc, team, [&](size_t r_begin, size_t r_end, size_t) {
+                    std::vector<float> row_coords(cols_calc);
+                    for (size_t r = r_begin; r < r_end; ++r) {
+                        const double yr = y2[r];
+                        for (size_t c = 0; c < cols_calc; ++c)
+                            row_coords[c] = float(std::sqrt(yr + x2[c]) + center);
+                        auto* row_dst = dst + r * W;
+                        if (order <= 1) {
+                            slimcv::detail::window_sample(
+                                weights.data(), weights.size(), row_coords.data(), cols_calc, row_dst, order, 1);
+                        } else {
+                            sample_spline(row_coords.data(), row_dst, cols_calc);
+                        }
+                        if (sym_x) {
+                            for (size_t c = 0; c < W - cols_calc; ++c)
+                                row_dst[W - 1 - c] = row_dst[c];
+                        }
+                        if (sym_y && r != H - 1 - r) {
+                            std::memcpy(dst + (H - 1 - r) * W, row_dst, W * sizeof(double));
+                        }
+                    }
+                });
+                if (clip) {
+                    double min_v = dst[0], max_v = dst[0];
+                    for (size_t r = 0; r < rows_calc; ++r) {
+                        const auto* row_p = dst + r * W;
+                        for (size_t c = 0; c < cols_calc; ++c) {
+                            const double v = row_p[c];
+                            if (v < min_v) min_v = v;
+                            if (v > max_v) max_v = v;
+                        }
+                    }
+                    if (min_v <= 0. && max_v >= 0.) { lo = std::min(lo, 0.); hi = std::max(hi, 0.); }
+                    if (min_v < lo || max_v > hi) {
+                        slimcv::detail::partition(count, slimcv::detail::active_workers(count),
+                                                  [&](size_t b, size_t e, size_t) {
+                            for (size_t i = b; i < e; ++i) dst[i] = std::clamp(dst[i], lo, hi);
+                        });
+                    }
+                }
+            } else {
+                std::vector<float> coords(count);
+                Shape idx(dims.size(), 0);
+                for (size_t i = 0; i < count; ++i) {
+                    double dist = 0.;
+                    for (size_t j = 0; j < dims.size(); ++j) {
+                        const double x = double(idx[j]) * step[j] - center;
+                        dist += x * x;
+                    }
+                    coords[i] = float(std::sqrt(dist) + center);
+                    for (size_t j = dims.size(); j-- > 0;) { if (++idx[j] < dims[j]) break; idx[j] = 0; }
+                }
+                if (order <= 1) {
+                    slimcv::detail::window_sample(weights.data(), weights.size(), coords.data(), count, dst, order, workers);
+                } else {
+                    sample_spline(coords.data(), dst, count);
+                }
+                if (clip) {
+                    auto extremes = std::minmax_element(dst, dst + count);
+                    if (*extremes.first <= 0. && *extremes.second >= 0.) { lo = std::min(lo, 0.); hi = std::max(hi, 0.); }
+                    if (*extremes.first < lo || *extremes.second > hi) {
+                        for (size_t i = 0; i < count; ++i) dst[i] = std::clamp(dst[i], lo, hi);
+                    }
+                }
             }
-        }
-        if(clip && count && std::all_of(weights.begin(),weights.end(),[](double x){return std::isnan(x);})) {
-            std::fill_n(dst,count,std::numeric_limits<double>::quiet_NaN());
-        } else if(clip && count) {
-            auto extremes=std::minmax_element(dst,dst+count);
-            if(*extremes.first<=0 && *extremes.second>=0) {lo=std::min(lo,0.);hi=std::max(hi,0.);}
-            for(size_t i=0;i<count;++i) dst[i]=std::clamp(dst[i],lo,hi);
         }
     }
     return result;
@@ -1131,7 +1465,7 @@ object butterworth(object image, object cutoff, bool high, object order, object 
         if(!index.is_valid()) throw nb::python_error();
         pad=nb::cast<Py_ssize_t>(index);
     }
-    auto original=shape(a);
+    auto original=pad ? shape(a) : Shape{};
     auto n=np(); auto c=core();
     if(pad<0) throw nb::value_error("npad must be >= 0");
     if(pad) a=b::as_array(n.attr("pad")(a,pad,"mode"_a="edge"));
@@ -1143,25 +1477,55 @@ object butterworth(object image, object cutoff, bool high, object order, object 
     Shape axes;
     for(int i=0;i<a.ndim();++i) if(!skip || *skip!=i) axes.push_back(i);
     if(axes.empty()) throw nb::value_error("at least one transform axis is required");
-    object distance;
-    for(auto axis:axes) {
-        auto d=a.shape(axis);
-        auto freq=n.attr("arange")(-(d/2),(d-1)/2+1)/(nb::int_(d)*cutoff);
-        freq=n.attr("roll")(freq*freq,-(d/2));
-        if(real && axis==axes.back()) freq=freq[slice(0,d/2+1,1)];
-        Shape grid(a.ndim(),1);grid[axis]=nb::len(freq);
-        auto term=freq.attr("reshape")(grid);
-        distance=distance.is_valid() ? distance+term : term;
+    const int workers = b::current_workers();
+    auto dt = real ? float_type(a) : a.dtype();
+    const bool order_real = is_real_scalar(order);
+    const double ord = order_real ? number(order) : 0.;
+    const bool spec_is_f64 = (dt.num() == NPY_DOUBLE || dt.num() == NPY_CDOUBLE);
+    const bool fast_eligible = ratio > 0. && std::isfinite(ratio) && order_real &&
+        std::isfinite(ord) && ord > 0. &&
+        (spec_is_f64 || PyFloat_CheckExact(order.ptr()) || PyLong_CheckExact(order.ptr()) ||
+         nb::cast<dtype>(n.attr("result_type")(dt, order)).num() == dt.num());
+    object result;
+    if (fast_eligible) {
+        auto spectrum_obj = real ? c.attr("fft_r2c")(a, axes, workers) : c.attr("fft_c2c")(a, axes, true, workers);
+        auto spec_arr = b::as_array(spectrum_obj);
+        const int ndim = int(spec_arr.ndim());
+        std::array<slimcv::detail::ButterworthAxis, b::numpy_max_rank> layout;
+        for (int ax = 0; ax < ndim; ++ax)
+            layout[ax] = {a.shape(ax), a.strides(ax), spec_arr.shape(ax), spec_arr.strides(ax)};
+        const auto input_type = a.dtype();
+        const slimcv::detail::ButterworthOptions options{
+            ratio, ord, pad, int(skip.value_or(-1)), input_type.num(), input_type.byteorder(), real, high, squared};
+        const size_t total = size_t(spec_arr.size());
+        auto apply_mask = [&]<class T>() {
+            auto* spec = static_cast<std::complex<T>*>(spec_arr.mutable_data());
+            b::optional_gil_release release(total >= 4096);
+            slimcv::detail::apply_butterworth_mask(spec, total, {layout.data(), size_t(ndim)}, options);
+        };
+        if (spec_arr.dtype().num() == NPY_CFLOAT) apply_mask.template operator()<float>();
+        else apply_mask.template operator()<double>();
+        result = real ? c.attr("fft_c2r")(spectrum_obj, shape(a), axes, workers)
+                      : c.attr("fft_c2c")(spectrum_obj, axes, false, workers);
+    } else {
+        object distance;
+        for(auto axis:axes) {
+            auto d=a.shape(axis);
+            auto freq=n.attr("arange")(-(d/2),(d-1)/2+1)/(nb::int_(d)*cutoff);
+            freq=n.attr("roll")(freq*freq,-(d/2));
+            if(real && axis==axes.back()) freq=freq[slice(0,d/2+1,1)];
+            Shape grid(a.ndim(),1);grid[axis]=nb::len(freq);
+            auto term=freq.attr("reshape")(grid);
+            distance=distance.is_valid() ? distance+term : term;
+        }
+        auto q=n.attr("power")(distance.attr("astype")(dt),order);
+        auto mask=nb::int_(1)/(nb::int_(1)+q);
+        if(high) mask*=q;
+        if(!squared) mask=n.attr("sqrt")(mask);
+        auto spectrum=real ? c.attr("fft_r2c")(a,axes,workers) : c.attr("fft_c2c")(a,axes,true,workers);
+        spectrum=mask*spectrum;
+        result=real ? c.attr("fft_c2r")(spectrum,shape(a),axes,workers) : c.attr("fft_c2c")(spectrum,axes,false,workers);
     }
-    auto dt=real ? float_type(a) : a.dtype();
-    auto q=n.attr("power")(distance.attr("astype")(dt),order);
-    auto mask=nb::int_(1)/(nb::int_(1)+q);
-    if(high) mask*=q;
-    if(!squared) mask=n.attr("sqrt")(mask);
-    int workers=b::current_workers();
-    auto spectrum=real ? c.attr("fft_r2c")(a,axes,workers) : c.attr("fft_c2c")(a,axes,true,workers);
-    spectrum=mask*spectrum;
-    auto result=real ? c.attr("fft_c2r")(spectrum,shape(a),axes,workers) : c.attr("fft_c2c")(spectrum,axes,false,workers);
     if(!pad) return result;
     nb::list slices;
     for(auto d:original) slices.append(slice(pad,pad+d,1));
@@ -1224,8 +1588,127 @@ object lpi_filter(int method,object data,object response,object params,object pa
     nb::tuple spectra;
     if(predefined.is_none()) {
         LPI filter(response,params.is_none()?object(nb::dict()):params);
-        if(method==0) return filter.forward(a);
-        spectra=filter.prepare(a);
+        if(a.dtype().kind()=='c') throw nb::value_error("complex valued input is not supported");
+        auto img = intensity(a, true);
+        const Shape dims = shape(img);
+        const Shape odd = {dims[0] + !(dims[0] % 2), dims[1] + !(dims[1] % 2)};
+        const Shape full = {2 * dims[0] - 1, 2 * dims[1] - 1};
+        auto n = np();
+        auto grid = n.attr("indices")(odd, "dtype"_a = "float64");
+        for (int i = 0; i < 2; ++i) grid[i] = grid[i] + nb::float_(double(odd[i] - dims[i]) - (odd[i] - 1) / 2.);
+        auto coords = grid.attr("reshape")(2, -1).attr("T").attr("astype")(float_type(a), "copy"_a = false);
+        object row = coords[nb::make_tuple(nb::ellipsis(), 0)], col = coords[nb::make_tuple(nb::ellipsis(), 1)];
+        auto kernel_arr = image_array(filter.response(row, col, **filter.params).attr("reshape")(odd));
+        const bool real_psf = (kernel_arr.dtype().kind() != 'c');
+        const bool scalar_param = (method == 0) ||
+            (method == 1 && is_real_scalar(parameter)) ||
+            (method == 2 && PyFloat_Check(parameter.ptr()));
+        bool use_f32 = (img.dtype().num() == NPY_FLOAT) &&
+            (kernel_arr.dtype().kind() == 'f' && kernel_arr.itemsize() <= 4);
+        bool mixed_wiener_promo = false;
+        if (use_f32 && method == 2 && !PyFloat_CheckExact(parameter.ptr())) {
+            mixed_wiener_promo = (nb::cast<dtype>(n.attr("result_type")(dtype::of<float>(), parameter)).num() != NPY_FLOAT);
+        }
+        if (real_psf && scalar_param && !mixed_wiener_promo) {
+            const double param_val = (method == 0) ? 0. : number(parameter);
+            const int workers = b::current_workers();
+            const int target_num = use_f32 ? NPY_FLOAT : NPY_DOUBLE;
+            auto img_c = contiguous(img, target_num);
+            auto ker_c = contiguous(kernel_arr, target_num);
+            auto run_r2c = [&]<class T>() -> object {
+                const auto H = size_t(dims[0]), W = size_t(dims[1]);
+                const auto OH = size_t(odd[0]), OW = size_t(odd[1]);
+                const auto FH = size_t(full[0]), FW = size_t(full[1]);
+                const auto SW = FW / 2 + 1;
+                const auto* img_ptr = static_cast<const T*>(img_c.data());
+                const auto* ker_ptr = static_cast<const T*>(ker_c.data());
+                auto out_arr = b::alloc_c_array<T>(dims);
+                auto* out_ptr = out_arr.mutable_data();
+                {
+                    nb::gil_scoped_release release;
+                    std::vector<T> pad_buf(FH * FW, T(0));
+                    for (size_t r = 0; r < OH; ++r)
+                        std::copy_n(ker_ptr + r * OW, OW, pad_buf.data() + r * FW);
+                    std::vector<std::complex<T>> F(FH * SW), G(FH * SW);
+                    const std::vector<size_t> fshape{FH, FW}, faxes{0, 1};
+                    slimcv::detail::fft_r2c(fshape, faxes, pad_buf.data(), F.data(), workers);
+                    for (size_t r = 0; r < OH; ++r)
+                        std::fill_n(pad_buf.data() + r * FW, OW, T(0));
+                    for (size_t r = 0; r < H; ++r)
+                        std::copy_n(img_ptr + r * W, W, pad_buf.data() + r * FW);
+                    slimcv::detail::fft_r2c(fshape, faxes, pad_buf.data(), G.data(), workers);
+                    const size_t spec_n = FH * SW;
+                    const int team = slimcv::detail::active_workers(spec_n);
+                    const T eps = std::numeric_limits<T>::epsilon();
+                    const T pval = T(param_val);
+                    const T qnan = std::numeric_limits<T>::quiet_NaN();
+                    slimcv::detail::partition(spec_n, team, [&](size_t begin, size_t end, size_t) {
+                        if (method == 0) {
+                            for (size_t i = begin; i < end; ++i) G[i] *= F[i];
+                        } else if (method == 1) {
+                            for (size_t i = begin; i < end; ++i) {
+                                auto f = F[i];
+                                const T af = std::abs(f);
+                                if (af == T(0)) {
+                                    if (std::numeric_limits<T>::infinity() > pval)
+                                        G[i] *= std::complex<T>(pval, T(0));
+                                    else
+                                        G[i] = {qnan, qnan};
+                                    continue;
+                                }
+                                if (af < eps) f = (f / af) * eps;
+                                auto gain = std::complex<T>(T(1)) / f;
+                                const T ag = std::abs(gain);
+                                if (ag > pval) gain = (gain / ag) * pval;
+                                G[i] *= gain;
+                            }
+                        } else {
+                            for (size_t i = begin; i < end; ++i) {
+                                auto f = F[i];
+                                const T af = std::abs(f);
+                                if (af == T(0)) {
+                                    G[i] = {qnan, qnan};
+                                    continue;
+                                }
+                                if (af < eps) f = (f / af) * eps;
+                                const auto gain = std::complex<T>(T(1)) / f;
+                                const T power = std::norm(f);
+                                G[i] *= (gain * power) / (power + pval);
+                            }
+                        }
+                    });
+                    slimcv::detail::fft_c2r(fshape, faxes, G.data(), pad_buf.data(), workers);
+                    const size_t start_r = (FH - H) / 2, start_c = (FW - W) / 2;
+                    const size_t shift_r = (method == 0) ? 0 : (FH / 2);
+                    const size_t shift_c = (method == 0) ? 0 : (FW / 2);
+                    const int out_team = slimcv::detail::active_workers(H * W);
+                    slimcv::detail::partition(H, out_team, [&](size_t r_begin, size_t r_end, size_t) {
+                        for (size_t r = r_begin; r < r_end; ++r) {
+                            const size_t sr = (start_r + r + shift_r) % FH;
+                            const auto* src_row = pad_buf.data() + sr * FW;
+                            auto* dst_row = out_ptr + r * W;
+                            if (shift_c == 0) {
+                                for (size_t c = 0; c < W; ++c) dst_row[c] = std::abs(src_row[start_c + c]);
+                            } else {
+                                const size_t c0 = (start_c + shift_c) % FW;
+                                const size_t first_len = std::min(W, FW - c0);
+                                for (size_t c = 0; c < first_len; ++c) dst_row[c] = std::abs(src_row[c0 + c]);
+                                for (size_t c = first_len; c < W; ++c) dst_row[c] = std::abs(src_row[c - first_len]);
+                            }
+                        }
+                    });
+                }
+                return out_arr;
+            };
+            return use_f32 ? run_r2c.template operator()<float>() : run_r2c.template operator()<double>();
+        }
+        auto cache_spec = fft2(padded(kernel_arr, full), true);
+        auto img_spec = fft2(padded(img, full), true);
+        if (method == 0) {
+            auto res = b::as_array(fft2(b::as_array(cache_spec * img_spec), false));
+            return n.attr("absolute")(crop_center(res, dims));
+        }
+        spectra = nb::make_tuple(cache_spec, img_spec);
     } else {
         if(method==0) return predefined(data);
         spectra=nb::cast<nb::tuple>(predefined.attr("_prepare")(data));
@@ -1296,6 +1779,82 @@ void bind_api_filters(nb::module_& m) {
     },"image"_a);
     sub.def("apply_hysteresis_threshold",[](object image,object low,object high)->object{
         auto a=image_array(image);auto n=np();
+        const auto dt=a.dtype();
+        const auto kind=dt.kind();
+        const bool floating=dt.num()==NPY_FLOAT || dt.num()==NPY_DOUBLE;
+        const bool integer=kind=='i' || kind=='u';
+        const auto bound=[](nb::handle value,double& out) {
+            if(PyFloat_CheckExact(value.ptr())) {
+                out=PyFloat_AS_DOUBLE(value.ptr());
+                std::uint64_t bits;
+                std::memcpy(&bits,&out,sizeof(bits));
+                const auto magnitude=bits & UINT64_C(0x7fffffffffffffff);
+                return magnitude<=UINT64_C(0x7ff0000000000000) || magnitude>=UINT64_C(0x7ff8000000000000);
+            }
+            if(PyBool_Check(value.ptr())) {
+                out=value.ptr()==Py_True ? 1 : 0;
+                return true;
+            }
+            if(!PyLong_CheckExact(value.ptr()))return false;
+            int overflow=0;
+            const auto number=PyLong_AsLongLongAndOverflow(value.ptr(),&overflow);
+            if(overflow || number<INT32_MIN || number>INT32_MAX)return false;
+            out=static_cast<double>(number);
+            return true;
+        };
+        double lo,hi;
+        if((floating || integer) && a.ndim() && a.size() && b::is_exact_ndarray(a) &&
+           b::is_aligned_c(a) && b::is_native_byteorder(dt) && !b::has_metadata(dt) &&
+           bound(low,lo) && bound(high,hi) && !std::isnan(hi)) {
+            const bool float_bounds=PyFloat_CheckExact(low.ptr()) || PyFloat_CheckExact(high.ptr());
+            const auto bytes=dt.itemsize();
+            double weak_cut=std::isnan(lo) ? lo : std::min(lo,hi),strong_cut=hi;
+            bool eligible=floating;
+            if(integer && !float_bounds && (bytes==1 || bytes==2 || bytes==4 || bytes==8)) {
+                const auto limit=std::ldexp(1.,int(bytes*8)-(kind=='i'));
+                eligible=weak_cut >= (kind=='i' ? -limit : 0.) && strong_cut<limit;
+            }
+            if(dt.num()==NPY_FLOAT) {
+                const auto safe_cast=[](double value) {
+                    const auto magnitude=std::abs(value);
+                    return !std::isfinite(value) || value==0 ||
+                        (magnitude>=std::numeric_limits<float>::min() && magnitude<=std::numeric_limits<float>::max());
+                };
+                eligible=safe_cast(weak_cut) && safe_cast(strong_cut) &&
+                    (float_bounds || (std::abs(weak_cut)<=0x1p24 && std::abs(strong_cut)<=0x1p24));
+            }
+            if(eligible) {
+                const b::ValidatedView input(a,dt,"hysteresis input changed during allocation");
+                if(dt.num()==NPY_FLOAT) {
+                    // NumPy treats a scalar float64 from clip differently
+                    // from a weak Python float. When comparison widens the
+                    // image, use the greatest float32 not above the cutoff.
+                    const auto narrow=[&](double cutoff,auto scalar) {
+                        const auto rounded=static_cast<float>(cutoff);
+                        if(double(rounded)>cutoff &&
+                           nb::cast<Py_ssize_t>(n.attr("result_type")(a,scalar()).attr("itemsize"))>4)
+                            return double(std::nextafter(rounded,-std::numeric_limits<float>::infinity()));
+                        return double(rounded);
+                    };
+                    if(!std::isnan(weak_cut))
+                        weak_cut=narrow(weak_cut,[&]{return make_np_scalar<double>(weak_cut);});
+                    strong_cut=narrow(strong_cut,[&]{return high;});
+                }
+                extern bool slimcv_hysteresis_packed_scalar(const void*,double,double,std::uint8_t*,
+                    const std::vector<std::size_t>&,char,std::size_t);
+                const auto* dims=input.shape_data();
+                const auto rank=input.ndim();
+                const std::vector<std::size_t> extents(dims,dims+rank);
+                auto output=b::empty_c_array(b::dtype::of<bool>(),dims,int(rank));
+                const b::ValidatedView result(output,b::dtype::of<bool>(),
+                    "hysteresis output changed during allocation",{.writeable=true});
+                if(b::ValidatedView::with_gil_released<const std::byte,std::uint8_t>(
+                    [&](auto in,auto out) {
+                        return slimcv_hysteresis_packed_scalar(in.data(),weak_cut,strong_cut,
+                            out.data(),extents,kind,static_cast<std::size_t>(bytes));
+                    },input,result))return output;
+            }
+        }
         if(PyArray_Check(low.ptr())) image_array(low);
         if(PyArray_Check(high.ptr())) image_array(high);
         auto clipped=n.attr("clip")(low,nb::none(),high);
@@ -1335,7 +1894,49 @@ void bind_api_filters(nb::module_& m) {
     sub.def("sato",[](object a,object s,bool black,object mode,object cval){
         return ridge("sato",a,s,nb::none(),nb::none(),nb::none(),nb::none(),nb::none(),black,mode,cval);
     },"image"_a,"sigmas"_a=sigmas,"black_ridges"_a=true,"mode"_a="reflect","cval"_a=0.);
-    sub.def("threshold_mean",[](object image){if (PyArray_Check(image.ptr())) b::check_array_storage_with_buffers(b::as_array(image)); return np().attr("mean")(image);},"image"_a);
+    sub.def("threshold_mean",[](object image)->object{
+        if (PyArray_Check(image.ptr())) {
+            auto a = b::as_array(image);
+            b::check_array_storage_with_buffers(a);
+            const auto count = std::size_t(a.size());
+            if (count > 0 && b::is_aligned_c(a) && b::is_native_byteorder(a.dtype()) && !b::has_metadata(a.dtype())) {
+                const int tnum = a.dtype().num();
+                const auto float_mean = [&]<class T>() -> object {
+                    const auto* data = static_cast<const T*>(a.data());
+                    T total = T(0);
+                    {
+                        b::optional_gil_release release(count >= 4096);
+                        const int workers = slimcv::detail::active_workers(count);
+                        if (workers == 1) {
+                            total = threshold_mean_sum(data, count);
+                        } else {
+                            std::vector<T> partials(std::size_t(workers), T(0));
+                            slimcv::detail::partition(count, workers, [&](std::size_t begin, std::size_t end, std::size_t id) {
+                                partials[id] = threshold_mean_sum(data + begin, end - begin);
+                            });
+                            for (T p : partials) total = T(total + p);
+                        }
+                    }
+                    if (std::isfinite(total)) return make_np_scalar<T>(T(double(total) / double(count)));
+                    return nb::none();
+                };
+                if (tnum == NPY_UINT8) return b::integer_threshold_mean<std::uint8_t>(a, count);
+                if (tnum == NPY_INT8) return b::integer_threshold_mean<std::int8_t>(a, count);
+                if (tnum == NPY_UINT16) return b::integer_threshold_mean<std::uint16_t>(a, count);
+                if (tnum == NPY_INT16) return b::integer_threshold_mean<std::int16_t>(a, count);
+                if (tnum == NPY_UINT32 && count <= (std::size_t(1) << 31)) return b::integer_threshold_mean<std::uint32_t>(a, count);
+                if (tnum == NPY_INT32 && count <= (std::size_t(1) << 31)) return b::integer_threshold_mean<std::int32_t>(a, count);
+                if (tnum == NPY_FLOAT) {
+                    auto res = float_mean.template operator()<float>();
+                    if (!res.is_none()) return res;
+                } else if (tnum == NPY_DOUBLE) {
+                    auto res = float_mean.template operator()<double>();
+                    if (!res.is_none()) return res;
+                }
+            }
+        }
+        return np().attr("mean")(image);
+    },"image"_a);
     sub.def("threshold_li",&li,"image"_a,nb::kw_only(),"tolerance"_a=none,"initial_guess"_a=none,"iter_callback"_a=none);
     for(std::string name:{"otsu","yen"})
         sub.def(("threshold_"+name).c_str(),[name](object a,object bins,object h){return hist_threshold(name,a,bins,h,false,nb::none(),0);},

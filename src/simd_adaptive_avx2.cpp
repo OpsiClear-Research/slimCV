@@ -151,8 +151,11 @@ template<class T>
 std::size_t ssim_vertical_row(const T* a, const T* b, const T* old_a, const T* old_b,
                               T* products, const T* old_products, double* sums, T* means,
                               std::size_t cols, double window) {
-    if (means)
-        return ssim_vertical<true, true>(a, b, old_a, old_b, products, old_products, sums, means, cols, window);
+    if (means) {
+        if (old_a)
+            return ssim_vertical<true, true>(a, b, old_a, old_b, products, old_products, sums, means, cols, window);
+        return ssim_vertical<false, true>(a, b, old_a, old_b, products, old_products, sums, means, cols, window);
+    }
     if (old_a)
         return ssim_vertical<true, false>(a, b, old_a, old_b, products, old_products, sums, means, cols, window);
     return ssim_vertical<false, false>(a, b, old_a, old_b, products, old_products, sums, means, cols, window);
@@ -171,7 +174,7 @@ std::size_t ssim_score_row(const double* sums, T* values, std::size_t width, dou
         const auto vx = M::mul(norm_v, M::sub(M::mean(sums + 2 * width + x, divisor), aa));
         const auto vy = M::mul(norm_v, M::sub(M::mean(sums + 3 * width + x, divisor), bb));
         const auto vxy = M::mul(norm_v, M::sub(M::mean(sums + 4 * width + x, divisor), ab));
-        const auto a1 = M::add(M::mul(M::mul(two, a), b), c1_v);
+        const auto a1 = M::add(M::mul(two, ab), c1_v);
         const auto a2 = M::add(M::mul(two, vxy), c2_v);
         const auto b1 = M::add(M::add(aa, bb), c1_v);
         const auto b2 = M::add(M::add(vx, vy), c2_v);

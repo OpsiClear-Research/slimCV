@@ -34,10 +34,31 @@ inline __m256d exp4(__m256d x) {
     }
     const auto k = _mm256_round_pd(_mm256_mul_pd(x,_mm256_set1_pd(1.4426950408889634074)),
                                    _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    auto r = _mm256_sub_pd(x,_mm256_mul_pd(k,_mm256_set1_pd(0.69314718055994528623)));
-    r = _mm256_sub_pd(r,_mm256_mul_pd(k,_mm256_set1_pd(2.3190468138462995584e-17)));
+    auto r = _mm256_sub_pd(x,_mm256_mul_pd(k,_mm256_set1_pd(0x1.62e42fefa0000p-1)));
+    r = _mm256_sub_pd(r,_mm256_mul_pd(k,_mm256_set1_pd(0x1.cf79abc9e3b3ap-40)));
     // exp(r), |r| <= log(2)/2. Degree 13 bounds the truncation error
     // below double rounding noise in this reduced interval.
+    constexpr double coefficients[] = {1,1,1.0/2,1.0/6,1.0/24,1.0/120,1.0/720,1.0/5040,
+        1.0/40320,1.0/362880,1.0/3628800,1.0/39916800,1.0/479001600,1.0/6227020800};
+    auto polynomial = _mm256_set1_pd(coefficients[13]);
+    for (int degree = 12; degree >= 0; --degree)
+        polynomial = _mm256_add_pd(_mm256_set1_pd(coefficients[degree]),_mm256_mul_pd(r,polynomial));
+    const auto integers = _mm256_cvtepi32_epi64(_mm256_cvtpd_epi32(k));
+    const auto power = _mm256_slli_epi64(_mm256_add_epi64(integers,_mm256_set1_epi64x(1023)),52);
+    return _mm256_mul_pd(polynomial,_mm256_castsi256_pd(power));
+}
+
+inline __m256d exp2_4(__m256d y) {
+    const auto regular = _mm256_and_pd(_mm256_cmp_pd(y,_mm256_set1_pd(-1000),_CMP_GE_OQ),
+                                       _mm256_cmp_pd(y,_mm256_set1_pd(1000),_CMP_LE_OQ));
+    if (_mm256_movemask_pd(regular) != 15) {
+        double values[4]; _mm256_storeu_pd(values,y);
+        for (auto& value : values) value = std::exp2(value);
+        return _mm256_loadu_pd(values);
+    }
+    const auto k = _mm256_round_pd(y,_MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    const auto f = _mm256_sub_pd(y,k);
+    const auto r = _mm256_mul_pd(f,_mm256_set1_pd(0.6931471805599453094));
     constexpr double coefficients[] = {1,1,1.0/2,1.0/6,1.0/24,1.0/120,1.0/720,1.0/5040,
         1.0/40320,1.0/362880,1.0/3628800,1.0/39916800,1.0/479001600,1.0/6227020800};
     auto polynomial = _mm256_set1_pd(coefficients[13]);

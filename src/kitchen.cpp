@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <type_traits>
 
+namespace slimcv::detail {
+std::unique_ptr<void,void(*)(void*)> acquire_ridge_scratch(std::size_t,bool);
+}
 namespace slimcv { namespace {
 template<class T> bool run(const void* image,void* destination,PixelType source,std::size_t height,std::size_t width,const std::array<GaussianBorder,2>& borders,double cval){
     const auto count=height*width;const auto bound=std::cbrt(double(std::numeric_limits<T>::max()))/128;
@@ -24,13 +27,15 @@ template<class T> bool run(const void* image,void* destination,PixelType source,
 #endif
     if(!valid)return false;
     for(;checked<count;++checked)if(!std::isfinite(input[checked]) || std::abs(double(input[checked]))>bound)return false;
-    std::unique_ptr<T[]> gy(new T[count]),gx(new T[count]),gxy(new T[count]),gxx(new T[count]),gyy(new T[count]),scratch(new T[count]);
-    sobel_derivative_2d_into(input,gy.get(),scratch.get(),height,width,single,0,borders,cval);
-    sobel_derivative_2d_into(input,gx.get(),scratch.get(),height,width,single,1,borders,cval);
-    sobel_derivative_2d_into(gx.get(),gxy.get(),scratch.get(),height,width,single,0,borders,cval);
-    sobel_derivative_2d_into(gx.get(),gxx.get(),scratch.get(),height,width,single,1,borders,cval);
-    sobel_derivative_2d_into(gy.get(),gyy.get(),scratch.get(),height,width,single,0,borders,cval);
-    const auto* y=gy.get();const auto* x=gx.get();const auto* xy=gxy.get();const auto* xx=gxx.get();const auto* yy=gyy.get();
+    auto workspace=detail::acquire_ridge_scratch(6*count,single);
+    auto* base=static_cast<T*>(workspace.get());
+    T* gy=base;T* gx=base+count;T* gxy=base+2*count;T* gxx=base+3*count;T* gyy=base+4*count;T* scratch=base+5*count;
+    sobel_derivative_2d_into(input,gy,scratch,height,width,single,0,borders,cval);
+    sobel_derivative_2d_into(input,gx,scratch,height,width,single,1,borders,cval);
+    sobel_derivative_2d_into(gx,gxy,scratch,height,width,single,0,borders,cval);
+    sobel_derivative_2d_into(gx,gxx,scratch,height,width,single,1,borders,cval);
+    sobel_derivative_2d_into(gy,gyy,scratch,height,width,single,0,borders,cval);
+    const auto* y=gy;const auto* x=gx;const auto* xy=gxy;const auto* xx=gxx;const auto* yy=gyy;
     auto* output=static_cast<T*>(destination);std::atomic<bool> supported{true};
     detail::partition(count,detail::active_workers(count*12),[&](auto begin,auto end,auto){
         bool ok=true;

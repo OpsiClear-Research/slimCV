@@ -5,10 +5,12 @@
 #include "slimcv/marching_cubes.hpp"
 #include "bind_array_storage.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <utility>
 
 namespace nb = nanobind;
 namespace {
@@ -23,7 +25,7 @@ struct CompactMesh {
 };
 
 template<class T, std::size_t N>
-slimcv::bindings::array_t<T> to_array(const std::vector<std::array<T, N>>& data) {
+slimcv::bindings::array_t<T> to_array(std::vector<std::array<T, N>> data) {
     static_assert(sizeof(std::array<T, N>) == sizeof(T) * N);
     slimcv::bindings::array_t<T> output({static_cast<Py_ssize_t>(data.size()), static_cast<Py_ssize_t>(N)});
     if (!data.empty()) {
@@ -32,7 +34,7 @@ slimcv::bindings::array_t<T> to_array(const std::vector<std::array<T, N>>& data)
     return output;
 }
 
-slimcv::bindings::array_t<float> to_array(const std::vector<float>& data) {
+slimcv::bindings::array_t<float> to_array(std::vector<float> data) {
     slimcv::bindings::array_t<float> output(static_cast<Py_ssize_t>(data.size()));
     if (!data.empty()) {
         std::memcpy(output.mutable_data(), data.data(), data.size() * sizeof(float));
@@ -40,12 +42,23 @@ slimcv::bindings::array_t<float> to_array(const std::vector<float>& data) {
     return output;
 }
 
+template<class Mesh>
+nb::tuple arrays(Mesh& mesh) {
+    // Each NumPy root must own its allocation. Release the corresponding
+    // native vector after its single copy, before allocating the next root.
+    auto vertices = to_array(std::move(mesh.vertices));
+    auto faces = to_array(std::move(mesh.faces));
+    auto normals = to_array(std::move(mesh.normals));
+    return nb::make_tuple(vertices, faces, normals, to_array(std::move(mesh.values)));
+}
+
 template<class Points, class Triangles, class Gradients, class Strengths>
 CompactMesh compact_mesh(Py_ssize_t count, Py_ssize_t face_count, Points points,
                          Triangles triangles, Gradients gradients, Strengths strengths);
 
-nb::tuple extract(const slimcv::bindings::array& volume, double level, int step, bool classic,
-                  const nb::object& mask, const nb::object& compact, bool descent) {
+template<class Compact>
+nb::tuple extract_mesh(const slimcv::bindings::array& volume, double level, int step, bool classic,
+                       const nb::object& mask, Compact compact, bool descent) {
     slimcv::bindings::array mask_storage;
     if (!mask.is_none()) mask_storage = slimcv::bindings::cast_array(mask);
     if (volume.ndim() != 3 || !(volume.flags() & slimcv::bindings::array::c_style)
@@ -76,8 +89,7 @@ nb::tuple extract(const slimcv::bindings::array& volume, double level, int step,
         nb::gil_scoped_release release;
         mesh = slimcv::marching_cubes(data, shape, level, static_cast<std::size_t>(step), classic, active);
     }
-    if (!mesh.vertices.empty() &&
-        (PyCallable_Check(compact.ptr()) ? nb::cast<bool>(compact()) : nb::cast<bool>(compact))) {
+    if (!mesh.vertices.empty() && compact()) {
         CompactMesh result;
         {
             nb::gil_scoped_release release;
@@ -89,11 +101,16 @@ nb::tuple extract(const slimcv::bindings::array& volume, double level, int step,
                 [&](auto row) { return mesh.values[row]; });
             mesh = {};
         }
-        return nb::make_tuple(to_array(result.vertices), to_array(result.faces), to_array(result.normals),
-                              to_array(result.values));
+        return arrays(result);
     }
-    return nb::make_tuple(to_array(mesh.vertices), to_array(mesh.faces), to_array(mesh.normals),
-                          to_array(mesh.values));
+    return arrays(mesh);
+}
+
+nb::tuple extract(const slimcv::bindings::array& volume, double level, int step, bool classic,
+                  const nb::object& mask, const nb::object& compact, bool descent) {
+    return extract_mesh(volume, level, step, classic, mask, [&] {
+        return PyCallable_Check(compact.ptr()) ? nb::cast<bool>(compact()) : nb::cast<bool>(compact);
+    }, descent);
 }
 
 template<class T>
@@ -193,11 +210,60 @@ nb::tuple remove_degenerate(const slimcv::bindings::array_t<float, 0>& vertices,
         nb::gil_scoped_release release;
         result = compact_mesh(vertex_count, face_count, points, triangles, gradients, strengths);
     }
-    return nb::make_tuple(to_array(result.vertices), to_array(result.faces), to_array(result.normals),
-                          to_array(result.values));
+    return arrays(result);
 }
 
 }  // namespace
+
+namespace slimcv::bindings {
+bool surface_level_in_range(const array_t<float, array::c_style>& volume, const nb::float_& level) {
+    // float(level) can call Python and change the input; validate the live
+    // extent before borrowing it. Reductions must propagate *any* NaN.
+    if (volume.ndim() != 3 || volume.size() < 1 || volume.dtype().num() != NPY_FLOAT ||
+        !PyArray_ISCARRAY_RO(volume.array_ptr()) || !PyArray_ISNOTSWAPPED(volume.array_ptr()))
+        throw nb::value_error("invalid native marching cubes volume");
+    check_array_storage_with_buffers(volume);
+    const auto* data = volume.data();
+    const auto n = volume.size();
+    const double iso = PyFloat_AS_DOUBLE(level.ptr());
+    float low = data[0], high = low;
+    {
+        nb::gil_scoped_release release;
+        // Once two samples bracket the level, neither a more extreme
+        // sample nor a later NaN can make the NumPy range check fail.
+        for (Py_ssize_t i = 1; i < n && (iso < low || iso > high); ++i) {
+            const auto value = data[i];
+            if (std::isnan(value)) { low = high = value; break; }
+            if (value < low) low = value;
+            if (value > high) high = value;
+        }
+    }
+    // Compare actual float32 NumPy scalars: Python-float promotion (and
+    // overflow policy at the float32 boundary) differs between NumPy 1 and 2.
+    const auto dt = dtype::of<float>();
+    auto scalar = [&](float v) {
+        auto result = nb::steal<nb::object>(PyArray_Scalar(&v, dt.descr(), nullptr));
+        if (!result) throw nb::python_error();
+        return result;
+    };
+    return !(level < scalar(low) || level > scalar(high));
+}
+
+nb::tuple api_marching_mesh(const array& volume, double level, int step, bool classic, const nb::object& mask,
+                            const nb::object& spacing, bool valid_direction, bool compact, bool descent,
+                            bool& unit_spacing) {
+    return extract_mesh(volume, level, step, classic, mask, [&] {
+        // Do not run spacing callbacks on an empty mesh or before a direction
+        // error. Non-unit spacing must be multiplied before testing degeneracy.
+        if (!valid_direction) return false;
+        auto eq = nb::module_::import_("numpy").attr("array_equal")(spacing, nb::make_tuple(1, 1, 1));
+        const int unit = PyObject_IsTrue(eq.ptr());
+        if (unit < 0) throw nb::python_error();
+        unit_spacing = unit != 0;
+        return compact && unit_spacing;
+    }, descent);
+}
+} // namespace slimcv::bindings
 
 void bind_marching_cubes(nb::module_& module) {
     module.def("measure_marching_cubes", &extract, nb::arg("volume").noconvert(),

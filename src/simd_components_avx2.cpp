@@ -93,20 +93,20 @@ std::size_t components_prepare_bool(const std::uint8_t* input,std::uint8_t* outp
 void components_pack_bool_row(const std::uint8_t* row, std::uint64_t* words,
                               std::size_t width, bool invert) {
     const auto zero = _mm256_setzero_si256();
-    const std::uint32_t flip = invert ? 0 : UINT32_MAX;
-    const auto mask = [zero, flip](const std::uint8_t* bytes) {
+    const auto mask = [zero](const std::uint8_t* bytes) {
         const auto value = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bytes));
         const auto equal = _mm256_cmpeq_epi8(value, zero);
-        return std::uint32_t(_mm256_movemask_epi8(equal)) ^ flip;
+        return std::uint32_t(_mm256_movemask_epi8(equal));
     };
     for (; width >= 64; width -= 64, row += 64) {
         const auto low = std::uint64_t(mask(row));
         const auto high = std::uint64_t(mask(row + 32));
-        *words++ = low | (high << 32);
+        const auto word = low | (high << 32);
+        *words++ = invert ? word : ~word;
     }
     if (width) {
         const std::size_t prefix = width >= 32 ? 32 : 0;
-        std::uint64_t tail = prefix ? mask(row) : 0;
+        std::uint64_t tail = prefix ? (invert ? mask(row) : ~mask(row)) : 0;
         for (auto bit = prefix; bit < width; ++bit)
             tail |= std::uint64_t((row[bit] != 0) != invert) << bit;
         *words = tail;

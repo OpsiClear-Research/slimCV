@@ -287,18 +287,59 @@ object daisy(object image, int step, int radius, int rings, int hist, int orient
         }
     return nb::make_tuple(desc, out);
 }
+template<class T>
+object match_template_nd(const array &a, const array &b, bool pad, TemplatePadding mode, nb::handle fill) {
+    const int rank = int(a.ndim());
+    Py_ssize_t image_shape[4], template_shape[4], output_shape[4];
+    std::size_t dims[4], patch[4];
+    for (int d = 0; d < rank; ++d) {
+        image_shape[d] = a.shape(d);
+        template_shape[d] = b.shape(d);
+        output_shape[d] = pad ? image_shape[d] : image_shape[d] - template_shape[d] + 1;
+        dims[d] = std::size_t(image_shape[d]);
+        patch[d] = std::size_t(template_shape[d]);
+    }
+    const double constant = mode == TemplatePadding::constant ? real(fill) : 0.;
+    auto input = sb::as_c_array<T>(a), needle = sb::as_c_array<T>(b);
+    auto result = sb::empty_c_array<T>(output_shape, rank);
+    sb::revalidate_array(input, sb::dtype::of<T>(), image_shape, rank);
+    sb::revalidate_array(needle, sb::dtype::of<T>(), template_shape, rank);
+    const auto *values = input.data(), *weights = needle.data();
+    auto *dest = result.mutable_data();
+    bool ok;
+    {
+        sb::optional_gil_release release(input.size() >= 4096);
+        ok = match_template_into(values, weights, {dims, std::size_t(rank)}, {patch, std::size_t(rank)},
+                                 pad, mode, constant, dest);
+    }
+    if (!ok) return nb::none();
+    return result;
+}
+
 object match_template(object image, object pattern, bool pad, std::string mode, object constant) {
     auto a = prepare(image, nb::none(), false), b = packed(pattern);
-    if (a.ndim() < 2 || a.ndim() > 3)
-        throw nb::value_error("The parameter `image` must be a 2-or-3-dimensional array");
+    if (a.ndim() < 1 || a.ndim() > 4)
+        throw nb::value_error("The parameter `image` must have 1 to 4 dimensions");
     if (a.ndim() != b.ndim())
-        throw nb::value_error(
-            "Dimensionality of template must be less than or equal to the dimensionality of image.");
+        throw nb::value_error("Image and template must have the same dimensionality.");
+    if (!a.size() || !b.size())
+        throw nb::value_error("Image and template must not be empty.");
     for (int i = 0; i < a.ndim(); ++i)
         if (b.shape(i) > a.shape(i))
             throw nb::value_error("Image must be larger than template.");
     if (mode == "constant" && a.ndim() == 2) {
         auto fast = core().attr("match_template_native")(a, b, pad, real(constant));
+        if (!fast.is_none())
+            return fast;
+    }
+    if ((a.ndim() == 1 || a.ndim() == 4) && mode != "empty" &&
+        (mode != "constant" || PyLong_CheckExact(constant.ptr()) || PyFloat_CheckExact(constant.ptr()) ||
+         PyBool_Check(constant.ptr()) || PyArray_IsScalar(constant.ptr(), Floating) ||
+         PyArray_IsScalar(constant.ptr(), Integer))) {
+        const auto border = TemplatePadding(choice(mode, {"constant", "edge", "reflect", "symmetric", "wrap",
+                                                         "linear_ramp", "minimum", "maximum", "mean", "median"}));
+        auto fast = a.dtype().num() == NPY_FLOAT ? match_template_nd<float>(a, b, pad, border, constant)
+                                                 : match_template_nd<double>(a, b, pad, border, constant);
         if (!fast.is_none())
             return fast;
     }

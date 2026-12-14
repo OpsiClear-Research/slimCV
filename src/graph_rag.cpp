@@ -1,6 +1,7 @@
 #include "slimcv/graph_rag.hpp"
 #include "execution.hpp"
 #include "graph_rag_internal.hpp"
+#include "graph_rag_workspace.hpp"
 #include "numpy_pairwise.hpp"
 #include "simd_graph_rag_avx2.hpp"
 
@@ -17,6 +18,23 @@
 #include <type_traits>
 
 namespace slimcv::graph_rag {
+#ifdef SLIMCV_AVX2
+void central_msbfs_batches_avx2(std::size_t nodes, const std::uint32_t* offsets,
+    const std::uint32_t* neighbors, const std::size_t* batches, const std::uint32_t* sources,
+    std::size_t begin, std::size_t end, std::uint64_t* totals);
+bool skyline_cholesky_avx2(std::size_t nodes,
+                           const std::size_t* sky_first,
+                           const std::size_t* sky_offsets,
+                           double* sky,
+                           double* inv_diag);
+void skyline_solve_avx2(std::size_t nodes,
+                        const std::size_t* sky_first,
+                        const std::size_t* sky_offsets,
+                        const double* sky,
+                        const double* inv_diag,
+                        const double* x,
+                        double* y);
+#endif
 namespace {
 
 unsigned ctz64(std::uint64_t x) {
@@ -27,34 +45,33 @@ unsigned popcount64(std::uint64_t x) {
     return static_cast<unsigned>(std::popcount(x));
 }
 
+template<class Vertex>
 void central_msbfs_batches_scalar(
     std::size_t nodes,
     const std::uint32_t* offsets,
-    const std::uint16_t* neighbors,
+    const Vertex* neighbors,
     const std::size_t* batch_offsets,
-    const std::uint16_t* batch_sources,
+    const Vertex* batch_sources,
     std::size_t batch_begin,
     std::size_t batch_end,
     std::uint64_t* local_totals) {
     const std::size_t n_words = (nodes + 63) / 64;
-    std::vector<Word512> seen(nodes);
-    std::vector<Word512> buf_a(nodes);
-    std::vector<Word512> buf_b(nodes);
-    Word512* cur = buf_a.data();
-    Word512* next = buf_b.data();
-    std::vector<std::uint16_t> active(nodes + 1);
-    std::vector<std::uint64_t> touched_bits(n_words, 0);
-    std::uint16_t* const active_arr = active.data();
+    FrontierWorkspace<Word512, Vertex, 3, 1> workspace(nodes);
+    Word512* const seen = workspace.waves;
+    Word512* cur = seen + nodes;
+    Word512* next = cur + nodes;
+    Vertex* const active_arr = workspace.active;
+    auto* const touched_bits = workspace.masks;
 
     for (std::size_t batch = batch_begin; batch < batch_end; ++batch) {
         if (batch > batch_begin) {
-            std::fill(seen.begin(), seen.end(), Word512{});
+            std::fill_n(seen, nodes, Word512{});
         }
         std::size_t active_count = 0;
         const std::size_t b_start = batch_offsets[batch];
         const std::size_t b_end = batch_offsets[batch + 1];
         for (std::size_t s = 0; s < b_end - b_start; ++s) {
-            const std::uint16_t v = batch_sources[b_start + s];
+            const Vertex v = batch_sources[b_start + s];
             const std::uint64_t bit = std::uint64_t{1} << (s & 63);
             seen[v].w[s >> 6] |= bit;
             cur[v].w[s >> 6] = bit;
@@ -63,12 +80,12 @@ void central_msbfs_batches_scalar(
 
         for (std::uint64_t level = 1; active_count != 0; ++level) {
             for (std::size_t ai = 0; ai < active_count; ++ai) {
-                const std::uint16_t u = active_arr[ai];
+                const Vertex u = active_arr[ai];
                 const Word512 wave = cur[u];
                 cur[u] = Word512{};
                 const std::uint32_t row_end = offsets[u + 1];
                 for (std::uint32_t k = offsets[u]; k < row_end; ++k) {
-                    const std::uint16_t v = neighbors[k];
+                    const Vertex v = neighbors[k];
                     Word512& n = next[v];
                     for (std::size_t j = 0; j < 8; ++j) {
                         n.w[j] |= wave.w[j];
@@ -100,7 +117,7 @@ void central_msbfs_batches_scalar(
                             sn.w[j] |= diff.w[j];
                             pop += popcount64(diff.w[j]);
                         }
-                        active_arr[active_count++] = static_cast<std::uint16_t>(v);
+                        active_arr[active_count++] = static_cast<Vertex>(v);
                         local_totals[v] += level * pop;
                     }
                 }
@@ -741,12 +758,12 @@ void scatter_strips_index(BoundaryCsrStrips& strips, const void* values,
     auto* idx_out = static_cast<IndexT*>(indices_out);
     auto scatter_typed = [&](auto* out_ptr, const auto* src_ptr) {
         const std::size_t n_strips = strips.strips.size();
-        if (n_strips > 1 && !strips.lo_cursors.empty()) {
+        if (n_strips > 1 && strips.layout.lo_cursor.empty()) {
             detail::partition(n_strips, static_cast<int>(n_strips),
                               [&](std::size_t begin, std::size_t end, std::size_t) {
                 for (std::size_t t = begin; t < end; ++t) {
-                    scatter_strip_typed(strips.strips[t], strips.lo_cursors[t],
-                                        strips.hi_cursors[t], src_ptr, idx_out, out_ptr);
+                    scatter_strip_typed(strips.strips[t], strips.strips[t].lo_counts,
+                                        strips.strips[t].hi_counts, src_ptr, idx_out, out_ptr);
                 }
             });
         } else {
@@ -760,8 +777,12 @@ void scatter_strips_index(BoundaryCsrStrips& strips, const void* values,
         scatter_typed(static_cast<std::uint64_t*>(data_out), static_cast<const std::uint64_t*>(values));
     } else if (elem_size == 4) {
         scatter_typed(static_cast<std::uint32_t*>(data_out), static_cast<const std::uint32_t*>(values));
-    } else {
+    } else if (elem_size == 2) {
+        scatter_typed(static_cast<std::uint16_t*>(data_out), static_cast<const std::uint16_t*>(values));
+    } else if (elem_size == 1) {
         scatter_typed(static_cast<std::uint8_t*>(data_out), static_cast<const std::uint8_t*>(values));
+    } else {
+        throw std::invalid_argument("Unsupported RAG boundary element size");
     }
 }
 
@@ -1168,31 +1189,33 @@ BoundaryCsrStrips extract_boundary_csr_strips(const LabelT* labels,
     const std::size_t extent = static_cast<std::size_t>(max_high) + 1;
     result.layout.extent = extent;
     result.layout.indptr.resize(extent + 1, 0);
-    result.layout.lo_cursor.resize(extent, 0);
-    result.layout.hi_cursor.resize(extent, 0);
 
     const std::size_t n_strips = result.strips.size();
     const bool use_parallel_cursors = extent <= (std::size_t{1} << 22);
     if (use_parallel_cursors) {
-        result.lo_cursors.assign(n_strips, std::vector<std::size_t>(extent, 0));
-        result.hi_cursors.assign(n_strips, std::vector<std::size_t>(extent, 0));
         std::size_t running = 0;
         for (std::size_t r = 0; r < extent; ++r) {
-            result.layout.lo_cursor[r] = running;
             for (std::size_t t = 0; t < n_strips; ++t) {
-                result.lo_cursors[t][r] = running;
-                const auto& lc = result.strips[t].lo_counts;
-                running += r < lc.size() ? lc[r] : 0;
+                auto& lc = result.strips[t].lo_counts;
+                if (r < lc.size()) {
+                    const std::size_t c = lc[r];
+                    lc[r] = running;
+                    running += c;
+                }
             }
-            result.layout.hi_cursor[r] = running;
             for (std::size_t t = 0; t < n_strips; ++t) {
-                result.hi_cursors[t][r] = running;
-                const auto& hc = result.strips[t].hi_counts;
-                running += r < hc.size() ? hc[r] : 0;
+                auto& hc = result.strips[t].hi_counts;
+                if (r < hc.size()) {
+                    const std::size_t c = hc[r];
+                    hc[r] = running;
+                    running += c;
+                }
             }
             result.layout.indptr[r + 1] = running;
         }
     } else {
+        result.layout.lo_cursor.resize(extent, 0);
+        result.layout.hi_cursor.resize(extent, 0);
         std::size_t running = 0;
         for (std::size_t r = 0; r < extent; ++r) {
             std::size_t lo_c = 0;
@@ -1282,14 +1305,16 @@ void fill_boundary_csr(const LabelT* labels, const void* values,
                        const std::vector<std::size_t>& shape, int connectivity,
                        BoundaryCsrLayout& layout, std::size_t elem_size, bool wide,
                        void* indices_out, void* data_out) {
+    if (elem_size != 1 && elem_size != 2 && elem_size != 4 && elem_size != 8) {
+        throw std::invalid_argument("Unsupported RAG boundary element size");
+    }
     std::vector<std::size_t> lo_cur = layout.lo_cursor;
     std::vector<std::size_t> hi_cur = layout.hi_cursor;
-    const auto value_size = elem_size == 8 || elem_size == 4 ? elem_size : std::size_t{1};
     CsrFillState lo_state{values, lo_cur.data(), layout.hi_cursor.data(),
-                          layout.extent, indices_out, data_out, value_size, wide};
+                          layout.extent, indices_out, data_out, elem_size, wide};
     const auto* hi_bounds = layout.extent ? layout.indptr.data() + 1 : nullptr;
     CsrFillState hi_state{values, hi_cur.data(), hi_bounds,
-                          layout.extent, indices_out, data_out, value_size, wide};
+                          layout.extent, indices_out, data_out, elem_size, wide};
     visit_boundary<LabelT>(labels, shape, connectivity,
                            &csr_fill_sink, &lo_state,
                            &csr_fill_sink, &hi_state);
@@ -1321,6 +1346,15 @@ BoundaryCsrExtracted boundary_csr_extract(const LabelT* labels,
         } else {
             out.lo_samples.insert(out.lo_samples.end(), st.lo_samples.begin(), st.lo_samples.end());
             out.hi_samples.insert(out.hi_samples.end(), st.hi_samples.begin(), st.hi_samples.end());
+        }
+    }
+    if (out.layout.lo_cursor.empty() && out.layout.extent > 0) {
+        out.layout.lo_cursor.assign(
+            out.layout.indptr.begin(),
+            out.layout.indptr.begin() + static_cast<std::ptrdiff_t>(out.layout.extent));
+        out.layout.hi_cursor = out.layout.lo_cursor;
+        for (const auto& s : out.lo_samples) {
+            ++out.layout.hi_cursor[static_cast<std::size_t>(s.edge.first)];
         }
     }
     return out;
@@ -1374,9 +1408,69 @@ private:
     std::span<const std::int64_t> wide_;
 };
 
+// SciPy's CSR sort compares columns only. Equal columns must undergo the
+// same swaps as the reference introsort: even a stable sort changes FP sums.
+template<class Entry>
+void sort_boundary_row(std::vector<Entry>& row) {
+    if (row.size() < 2) return;
+    const auto less = [](const Entry& a, const Entry& b) { return a.first < b.first; };
+    const auto sort_heap = [&](std::size_t lo, std::size_t hi) {
+        // Match the reference heap's right-child choice on equal columns.
+        auto* base = row.data() + lo;
+        const auto adjust = [&](std::size_t top, std::size_t n, Entry value) {
+            auto hole = top;
+            while (hole < n / 2) {
+                auto child = 2 * hole + 1;
+                if (child + 1 < n && !less(base[child + 1], base[child])) ++child;
+                base[hole] = base[child];
+                hole = child;
+            }
+            while (hole > top && less(base[(hole - 1) / 2], value)) {
+                base[hole] = base[(hole - 1) / 2];
+                hole = (hole - 1) / 2;
+            }
+            base[hole] = value;
+        };
+        auto n = hi - lo;
+        for (auto i = n / 2; i-- > 0;) adjust(i, n, base[i]);
+        while (--n) {
+            const Entry last = base[n];
+            base[n] = base[0];
+            adjust(0, n, last);
+        }
+    };
+    const auto partition = [&](auto& self, std::size_t lo, std::size_t hi, unsigned depth) -> void {
+        while (hi - lo > 16) {
+            if (!depth--) { sort_heap(lo, hi); return; }
+            const auto a = lo + 1, b = lo + (hi - lo) / 2, c = hi - 1;
+            const auto mid = less(row[a], row[b])
+                ? (less(row[b], row[c]) ? b : less(row[a], row[c]) ? c : a)
+                : (less(row[a], row[c]) ? a : less(row[b], row[c]) ? c : b);
+            std::swap(row[lo], row[mid]);
+            const auto pivot = row[lo].first;
+            auto left = lo + 1, right = hi;
+            for (;;) {
+                while (row[left].first < pivot) ++left;
+                do { --right; } while (pivot < row[right].first);
+                if (left >= right) break;
+                std::swap(row[left++], row[right]);
+            }
+            self(self, left, hi, depth);
+            hi = left;
+        }
+    };
+    partition(partition, 0, row.size(), 2 * static_cast<unsigned>(std::bit_width(row.size()) - 1));
+    for (std::size_t i = 1; i < row.size(); ++i) {
+        const Entry value = row[i];
+        auto j = i;
+        while (j && less(value, row[j - 1])) { row[j] = row[j - 1]; --j; }
+        row[j] = value;
+    }
+}
+
 template<class IndexT, class ValueT>
 std::vector<BoundaryEdge> collapse_boundary_csr_impl(const CsrOffsets& offsets,
-    std::span<const IndexT> columns, std::span<const ValueT> values) {
+    std::span<const IndexT> columns, std::span<const ValueT> values, bool sort_samples) {
     if (offsets.size() == 0 || columns.size() != values.size() ||
         !std::in_range<Label>(values.size()) || !std::in_range<Label>(offsets.size() - 1)) {
         throw std::invalid_argument("invalid RAG boundary CSR shape");
@@ -1386,30 +1480,45 @@ std::vector<BoundaryEdge> collapse_boundary_csr_impl(const CsrOffsets& offsets,
     if (offsets[0] != 0 || offsets[rows] != entries) {
         throw std::invalid_argument("invalid RAG boundary offsets");
     }
+    bool sorted = true;
+    for (std::size_t r = 0; r < rows; ++r) {
+        const auto first = offsets[r], last = offsets[r + 1];
+        if (last < first || last > entries)
+            throw std::invalid_argument("invalid RAG boundary offsets");
+        if (sort_samples && sorted && last > first)
+            sorted = std::is_sorted(columns.data() + first, columns.data() + last);
+    }
+    // sort_indices skips the entire operation on an already sorted matrix.
+    // Otherwise even a row consisting entirely of duplicate columns is sorted.
+    std::vector<std::pair<IndexT, ValueT>> scratch;
     std::vector<BoundaryEdge> edges;
     edges.reserve(rows > values.size() / 4 ? values.size() : 4 * rows);
     std::size_t begin = 0;
     for (std::size_t row = 0; row < rows; ++row) {
-        const Label next = offsets[row + 1];
-        if (std::cmp_less(next, begin) || next > entries) {
-            throw std::invalid_argument("invalid RAG boundary offsets");
+        const auto end = static_cast<std::size_t>(offsets[row + 1]);
+        if (!sorted) {
+            scratch.clear();
+            scratch.reserve(end - begin);
+            for (auto i = begin; i < end; ++i) scratch.emplace_back(columns[i], values[i]);
+            sort_boundary_row(scratch);
         }
-        const auto end = static_cast<std::size_t>(next);
+        const auto column = [&](std::size_t j) { return sorted ? columns[j] : scratch[j - begin].first; };
+        const auto value = [&](std::size_t j) { return sorted ? values[j] : scratch[j - begin].second; };
         auto j = begin;
         while (j < end) {
-            const Label col = columns[j];
+            const Label col = column(j);
             if (col < 0 || col >= static_cast<Label>(rows)) {
                 throw std::invalid_argument("invalid RAG boundary entry");
             }
-            ValueT total = values[j];
+            ValueT total = value(j);
             const auto first = j++;
             while (j < end) {
-                const Label next_col = columns[j];
+                const Label next_col = column(j);
                 if (next_col < col) {
                     throw std::invalid_argument("unsorted RAG boundary indices");
                 }
                 if (next_col != col) break;
-                total += values[j++];
+                total += value(j++);
             }
             const auto count = j - first;
             const auto mean = static_cast<ValueT>(
@@ -1527,7 +1636,15 @@ std::vector<BoundaryEdge> collapse_boundary_csr(const SparseIndices& offsets,
     const SparseIndices& columns, const BoundaryValues& values) {
     const CsrOffsets row_offsets(offsets);
     return std::visit([&](auto cols, auto vals) {
-        return collapse_boundary_csr_impl(row_offsets, cols, vals);
+        return collapse_boundary_csr_impl(row_offsets, cols, vals, false);
+    }, columns, values);
+}
+
+std::vector<BoundaryEdge> sort_collapse_boundary_csr(const SparseIndices& offsets,
+    const SparseIndices& columns, const BoundaryValues& values) {
+    const CsrOffsets row_offsets(offsets);
+    return std::visit([&](auto cols, auto vals) {
+        return collapse_boundary_csr_impl(row_offsets, cols, vals, true);
     }, columns, values);
 }
 
@@ -1730,22 +1847,106 @@ std::vector<std::size_t> component_order(const std::vector<Label>& components) {
     return order;
 }
 
-bool central_distances_into(std::size_t nodes, const std::int32_t* rows,
-                            const std::int32_t* columns, const double* weights,
-                            std::size_t entries, double* totals) {
-    if (nodes < 2 || nodes > 10000 || rows[0] != 0 ||
-        static_cast<std::size_t>(rows[nodes]) != entries ||
-        entries > std::numeric_limits<std::uint32_t>::max() / 2) return false;
-    using Vertex = std::uint16_t;
+namespace {
+int distance_workers(std::size_t nodes, std::size_t work_per_source) {
+    const auto max = std::numeric_limits<std::size_t>::max();
+    return detail::active_workers(nodes && work_per_source > max / nodes ? max : nodes * work_per_source);
+}
+
+// A flat 4-ary min heap and one distance row are reused for all of a
+// worker's sources. Nonnegative lengths also make DBL_MAX a valid sentinel:
+// a path of exactly DBL_MAX cannot improve another distance.
+template<class Distance, class Vertex, class Visit>
+void dijkstra_rows(std::size_t nodes, int workers, Visit visit, double* totals, std::size_t sum_block = 0) {
+    detail::partition(nodes, workers, [&](auto begin, auto end, auto) {
+        if (begin == end) return;
+        using Candidate = std::pair<Distance, Vertex>;
+        std::vector<Candidate> heap;
+        std::vector<Distance> distances(nodes);
+        const auto push = [&](Candidate item) {
+            auto i = heap.size();
+            heap.push_back(item);
+            while (i && item < heap[(i - 1) / 4]) {
+                heap[i] = heap[(i - 1) / 4];
+                i = (i - 1) / 4;
+            }
+            heap[i] = item;
+        };
+        const auto pop = [&] {
+            const auto first = heap.front(), last = heap.back();
+            heap.pop_back();
+            if (!heap.empty()) {
+                std::size_t i = 0;
+                while (4 * i + 1 < heap.size()) {
+                    auto child = 4 * i + 1;
+                    const auto stop = std::min(child + 4, heap.size());
+                    for (auto k = child + 1; k < stop; ++k)
+                        if (heap[k] < heap[child]) child = k;
+                    if (last <= heap[child]) break;
+                    heap[i] = heap[child];
+                    i = child;
+                }
+                heap[i] = last;
+            }
+            return first;
+        };
+        for (auto s = begin; s < end; ++s) {
+            std::fill(distances.begin(), distances.end(), std::numeric_limits<Distance>::max());
+            distances[s] = 0;
+            push({0, static_cast<Vertex>(s)});
+            Distance sum = 0;
+            while (!heap.empty()) {
+                const auto [d, u] = pop();
+                if (d != distances[u]) continue;
+                if constexpr (std::is_integral_v<Distance>) sum += d;
+                visit(u, [&](Vertex v, Distance length) {
+                    const auto next = d + length;
+                    if (next < distances[v]) {
+                        distances[v] = next;
+                        push({next, v});
+                    }
+                });
+            }
+            if constexpr (std::is_floating_point_v<Distance>) {
+                for (std::size_t i = 0; i < nodes;) {
+                    const auto n = sum_block ? std::min(nodes - i, sum_block) : nodes;
+                    sum += detail::pairwise_sum<double>(n, [&](std::size_t k) { return distances[i + k]; });
+                    i += n;
+                }
+            }
+            totals[s] = static_cast<double>(sum);
+        }
+    });
+}
+
+constexpr std::uint64_t exact_sum_limit = std::uint64_t{1} << 53;
+
+std::vector<std::int32_t> csr_order(std::size_t nodes, const std::int32_t* rows,
+    const std::int32_t* columns, const double* weights, std::size_t entries) {
+    std::vector<std::int32_t> order(entries);
+    std::iota(order.begin(), order.end(), std::int32_t{0});
+    for (std::size_t u = 0; u < nodes; ++u)
+        std::sort(order.begin() + rows[u], order.begin() + rows[u + 1], [&](auto a, auto b) {
+            return columns[a] != columns[b] ? columns[a] < columns[b] : weights[a] < weights[b];
+        });
+    return order;
+}
+
+template<class Vertex>
+bool integral_distances(std::size_t nodes, const std::int32_t* rows,
+                        const std::int32_t* columns, const double* weights,
+                        std::size_t entries, double* totals, bool allow_unsorted) {
     using Distance = std::uint64_t;
+    const double unit = weights[0];
+    const double max_weight = static_cast<double>(exact_sum_limit / nodes / nodes);
+    if (!(unit > 0 && unit <= max_weight) || unit != std::floor(unit)) return false;
     std::vector<std::uint32_t> offsets(nodes + 1);
     std::vector<Vertex> neighbors;
     std::vector<Distance> lengths;
-    const double unit = entries ? weights[0] : 1.0;
-    const double max_weight = 0x1p53 / (static_cast<double>(nodes) * static_cast<double>(nodes));
     bool uniform = true;
     {
         std::vector<std::size_t> incoming_offsets(nodes + 1);
+        bool canonical = true;
         for (std::size_t i = 0; i < nodes; ++i) {
             if (rows[i] < 0 || rows[i] > rows[i + 1] ||
                 static_cast<std::size_t>(rows[i + 1]) > entries) return false;
@@ -1753,24 +1954,31 @@ bool central_distances_into(std::size_t nodes, const std::int32_t* rows,
                 const auto j = static_cast<std::size_t>(columns[k]);
                 const auto weight = weights[k];
                 if (j >= nodes || !(weight > 0 && weight <= max_weight) ||
-                    weight != std::floor(weight) || (k > rows[i] && columns[k - 1] >= columns[k])) {
+                    weight != std::floor(weight)) {
                     return false;
+                }
+                if (k > rows[i] && columns[k - 1] >= columns[k]) {
+                    if (!allow_unsorted) return false;
+                    canonical = false;
                 }
                 uniform = uniform && weight == unit;
                 if (i != j) ++incoming_offsets[j + 1];
             }
         }
+        const auto order = canonical ? std::vector<std::int32_t>{}
+            : csr_order(nodes, rows, columns, weights, entries);
+        const auto entry = [&](std::int32_t k) { return canonical ? k : order[k]; };
         std::partial_sum(incoming_offsets.begin(), incoming_offsets.end(), incoming_offsets.begin());
         std::vector<Vertex> incoming(incoming_offsets.back());
         std::vector<Distance> incoming_lengths(uniform ? 0 : incoming.size());
         auto cursors = incoming_offsets;
         for (std::size_t u = 0; u < nodes; ++u) {
             for (auto k = rows[u]; k < rows[u + 1]; ++k) {
-                const auto v = static_cast<std::size_t>(columns[k]);
+                const auto v = static_cast<std::size_t>(columns[entry(k)]);
                 if (u == v) continue;
                 const auto slot = cursors[v]++;
                 incoming[slot] = static_cast<Vertex>(u);
-                if (!uniform) incoming_lengths[slot] = static_cast<Distance>(weights[k]);
+                if (!uniform) incoming_lengths[slot] = static_cast<Distance>(weights[entry(k)]);
             }
         }
         // The transpose and input have sorted rows. Merge both streams,
@@ -1783,58 +1991,78 @@ bool central_distances_into(std::size_t nodes, const std::int32_t* rows,
             auto out = rows[u];
             auto in = incoming_offsets[u];
             while (out < rows[u + 1] || in < incoming_offsets[u + 1]) {
-                const auto a = out < rows[u + 1] ? static_cast<Vertex>(columns[out]) : absent;
+                const auto a = out < rows[u + 1] ? static_cast<Vertex>(columns[entry(out)]) : absent;
                 const auto b = in < incoming_offsets[u + 1] ? incoming[in] : absent;
                 const auto v = std::min(a, b);
                 if (u != v) {
                     neighbors.push_back(v);
                     if (!uniform) lengths.push_back(std::min(
-                        a == v ? static_cast<Distance>(weights[out]) : infinity,
+                        a == v ? static_cast<Distance>(weights[entry(out)]) : infinity,
                         b == v ? incoming_lengths[in] : infinity));
                 }
                 out += a == v;
                 in += b == v;
+                if (!canonical) {
+                    while (out < rows[u + 1] && static_cast<Vertex>(columns[entry(out)]) == v) ++out;
+                    while (in < incoming_offsets[u + 1] && incoming[in] == v) ++in;
+                }
             }
-            if (neighbors.size() > std::numeric_limits<std::uint32_t>::max()) return false;
+            // entries <= INT32_MAX, so even the full transpose fits a uint32 offset.
             offsets[u + 1] = static_cast<std::uint32_t>(neighbors.size());
         }
     }
     // Rerooting needs only two passes for a tree. The first pass also
     // establishes connectivity for the two general shortest-path kernels.
     const auto unseen = static_cast<Vertex>(nodes);
-    std::vector<Vertex> order{0}, parent(nodes, unseen);
-    std::vector<double> parent_weight(nodes);
+    const bool tree = neighbors.size() == 2 * (nodes - 1);
+    std::vector<Vertex> order, parent(nodes, unseen);
+    std::vector<double> parent_weight(tree && !uniform ? nodes : 0);
     order.reserve(nodes);
-    parent[0] = 0;
-    for (std::size_t i = 0; i < order.size(); ++i) {
-        const auto u = order[i];
-        for (auto k = offsets[u]; k < offsets[u + 1]; ++k) {
-            const auto v = neighbors[k];
-            if (parent[v] == unseen) {
-                parent[v] = u;
-                parent_weight[v] = uniform ? unit : static_cast<double>(lengths[k]);
-                order.push_back(v);
+    std::size_t first = 0, component_seed = 0;
+    for (;;) {
+        parent[component_seed] = static_cast<Vertex>(component_seed);
+        order.push_back(static_cast<Vertex>(component_seed));
+        for (auto i = first; i < order.size(); ++i) {
+            const auto u = order[i];
+            for (auto k = offsets[u]; k < offsets[u + 1]; ++k) {
+                const auto v = neighbors[k];
+                if (parent[v] == unseen) {
+                    parent[v] = u;
+                    if (tree && !uniform) parent_weight[v] = static_cast<double>(lengths[k]);
+                    order.push_back(v);
+                }
             }
         }
+        const auto missing = nodes - (order.size() - first);
+        if (!missing) break;
+        if (!allow_unsorted) return false; // The SDK only returns connected totals.
+        // All finite distances sum to <= 2^53. Adding them to DBL_MAX
+        // leaves DBL_MAX unchanged; two unreachable vertices overflow.
+        const double sum = missing == 1 ? std::numeric_limits<double>::max()
+                                        : std::numeric_limits<double>::infinity();
+        for (auto i = first; i < order.size(); ++i) totals[order[i]] = sum;
+        first = order.size();
+        if (first == nodes) return true;
+        while (parent[component_seed] != unseen) ++component_seed;
     }
-    if (order.size() != nodes) return false;
-    if (neighbors.size() == 2 * (nodes - 1)) {
+    if (tree) {
         std::vector<std::size_t> subtree(nodes, 1);
         totals[0] = 0.0;
         for (std::size_t i = nodes - 1; i > 0; --i) {
             const auto u = order[i];
             subtree[parent[u]] += subtree[u];
-            totals[0] += static_cast<double>(subtree[u]) * parent_weight[u];
+            totals[0] += static_cast<double>(subtree[u]) * (uniform ? unit : parent_weight[u]);
         }
         for (std::size_t i = 1; i < nodes; ++i) {
             const auto u = order[i];
             totals[u] = totals[parent[u]] +
-                (static_cast<double>(nodes) - 2.0 * static_cast<double>(subtree[u])) * parent_weight[u];
+                (static_cast<double>(nodes) - 2.0 * static_cast<double>(subtree[u])) *
+                (uniform ? unit : parent_weight[u]);
         }
         return true;
     }
 
-    const int workers = detail::active_workers(nodes * neighbors.size());
+    const int workers = distance_workers(nodes, neighbors.size());
     if (uniform) {
         const bool use_avx2 = has_avx2();
         (void)use_avx2;
@@ -1914,78 +2142,118 @@ bool central_distances_into(std::size_t nodes, const std::int32_t* rows,
         return true;
     }
 
-    detail::partition(nodes, workers, [&](auto begin, auto end, auto) {
-        using Candidate = std::pair<Distance, Vertex>;
-        std::vector<Candidate> heap;
-        std::vector<Distance> distances(nodes);
-        const auto push = [&](Candidate candidate) {
-            auto i = heap.size();
-            heap.push_back(candidate);
-            while (i && candidate < heap[(i - 1) / 4]) {
-                heap[i] = heap[(i - 1) / 4];
-                i = (i - 1) / 4;
-            }
-            heap[i] = candidate;
-        };
-        const auto pop = [&]() {
-            const auto result = heap.front();
-            const auto last = heap.back();
-            heap.pop_back();
-            if (!heap.empty()) {
-                std::size_t i = 0;
-                while (4 * i + 1 < heap.size()) {
-                    auto child = 4 * i + 1;
-                    const auto end_child = std::min(child + 4, heap.size());
-                    for (auto j = child + 1; j < end_child; ++j) {
-                        if (heap[j] < heap[child]) child = j;
-                    }
-                    if (last <= heap[child]) break;
-                    heap[i] = heap[child];
-                    i = child;
-                }
-                heap[i] = last;
-            }
-            return result;
-        };
-        for (auto source = begin; source < end; ++source) {
-            std::fill(distances.begin(), distances.end(), std::numeric_limits<Distance>::max());
-            distances[source] = 0;
-            push({0, static_cast<Vertex>(source)});
-            Distance total = 0;
-            while (!heap.empty()) {
-                const auto [distance, u] = pop();
-                if (distance != distances[u]) continue;
-                total += distance;
-                for (auto k = offsets[u]; k < offsets[u + 1]; ++k) {
-                    const auto v = neighbors[k];
-                    const auto candidate = distance + lengths[k];
-                    if (candidate < distances[v]) {
-                        distances[v] = candidate;
-                        push({candidate, v});
-                    }
-                }
-            }
-            totals[source] = static_cast<double>(total);
+    dijkstra_rows<Distance, Vertex>(nodes, workers, [&](Vertex u, auto relax) {
+        for (auto k = offsets[u]; k < offsets[u + 1]; ++k) relax(neighbors[k], lengths[k]);
+    }, totals);
+    return true;
+}
+
+bool try_integral_distances(std::size_t nodes, const std::int32_t* rows, const std::int32_t* columns,
+                            const double* weights, std::size_t entries, double* totals, bool allow_unsorted) {
+    if (nodes < 2 || !entries || (!allow_unsorted && entries < nodes - 1) || nodes > exact_sum_limit / nodes ||
+        entries > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) ||
+        rows[0] != 0 || std::cmp_not_equal(rows[nodes], entries)) return false;
+    // The sentinel is nodes, not nodes-1.
+    if (nodes <= std::numeric_limits<std::uint16_t>::max())
+        return integral_distances<std::uint16_t>(nodes, rows, columns, weights, entries, totals, allow_unsorted);
+    return integral_distances<std::uint32_t>(nodes, rows, columns, weights, entries, totals, allow_unsorted);
+}
+} // namespace
+
+bool central_distances_into(std::size_t nodes, const std::int32_t* rows,
+                            const std::int32_t* columns, const double* weights,
+                            std::size_t entries, double* totals) {
+    return try_integral_distances(nodes, rows, columns, weights, entries, totals, false);
+}
+
+bool weighted_distance_sums(std::span<const std::int32_t> rows, std::span<const std::int32_t> columns,
+                            std::span<const double> weights, std::span<double> totals, std::size_t block) {
+    const auto nodes = totals.size();
+    if (rows.size() != nodes + 1 || rows.front() != 0 || std::cmp_not_equal(rows.back(), columns.size()) ||
+        columns.size() != weights.size() || !std::is_sorted(rows.begin(), rows.end()) ||
+        !std::in_range<std::int32_t>(nodes))
+        throw std::invalid_argument("invalid CSR arrays");
+    if (columns.empty()) {
+        const double sum = nodes < 2 ? 0.0 : nodes == 2 ? std::numeric_limits<double>::max()
+                                                       : std::numeric_limits<double>::infinity();
+        std::fill(totals.begin(), totals.end(), sum);
+        return true;
+    }
+    if (try_integral_distances(nodes, rows.data(), columns.data(), weights.data(),
+                              weights.size(), totals.data(), true)) return true;
+    bool canonical = true;
+    for (std::size_t u = 0; u < nodes; ++u) {
+        std::int32_t prev = -1;
+        for (auto k = rows[u]; k < rows[u + 1]; ++k) {
+            if (columns[k] < 0 || std::cmp_greater_equal(columns[k], nodes))
+                throw std::invalid_argument("CSR column out of bounds");
+            if (!(weights[k] >= 0.0)) return false;
+            canonical &= columns[k] > prev;
+            prev = columns[k];
         }
-    });
+    }
+    // Search canonical input in place. For unsorted rows or duplicates, the
+    // indirection gives the cheapest reverse arc first, without changing CSR.
+    const auto order = canonical ? std::vector<std::int32_t>{}
+        : csr_order(nodes, rows.data(), columns.data(), weights.data(), columns.size());
+    const auto missing_reverse = [&](std::int32_t u, std::int32_t k) {
+        const auto v = columns[k];
+        if (u == v) return false;
+        const auto begin = rows[v], end = rows[v + 1];
+        if (canonical) {
+            const auto pos = std::lower_bound(columns.begin() + begin, columns.begin() + end, u);
+            return pos == columns.begin() + end || *pos != u || weights[pos - columns.begin()] > weights[k];
+        }
+        const auto pos = std::lower_bound(order.begin() + begin, order.begin() + end, u,
+            [&](auto j, auto target) { return columns[j] < target; });
+        return pos == order.begin() + end || columns[*pos] != u || weights[*pos] > weights[k];
+    };
+    std::vector<std::int32_t> extra_offsets;
+    for (std::int32_t u = 0; std::cmp_less(u, nodes); ++u)
+        for (auto k = rows[u]; k < rows[u + 1]; ++k)
+            if (missing_reverse(u, k)) {
+                if (extra_offsets.empty()) extra_offsets.resize(nodes + 1);
+                ++extra_offsets[columns[k] + 1];
+            }
+    using Arc = std::pair<std::int32_t, double>;
+    std::vector<Arc> extra;
+    if (!extra_offsets.empty()) {
+        std::partial_sum(extra_offsets.begin(), extra_offsets.end(), extra_offsets.begin());
+        extra.resize(static_cast<std::size_t>(extra_offsets.back()));
+        auto cursor = extra_offsets;
+        for (std::int32_t u = 0; std::cmp_less(u, nodes); ++u)
+            for (auto k = rows[u]; k < rows[u + 1]; ++k)
+                if (missing_reverse(u, k)) extra[cursor[columns[k]]++] = {u, weights[k]};
+    }
+    const int workers = distance_workers(nodes, std::max(nodes, columns.size()));
+    dijkstra_rows<double, std::int32_t>(nodes, workers, [&](auto u, auto relax) {
+        for (auto k = rows[u]; k < rows[u + 1]; ++k) relax(columns[k], weights[k]);
+        if (!extra.empty())
+            for (auto k = extra_offsets[u]; k < extra_offsets[u + 1]; ++k)
+                relax(extra[k].first, extra[k].second);
+    }, totals.data(), block);
     return true;
 }
 
 std::vector<double> central_distances(std::size_t nodes, const std::int32_t* rows,
                                       const std::int32_t* columns,
                                       const double* weights, std::size_t entries) {
-    if (nodes < 2 || nodes > 10000) return {};
+    if (nodes < 2 || entries < nodes - 1 || nodes > exact_sum_limit / nodes) return {};
     std::vector<double> totals(nodes);
     if (!central_distances_into(nodes, rows, columns, weights, entries, totals.data())) return {};
     return totals;
 }
 
-SpectralCut spectral_cut(const double* eigenvector, const double* degrees,
-                         std::size_t nodes, const std::int32_t* columns,
-                         const std::int32_t* rows, const double* weights,
-                         std::size_t cuts, bool symmetric) {
+namespace {
+
+SpectralCut spectral_cut_with_order(const double* eigenvector, const double* degrees,
+                                    std::size_t nodes, const std::int32_t* columns,
+                                    const std::int32_t* rows, const double* weights,
+                                    std::size_t cuts, bool symmetric,
+                                    const std::size_t* precomputed_order,
+                                    bool skip_csc_check) {
     SpectralCut best{std::vector<std::uint8_t>(nodes), std::numeric_limits<double>::infinity()};
-    if (!nodes || !cuts || !valid_csc(nodes, columns, rows) ||
+    if (!nodes || !cuts || (!skip_csc_check && !valid_csc(nodes, columns, rows)) ||
         std::any_of(eigenvector, eigenvector + nodes, [](double value) { return std::isnan(value); })) {
         return best;
     }
@@ -2053,11 +2321,16 @@ SpectralCut spectral_cut(const double* eigenvector, const double* degrees,
         return best;
     }
 
-    std::vector<std::size_t> order(nodes);
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::sort(order.begin(), order.end(), [&](auto first, auto second) {
-        return eigenvector[first] < eigenvector[second];
-    });
+    std::vector<std::size_t> owned_order;
+    const std::size_t* order = precomputed_order;
+    if (!order) {
+        owned_order.resize(nodes);
+        std::iota(owned_order.begin(), owned_order.end(), std::size_t{0});
+        std::sort(owned_order.begin(), owned_order.end(), [&](auto first, auto second) {
+            return eigenvector[first] < eigenvector[second];
+        });
+        order = owned_order.data();
+    }
     // Retain both incidences so each directed entry contributes exactly once
     // when an endpoint moves, even for asymmetric matrices.
     using Arc = std::pair<std::size_t, double>;
@@ -2161,6 +2434,15 @@ SpectralCut spectral_cut(const double* eigenvector, const double* degrees,
         }
     }
     return best;
+}
+} // namespace
+
+SpectralCut spectral_cut(const double* eigenvector, const double* degrees,
+                         std::size_t nodes, const std::int32_t* columns,
+                         const std::int32_t* rows, const double* weights,
+                         std::size_t cuts, bool symmetric) {
+    return spectral_cut_with_order(eigenvector, degrees, nodes, columns, rows, weights,
+                                   cuts, symmetric, nullptr, false);
 }
 
 namespace {
@@ -2405,6 +2687,7 @@ bool thick_restart_lanczos(std::size_t nodes, const double* v0, const double* v1
                            OrthoFn&& ortho_dgks, AxpyFn&& axpy,
                            ApplyFn&& apply_op, CheckRitzFn&& check_ritz) {
     const std::size_t ncv = cfg.ncv;
+    if (nodes > std::vector<double>().max_size() / ncv) return false;
     std::vector<double> q(ncv * nodes, 0.0);
     auto q_ptr = [&](std::size_t idx) { return q.data() + idx * nodes; };
     std::copy(v0, v0 + nodes, q_ptr(0));
@@ -2605,12 +2888,31 @@ void build_sym_offdiag_adj(std::size_t nodes, const std::int32_t* lap_offsets,
 
 bool eval_v2_cut(const double* v2, const double* degrees, std::size_t nodes,
                  const std::int32_t* w_offsets, const std::int32_t* w_indices,
-                 const double* w_weights, std::size_t cuts, SpectralCut& out) {
-    auto cut_pos = spectral_cut(v2, degrees, nodes, w_offsets, w_indices, w_weights, cuts, true);
+                 const double* w_weights, std::size_t cuts, SpectralCut& out,
+                 double threshold = std::numeric_limits<double>::infinity()) {
+    std::vector<std::size_t> order;
+    const std::size_t* order_ptr = nullptr;
+    if (nodes > 0 && cuts > 2 &&
+        !std::any_of(v2, v2 + nodes, [](double value) { return std::isnan(value); })) {
+        order.resize(nodes);
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::sort(order.begin(), order.end(), [&](auto first, auto second) {
+            return v2[first] < v2[second];
+        });
+        order_ptr = order.data();
+    }
+    auto cut_pos = spectral_cut_with_order(
+        v2, degrees, nodes, w_offsets, w_indices, w_weights, cuts, true, order_ptr, true);
     std::vector<double> neg_v2(nodes);
     for (std::size_t i = 0; i < nodes; ++i) neg_v2[i] = -v2[i];
-    auto cut_neg = spectral_cut(neg_v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, true);
-    if (!(std::isinf(cut_pos.cost) && std::isinf(cut_neg.cost))) {
+    if (order_ptr) {
+        std::reverse(order.begin(), order.end());
+    }
+    auto cut_neg = spectral_cut_with_order(
+        neg_v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, true, order_ptr, true);
+    // Orientation cannot affect the recursion if neither sign passes the
+    // threshold. No eigensolver fallback is needed to distinguish the masks.
+    if (cut_pos.cost < threshold || cut_neg.cost < threshold) {
         if (cut_pos.cost != cut_neg.cost) return false;
         for (std::size_t i = 0; i < nodes; ++i) {
             if (cut_pos.mask[i] == cut_neg.mask[i]) return false;
@@ -2701,27 +3003,32 @@ bool fiedler_cut_impl(std::size_t nodes,
                       const std::int32_t* w_offsets, const std::int32_t* w_indices,
                       const double* w_weights,
                       const double* degrees, const double* v0, std::size_t cuts,
-                      SpectralCut* cut_out, double* eigenvector_out) {
-    if (nodes <= 2) return false;
-    if (!valid_csc(nodes, lap_offsets, lap_indices) ||
-        !valid_csc(nodes, w_offsets, w_indices)) {
-        return false;
-    }
-    for (std::int32_t k = 0; k < lap_offsets[nodes]; ++k) {
-        if (!std::isfinite(lap_values[k])) return false;
-    }
-    for (std::int32_t k = 0; k < w_offsets[nodes]; ++k) {
-        if (!std::isfinite(w_weights[k])) return false;
+                      SpectralCut* cut_out, double* eigenvector_out,
+                      bool prevalidated_connected = false,
+                      double threshold = std::numeric_limits<double>::infinity()) {
+    if (!prevalidated_connected) {
+        if (nodes <= 2) return false;
+        if (!valid_csc(nodes, lap_offsets, lap_indices) ||
+            !valid_csc(nodes, w_offsets, w_indices)) {
+            return false;
+        }
+        for (std::int32_t k = 0; k < lap_offsets[nodes]; ++k) {
+            if (!std::isfinite(lap_values[k])) return false;
+        }
+        for (std::int32_t k = 0; k < w_offsets[nodes]; ++k) {
+            if (!std::isfinite(w_weights[k])) return false;
+        }
     }
 
     std::vector<double> v1(nodes);
     double v1_norm2 = 0.0;
     for (std::size_t i = 0; i < nodes; ++i) {
-        if (!(degrees[i] > 0.0) || !std::isfinite(degrees[i]) || !std::isfinite(v0[i])) {
+        if (!prevalidated_connected &&
+            (!(degrees[i] > 0.0) || !std::isfinite(degrees[i]) || !std::isfinite(v0[i]))) {
             return false;
         }
         v1[i] = std::sqrt(degrees[i]);
-        v1_norm2 += v1[i] * v1[i];
+        v1_norm2 += degrees[i];
     }
     if (!(v1_norm2 > 0.0) || !std::isfinite(v1_norm2)) return false;
     const double inv_v1_norm = 1.0 / std::sqrt(v1_norm2);
@@ -2729,23 +3036,17 @@ bool fiedler_cut_impl(std::size_t nodes,
 
     const bool use_avx2 = has_avx2();
     (void)use_avx2;
-    auto dot_n = [&](std::size_t n, const double* a, const double* b) -> double {
-#ifdef SLIMCV_AVX2
-        if (use_avx2) return dot_avx2(n, a, b);
-#endif
-        return dot_scalar(n, a, b);
-    };
-    auto axpy_n = [&](std::size_t n, double alpha, const double* x, double* y) {
-#ifdef SLIMCV_AVX2
-        if (use_avx2) { axpy_avx2(n, alpha, x, y); return; }
-#endif
-        axpy_scalar(n, alpha, x, y);
-    };
     auto dot = [&](const double* a, const double* b) -> double {
-        return dot_n(nodes, a, b);
+#ifdef SLIMCV_AVX2
+        if (use_avx2) return dot_avx2(nodes, a, b);
+#endif
+        return dot_scalar(nodes, a, b);
     };
     auto axpy = [&](double alpha, const double* x, double* y) {
-        axpy_n(nodes, alpha, x, y);
+#ifdef SLIMCV_AVX2
+        if (use_avx2) { axpy_avx2(nodes, alpha, x, y); return; }
+#endif
+        axpy_scalar(nodes, alpha, x, y);
     };
     auto cgs_dot4 = [&](const double* w, const double* const* vecs, std::size_t count, double* dots) {
 #ifdef SLIMCV_AVX2
@@ -2812,7 +3113,7 @@ bool fiedler_cut_impl(std::size_t nodes,
         const std::size_t col = perm[1];
         for (std::size_t i = 0; i < nodes; ++i) v2[i] = a[i * nodes + col];
     } else {
-        {
+        if (!prevalidated_connected) {
             std::vector<std::uint8_t> visited(nodes, 0);
             std::vector<std::size_t> bfs_q;
             bfs_q.reserve(nodes);
@@ -2833,7 +3134,7 @@ bool fiedler_cut_impl(std::size_t nodes,
         }
 
         bool used_shift_invert = false;
-        if (nodes <= 4096) {
+        {
             std::vector<std::uint32_t> adj_off;
             std::vector<std::uint32_t> adj_idx;
             build_sym_offdiag_adj(nodes, lap_offsets, lap_indices, lap_values, adj_off, adj_idx);
@@ -2930,7 +3231,9 @@ bool fiedler_cut_impl(std::size_t nodes,
                 max_bw = std::max(max_bw, j - sky_first[j]);
             }
 
-            if (max_bw <= 128) {
+            // Limit actual skyline storage, not the vertex ID. A chain's
+            // bandwidth is one however large it is; a wide graph uses CSR Lanczos.
+            if (max_bw <= 128 && nodes <= std::vector<double>().max_size() / (max_bw + 1)) {
                 used_shift_invert = true;
                 std::vector<std::size_t> sky_offsets(nodes + 1, 0);
                 for (std::size_t j = 0; j < nodes; ++j) {
@@ -2962,50 +3265,72 @@ bool fiedler_cut_impl(std::size_t nodes,
                     for (std::size_t j = 0; j < nodes; ++j) {
                         sky[sky_offsets[j + 1] - 1] += sigma;
                     }
-                    for (std::size_t j = 0; j < nodes; ++j) {
-                        const std::size_t first_j = sky_first[j];
-                        double* const row_j = sky.data() + sky_offsets[j];
-                        for (std::size_t i = first_j; i < j; ++i) {
-                            const std::size_t first_i = sky_first[i];
-                            const std::size_t k_start = std::max(first_j, first_i);
-                            const double* const row_i = sky.data() + sky_offsets[i];
-                            double s = row_j[i - first_j];
-                            const std::size_t len = i - k_start;
-                            if (len > 0) {
-                                s -= dot_n(len, row_j + (k_start - first_j), row_i + (k_start - first_i));
+                    bool chol_ok = true;
+#ifdef SLIMCV_AVX2
+                    if (use_avx2) {
+                        chol_ok = skyline_cholesky_avx2(
+                            nodes, sky_first.data(), sky_offsets.data(), sky.data(), inv_diag.data());
+                    } else
+#endif
+                    {
+                        for (std::size_t j = 0; j < nodes; ++j) {
+                            const std::size_t first_j = sky_first[j];
+                            double* const row_j = sky.data() + sky_offsets[j];
+                            for (std::size_t i = first_j; i < j; ++i) {
+                                const std::size_t first_i = sky_first[i];
+                                const std::size_t k_start = std::max(first_j, first_i);
+                                const double* const row_i = sky.data() + sky_offsets[i];
+                                double s = row_j[i - first_j];
+                                const std::size_t len = i - k_start;
+                                if (len > 0) {
+                                    s -= dot_scalar(len, row_j + (k_start - first_j), row_i + (k_start - first_i));
+                                }
+                                row_j[i - first_j] = s * inv_diag[i];
                             }
-                            row_j[i - first_j] = s * inv_diag[i];
+                            const std::size_t len_j = j - first_j;
+                            double diag = row_j[len_j];
+                            if (len_j > 0) {
+                                diag -= dot_scalar(len_j, row_j, row_j);
+                            }
+                            if (!(diag > 1e-15) || !std::isfinite(diag)) {
+                                chol_ok = false;
+                                break;
+                            }
+                            const double ljj = std::sqrt(diag);
+                            row_j[len_j] = ljj;
+                            inv_diag[j] = 1.0 / ljj;
                         }
-                        const std::size_t len_j = j - first_j;
-                        double diag = row_j[len_j];
-                        if (len_j > 0) {
-                            diag -= dot_n(len_j, row_j, row_j);
-                        }
-                        if (!(diag > 1e-15) || !std::isfinite(diag)) {
-                            pivot_failed = true;
-                            return false;
-                        }
-                        const double ljj = std::sqrt(diag);
-                        row_j[len_j] = ljj;
-                        inv_diag[j] = 1.0 / ljj;
+                    }
+                    if (!chol_ok) {
+                        pivot_failed = true;
+                        return false;
                     }
 
                     auto apply_minv_proj = [&](const double* x, double* y) {
-                        for (std::size_t j = 0; j < nodes; ++j) {
-                            const std::size_t first_j = sky_first[j];
-                            const double* const row_j = sky.data() + sky_offsets[j];
-                            const std::size_t len_j = j - first_j;
-                            double s = x[j];
-                            if (len_j > 0) s -= dot_n(len_j, row_j, y + first_j);
-                            y[j] = s * inv_diag[j];
-                        }
-                        for (std::size_t j = nodes; j-- > 0;) {
-                            const std::size_t first_j = sky_first[j];
-                            const double* const row_j = sky.data() + sky_offsets[j];
-                            const std::size_t len_j = j - first_j;
-                            const double yj = y[j] * inv_diag[j];
-                            y[j] = yj;
-                            if (len_j > 0) axpy_n(len_j, -yj, row_j, y + first_j);
+#ifdef SLIMCV_AVX2
+                        if (use_avx2) {
+                            skyline_solve_avx2(
+                                nodes, sky_first.data(), sky_offsets.data(),
+                                sky.data(), inv_diag.data(), x, y);
+                        } else
+#endif
+                        {
+                            for (std::size_t j = 0; j < nodes; ++j) {
+                                const std::size_t first_j = sky_first[j];
+                                const double* const row_j = sky.data() + sky_offsets[j];
+                                const std::size_t len_j = j - first_j;
+                                double s = x[j];
+                                if (len_j > 0) s -= dot_scalar(len_j, row_j, y + first_j);
+                                y[j] = s * inv_diag[j];
+                            }
+                            for (std::size_t j = nodes; j-- > 0;) {
+                                const std::size_t first_j = sky_first[j];
+                                const double* const row_j = sky.data() + sky_offsets[j];
+                                const std::size_t len_j = j - first_j;
+                                const double yj = y[j] * inv_diag[j];
+                                y[j] = yj;
+                                if (len_j > 0) axpy_scalar(len_j, -yj, row_j, y + first_j);
+                            }
                         }
                         double c_p = 0.0, c_corr = 0.0;
                         const double* const v1_p[1]{v1_perm.data()};
@@ -3153,7 +3478,7 @@ bool fiedler_cut_impl(std::size_t nodes,
     }
 
     if (cut_out) {
-        if (!eval_v2_cut(v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, *cut_out)) {
+        if (!eval_v2_cut(v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, *cut_out, threshold)) {
             return false;
         }
     }
@@ -3162,6 +3487,63 @@ bool fiedler_cut_impl(std::size_t nodes,
 }
 
 } // namespace
+
+// Sparse counterpart of eigh for large normalized Laplacians. Unlike the
+// certified Fiedler fast path, retain both smallest Ritz vectors, including
+// the null mode. Use the reference's v0 and never draw another random vector.
+bool sparse_cut_eigenvector(std::span<const std::int32_t> offsets, std::span<const std::int32_t> rows,
+    std::span<const double> values, std::span<const double> start, std::span<double> out) {
+    const auto n = start.size();
+    if (out.size() != n || n < 4 || !std::in_range<std::int32_t>(n) || offsets.size() != n + 1 ||
+        std::cmp_not_equal(offsets.back(), rows.size()) || rows.size() != values.size() ||
+        !std::is_sorted(offsets.begin(), offsets.end()) || !valid_csc(n, offsets.data(), rows.data()))
+        throw std::invalid_argument("invalid RAG sparse eigensystem");
+    const auto finite = [](double x) { return std::isfinite(x); };
+    if (!std::all_of(values.begin(), values.end(), finite) || !std::all_of(start.begin(), start.end(), finite))
+        return false;
+    const auto apply = [&](const double* x, double* y) {
+        std::fill_n(y, n, 0.0);
+        for (std::size_t c = 0; c < n; ++c)
+            for (auto k = offsets[c]; k < offsets[c + 1]; ++k) y[rows[k]] += values[k] * x[c];
+    };
+    const auto axpy = [&](double a, const double* x, double* y) { axpy_scalar(n, a, x, y); };
+    const auto ortho = [&](double* x, const double* const* basis, std::size_t count, double* coef, double* corr) {
+        // Slot zero is the optional deflation vector. Here the null mode
+        // is explicitly part of the eigensystem, so it is not projected out.
+        ++basis; ++coef; ++corr; --count;
+        const double before = dot_scalar(n, x, x);
+        if (!count) return before;
+        cgs_dot4_scalar(n, x, basis, count, coef);
+        double after = cgs_axpy4_scalar(n, x, basis, coef, count);
+        if (after < 0.5 * before) {
+            cgs_dot4_scalar(n, x, basis, count, corr);
+            after = cgs_axpy4_scalar(n, x, basis, corr, count);
+            for (std::size_t j = 0; j < count; ++j) coef[j] += corr[j];
+        }
+        return after;
+    };
+    constexpr double tolerance = 1e-12;
+    const auto width = std::min<std::size_t>(64, n);
+    const LanczosConfig cfg{width, std::min<std::size_t>(12, width - 2), 160, false, true, true};
+    double lambda = 0.0;
+    const bool ok = thick_restart_lanczos(n, start.data(), nullptr, cfg, ortho, axpy, apply,
+        [&](std::size_t m, bool invariant, bool, double beta, const double* d, const double* z,
+            const auto& perm, auto q) {
+            if (std::abs(d[perm[0]]) > tolerance || (!invariant &&
+                (std::abs(beta * z[(m - 1) * m + perm[0]]) > tolerance ||
+                 std::abs(beta * z[(m - 1) * m + perm[1]]) > tolerance)))
+                return invariant ? RitzStatus::abort : RitzStatus::continue_krylov;
+            std::fill(out.begin(), out.end(), 0.0);
+            for (std::size_t j = 0; j < m; ++j) axpy(z[j * m + perm[1]], q(j), out.data());
+            lambda = d[perm[1]];
+            return RitzStatus::converged;
+        });
+    if (!ok) return false;
+    std::vector<double> residual(n);
+    apply(out.data(), residual.data());
+    axpy(-lambda, out.data(), residual.data());
+    return dot_scalar(n, residual.data(), residual.data()) <= 100 * tolerance * tolerance;
+}
 
 bool build_normalized_laplacian(std::size_t nodes,
                                 const std::int32_t* w_offsets,
@@ -3240,6 +3622,14 @@ bool fiedler_or_component_cut(std::size_t nodes,
         }
     }
 
+    // The reference requests k=m-2 eigenpairs: at m=3 that is the *first*
+    // eigenvector, not the Fiedler vector. Retain the ordered fallback there.
+    if (nodes == 3 && cuts && thresh > 0.0) return false;
+    if (!cuts || thresh <= 0.0) {
+        cut = {{}, std::numeric_limits<double>::infinity()};
+        return true;
+    }
+
     // Find strong connected components using |L_ij| > 1e-12.
     std::vector<std::size_t> comp(nodes, std::numeric_limits<std::size_t>::max());
     std::vector<std::size_t> bfs_q;
@@ -3267,10 +3657,10 @@ bool fiedler_or_component_cut(std::size_t nodes,
     if (num_comp == 1) {
         return fiedler_cut_impl(nodes, lap_offsets, lap_indices, lap_values,
                                 w_offsets, w_indices, w_weights, degrees, v0, cuts,
-                                &cut, nullptr);
+                                &cut, nullptr, /*prevalidated_connected=*/true, thresh);
     }
 
-    if (!(thresh > 1e-10) || num_comp > 48) {
+    if (num_comp <= 48 && !(thresh > 1e-10)) {
         return false;
     }
     for (std::int32_t k = 0; k < w_offsets[nodes]; ++k) {
@@ -3280,23 +3670,21 @@ bool fiedler_or_component_cut(std::size_t nodes,
         return false;
     }
 
-    std::vector<std::size_t> comp_count(num_comp, 0);
-    std::vector<std::vector<double>> comp_degs(num_comp);
-    for (std::size_t i = 0; i < nodes; ++i) {
-        const std::size_t c = comp[i];
-        ++comp_count[c];
-        comp_degs[c].push_back(degrees[i]);
-    }
-    std::vector<double> comp_vol(num_comp, 0.0);
-    std::vector<double> all_degs(nodes);
-    for (std::size_t i = 0; i < nodes; ++i) all_degs[i] = degrees[i];
+    // Reuse the BFS storage for a stable counting sort by component. This
+    // gives pairwise sums in original node order without K small allocations.
+    std::vector<std::size_t> starts(num_comp + 1);
+    for (auto c : comp) ++starts[c];
+    std::partial_sum(starts.begin(), starts.end(), starts.begin());
+    for (std::size_t i = nodes; i-- > 0;) bfs_q[--starts[comp[i]]] = i;
+    const auto count = [&](std::size_t c) { return starts[c + 1] - starts[c]; };
+    std::vector<double> comp_vol(num_comp);
     const double total_vol = slimcv::detail::pairwise_sum<double>(
-        nodes, [&](std::size_t i) { return all_degs[i]; });
+        nodes, [&](std::size_t i) { return degrees[i]; });
     if (!(total_vol > 0.0) || !std::isfinite(total_vol)) return false;
 
     for (std::size_t c = 0; c < num_comp; ++c) {
         comp_vol[c] = slimcv::detail::pairwise_sum<double>(
-            comp_degs[c].size(), [&](std::size_t j) { return comp_degs[c][j]; });
+            count(c), [&](std::size_t j) { return degrees[bfs_q[starts[c] + j]]; });
         if (!(comp_vol[c] > 0.0) || !((total_vol - comp_vol[c]) > 0.0)) return false;
     }
 
@@ -3312,10 +3700,12 @@ bool fiedler_or_component_cut(std::size_t nodes,
     }
 
     const double ncut_limit = std::min(thresh, 1e-10);
+    double rayleigh_bound = std::numeric_limits<double>::infinity();
     for (std::size_t c = 0; c < num_comp; ++c) {
         const double rest_vol = total_vol - comp_vol[c];
         const double ncut_c = comp_cut[c] / comp_vol[c] + comp_cut[c] / rest_vol;
         if (!(ncut_c < ncut_limit)) return false;
+        rayleigh_bound = std::min(rayleigh_bound, ncut_c);
     }
 
     if (num_comp == 2) {
@@ -3325,78 +3715,106 @@ bool fiedler_or_component_cut(std::size_t nodes,
         for (std::size_t i = 0; i < nodes; ++i) {
             v2[i] = (comp[i] == 0 ? f0 : f1) * std::sqrt(degrees[i]);
         }
-        return eval_v2_cut(v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, cut);
+        return eval_v2_cut(v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, cut, thresh);
     }
 
-    // 3 <= num_comp <= 48: construct K x K reduced Laplacian H_K in orthonormal component basis.
-    std::vector<double> phi(nodes);
-    for (std::size_t i = 0; i < nodes; ++i) {
-        phi[i] = std::sqrt(degrees[i] / comp_vol[comp[i]]);
-    }
-    std::vector<double> h_k(num_comp * num_comp, 0.0);
-    for (std::size_t col = 0; col < nodes; ++col) {
-        const std::size_t b = comp[col];
-        const double pb = phi[col];
-        for (auto k = lap_offsets[col]; k < lap_offsets[col + 1]; ++k) {
-            const auto row = static_cast<std::size_t>(lap_indices[k]);
-            const std::size_t a = comp[row];
-            h_k[a * num_comp + b] += phi[row] * lap_values[k] * pb;
-        }
-    }
-    for (std::size_t a = 0; a < num_comp; ++a) {
-        for (std::size_t b = a + 1; b < num_comp; ++b) {
-            const double sym = 0.5 * (h_k[a * num_comp + b] + h_k[b * num_comp + a]);
-            h_k[a * num_comp + b] = h_k[b * num_comp + a] = sym;
-        }
-    }
-    std::vector<double> d_k(num_comp), e_k(num_comp);
-    if (!symmetric_tridiag_ql(num_comp, h_k.data(), d_k.data(), e_k.data())) return false;
-    for (std::size_t i = 0; i < num_comp; ++i) {
-        if (!std::isfinite(d_k[i])) return false;
-    }
-    const auto perm_k = sort_perm_by_values(num_comp, d_k.data());
-    const double lambda2_hk = d_k[perm_k[1]];
-
-    if (lambda2_hk <= 1e-12) {
-        // Near-zero nullspace: peel the smallest strong component (min node count, tie-break min volume).
+    // The normalized cut of any component is the Rayleigh quotient of
+    // a component-constant vector orthogonal to sqrt(degree). It bounds
+    // lambda2 from above. In a large nullspace this proves the same peel
+    // decision without building or diagonalizing a dense K-by-K matrix.
+    const auto peel_component = [&] {
         std::size_t peel = 0;
         for (std::size_t c = 1; c < num_comp; ++c) {
-            if (comp_count[c] < comp_count[peel] ||
-                (comp_count[c] == comp_count[peel] && comp_vol[c] < comp_vol[peel])) {
+            if (count(c) < count(peel) || (count(c) == count(peel) && comp_vol[c] < comp_vol[peel]))
                 peel = c;
-            }
         }
         cut.mask.resize(nodes);
-        std::vector<double> a_deg, b_deg;
-        a_deg.reserve(nodes);
-        b_deg.reserve(nodes);
-        for (std::size_t i = 0; i < nodes; ++i) {
-            const std::uint8_t m = comp[i] == peel ? 0 : 1;
-            cut.mask[i] = m;
-            (m ? a_deg : b_deg).push_back(degrees[i]);
-        }
+        std::vector<double> other_degrees;
+        other_degrees.reserve(nodes - count(peel));
         double crossing = 0.0;
         for (std::size_t i = 0; i < nodes; ++i) {
-            for (auto k = w_offsets[i]; k < w_offsets[i + 1]; ++k) {
-                if (cut.mask[w_indices[k]] != cut.mask[i]) {
-                    crossing += w_weights[k];
-                }
-            }
+            cut.mask[i] = comp[i] != peel;
+            if (cut.mask[i]) other_degrees.push_back(degrees[i]);
+            for (auto k = w_offsets[i]; k < w_offsets[i + 1]; ++k)
+                if ((comp[w_indices[k]] == peel) != (comp[i] == peel)) crossing += w_weights[k];
         }
         crossing *= 0.5;
-        cut.cost = crossing / slimcv::detail::pairwise_sum<double>(
-                                  a_deg.size(), [&](std::size_t j) { return a_deg[j]; }) +
-                   crossing / slimcv::detail::pairwise_sum<double>(
-                                  b_deg.size(), [&](std::size_t j) { return b_deg[j]; });
+        cut.cost = crossing / detail::pairwise_sum<double>(other_degrees.size(),
+                       [&](std::size_t i) { return other_degrees[i]; }) + crossing / comp_vol[peel];
         return std::isfinite(cut.cost);
-    }
+    };
+    if (num_comp > 48 && rayleigh_bound <= 0.5e-12) return peel_component();
 
-    const std::size_t col_y2 = perm_k[1];
-    std::vector<double> v2(nodes);
-    for (std::size_t i = 0; i < nodes; ++i) {
-        v2[i] = h_k[comp[i] * num_comp + col_y2] * phi[i];
+    std::vector<double> inv_sqrt_vol(num_comp);
+    for (std::size_t c = 0; c < num_comp; ++c) inv_sqrt_vol[c] = 1.0 / std::sqrt(comp_vol[c]);
+    std::vector<double> phi(nodes);
+    for (std::size_t i = 0; i < nodes; ++i) phi[i] = std::sqrt(degrees[i]) * inv_sqrt_vol[comp[i]];
+    std::vector<double> y2(num_comp);
+    if (num_comp <= 48) {
+        std::vector<double> h_k(num_comp * num_comp, 0.0);
+        for (std::size_t col = 0; col < nodes; ++col) {
+            for (auto k = lap_offsets[col]; k < lap_offsets[col + 1]; ++k) {
+                const auto row = static_cast<std::size_t>(lap_indices[k]);
+                h_k[comp[row] * num_comp + comp[col]] += phi[row] * lap_values[k] * phi[col];
+            }
+        }
+        for (std::size_t a = 0; a < num_comp; ++a) {
+            for (std::size_t b = a + 1; b < num_comp; ++b) {
+                const double sym = 0.5 * (h_k[a * num_comp + b] + h_k[b * num_comp + a]);
+                h_k[a * num_comp + b] = h_k[b * num_comp + a] = sym;
+            }
+        }
+        std::vector<double> d(num_comp), e(num_comp);
+        if (!symmetric_tridiag_ql(num_comp, h_k.data(), d.data(), e.data()) ||
+            !std::all_of(d.begin(), d.end(), [](double x) { return std::isfinite(x); })) return false;
+        const auto perm = sort_perm_by_values(num_comp, d.data());
+        if (d[perm[1]] <= 1e-12) return peel_component();
+        for (std::size_t c = 0; c < num_comp; ++c) y2[c] = h_k[c * num_comp + perm[1]];
+    } else {
+        // Off-diagonals of Q' L Q are just the inter-component weights
+        // normalized by the two component volumes. Assemble only nonzeros.
+        std::vector<std::int32_t> offsets{0}, indices;
+        std::vector<double> values, start(num_comp), sums(num_comp);
+        std::vector<std::size_t> stamp(num_comp, num_comp), touched;
+        double scale = 0.0;
+        for (std::size_t c = 0; c < num_comp; ++c)
+            scale = std::max(scale, comp_cut[c] / comp_vol[c]);
+        offsets.reserve(num_comp + 1);
+        for (std::size_t c = 0; c < num_comp; ++c) {
+            touched.clear();
+            touched.push_back(c);
+            for (auto j = starts[c]; j < starts[c + 1]; ++j) {
+                const auto u = bfs_q[j];
+                start[c] += phi[u] * v0[u];
+                for (auto k = w_offsets[u]; k < w_offsets[u + 1]; ++k) {
+                    const auto d = comp[w_indices[k]];
+                    if (d == c || !w_weights[k]) continue;
+                    if (stamp[d] != c) { stamp[d] = c; sums[d] = 0.0; touched.push_back(d); }
+                    sums[d] += w_weights[k];
+                }
+            }
+            std::sort(touched.begin(), touched.end());
+            if (touched.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) - indices.size())
+                return false;
+            for (auto d : touched) {
+                indices.push_back(static_cast<std::int32_t>(d));
+                values.push_back((c == d ? comp_cut[c] / comp_vol[c]
+                    : -sums[d] * inv_sqrt_vol[c] * inv_sqrt_vol[d]) / scale);
+            }
+            offsets.push_back(static_cast<std::int32_t>(indices.size()));
+        }
+        if (!fiedler_cut_impl(num_comp, offsets.data(), indices.data(), values.data(),
+                             nullptr, nullptr, nullptr, comp_vol.data(), start.data(), cuts,
+                             nullptr, y2.data(), /*prevalidated_connected=*/true)) return false;
+        double rq = 0.0;
+        for (std::size_t c = 0; c < num_comp; ++c)
+            for (auto k = offsets[c]; k < offsets[c + 1]; ++k)
+                rq += y2[c] * values[k] * y2[indices[k]];
+        if (rq * scale <= 1e-12) return peel_component();
     }
-    return eval_v2_cut(v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, cut);
+    std::vector<double> v2(nodes);
+    for (std::size_t i = 0; i < nodes; ++i) v2[i] = y2[comp[i]] * phi[i];
+    return eval_v2_cut(v2.data(), degrees, nodes, w_offsets, w_indices, w_weights, cuts, cut, thresh);
 }
 
 bool fiedler_vector(std::size_t nodes,

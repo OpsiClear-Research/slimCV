@@ -153,6 +153,5 @@ def test_label_to_regions(dtype, shape):
             expected, number = reference.label(data, return_num=True, connectivity=connectivity)
         assert number == count
         assert_array_equal(labels, expected)
-    if len(shape) > 1:
-        table = measure.regionprops_table(labels, properties=('label','num_pixels'))
-        assert table['num_pixels'].sum() == np.count_nonzero(labels)
+    table = measure.regionprops_table(labels, properties=('label','num_pixels'))
+    assert table['num_pixels'].sum() == np.count_nonzero(labels)

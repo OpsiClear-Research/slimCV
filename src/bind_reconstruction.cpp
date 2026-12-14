@@ -11,6 +11,13 @@
 #include <memory>
 #include <stdexcept>
 #include <vector>
+
+namespace slimcv::detail {
+bool reconstruction_centered_grid(const ReconstructionFootprint&);
+ReconstructionInfo reconstruction_binding_into(const ReconstructionView&,const ReconstructionView&,
+    const ReconstructionFootprint&,ReconstructionMethod,const ReconstructionBuffers&,
+    ReconstructionZero,ReconstructionQueue);
+}
 namespace nb = nanobind;
 namespace bindings=slimcv::bindings;
 namespace {
@@ -98,8 +105,10 @@ void bind_reconstruction(nb::module_& m) {
         auto dtype=out_f32 ? slimcv::bindings::dtype::of<float>() : slimcv::bindings::dtype::of<double>();
         auto out=bindings::empty_c_array(dtype,padded.data(),int(padded.size()));
         const auto word_limit=std::size_t(std::numeric_limits<std::ptrdiff_t>::max())/sizeof(std::size_t);
+        const bool mapless=slimcv::detail::reconstruction_centered_grid(f);
+        const auto to_words=mapless ? 0 : r.samples,from_words=mapless ? 0 : r.padded_samples;
         std::size_t words=0;
-        for(auto length:{r.samples,r.padded_samples,r.samples,r.samples,r.bucket_heads})
+        for(auto length:{to_words,from_words,r.samples,r.samples,r.bucket_heads})
             if(!slimcv::detail::try_add(words,length,word_limit,words))
                 throw std::overflow_error("reconstruction workspace size overflows");
         auto slab=std::make_unique_for_overwrite<std::size_t[]>(words);
@@ -114,11 +123,11 @@ void bind_reconstruction(nb::module_& m) {
             slimcv::ReconstructionBuffers buffers{
                 {static_cast<unsigned char*>(out.mutable_data()),std::size_t(out.nbytes())},
                 {reinterpret_cast<unsigned char*>(bounds.get()),r.mask_bytes},
-                take(r.samples),take(r.padded_samples),take(r.samples),take(r.samples),take(r.bucket_heads),
+                take(to_words),take(from_words),take(r.samples),take(r.samples),take(r.bucket_heads),
                 {neighbors.get(),r.neighbor_capacity}};
             sa.check();sb.check();sf.check();so.check();
             nb::gil_scoped_release release;
-            return slimcv::reconstruction_into(a.v,b.v,f,static_cast<slimcv::ReconstructionMethod>(method),buffers,z,requested);
+            return slimcv::detail::reconstruction_binding_into(a.v,b.v,f,static_cast<slimcv::ReconstructionMethod>(method),buffers,z,requested);
         };
         const auto result=out_f32 ? run(std::make_unique_for_overwrite<float[]>(r.samples))
                                   : run(std::make_unique_for_overwrite<double[]>(r.samples));

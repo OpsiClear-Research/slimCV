@@ -1,4 +1,6 @@
 #include "bind_api_common.hpp"
+#include "bind_pixel_type.hpp"
+#include "regionprops_nd.hpp"
 #include "slimcv/convex_hull_image.hpp"
 
 #include <nanobind/stl/string.h>
@@ -8,6 +10,7 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <set>
 #include <string>
 #include <vector>
@@ -245,11 +248,20 @@ std::vector<Face> hull3(const std::vector<P3> &points) {
 
 object convex_image(const object &image) {
     auto a = b::as_c_array<bool>(image);
+    if (a.ndim() < 1 || a.ndim() > 3)
+        unsupported("Convex hull properties support 1D, 2D and 3D regions only");
     std::vector<Py_ssize_t> shape(a.shape(), a.shape() + a.ndim());
     auto out = b::alloc_c_array<bool>(shape);
     std::fill_n(out.mutable_data(), out.size(), false);
     const auto *pixels = reinterpret_cast<const uint8_t *>(a.data());
     auto *dest = reinterpret_cast<uint8_t *>(out.mutable_data());
+    if (a.ndim() == 1) {
+        Py_ssize_t lo = 0, hi = shape[0];
+        while (lo < hi && !pixels[lo]) ++lo;
+        while (hi > lo && !pixels[hi - 1]) --hi;
+        std::fill(dest + lo, dest + hi, 1);
+        return out;
+    }
     if (a.ndim() == 2 && slimcv::convex_hull_image_into(pixels, shape[0], shape[1], true, true, dest))
         return out;
     const auto width = shape.back();
@@ -418,18 +430,37 @@ object RegionProperties::compute(const std::string &k) {
     if (k == "centroid")
         return nb::tuple(get("coords_scaled").attr("mean")("axis"_a = 0));
     if (k == "image_filled")
-        return filled_image(get("image"));
+        return ndim == 1 ? convex_image(get("image")) : filled_image(get("image"));
     if (k == "image_convex")
         return convex_image(get("image"));
     if (k == "area_filled" || k == "area_convex")
         return get(k == "area_filled" ? "image_filled" : "image_convex").attr("sum")() * pixel_area;
     if (k == "solidity")
         return get("area") / get("area_convex");
-    if (k == "equivalent_diameter_area")
-        return nb::float_(std::pow(2 * ndim * nb::cast<double>(get("area")) / std::numbers::pi, 1. / ndim));
-    if (k == "euler_number")
-        return measure().attr("euler_number")(get("image"), ndim);
+    if (k == "equivalent_diameter_area") {
+        const auto volume = nb::cast<double>(get("area"));
+        if (ndim == 1)
+            return nb::float_(volume);
+        if (ndim == 4)
+            return nb::float_(std::pow(32 * volume / (std::numbers::pi * std::numbers::pi), .25));
+        return nb::float_(std::pow(2 * ndim * volume / std::numbers::pi, 1. / ndim));
+    }
+    if (k == "euler_number") {
+        if (ndim == 2 || ndim == 3)
+            return measure().attr("euler_number")(get("image"), ndim);
+        auto mask = b::as_c_array<bool>(get("image"));
+        if (mask.ndim() != ndim)
+            throw nb::value_error("Region mask must have the same rank as the label image");
+        std::array<size_t, 4> shape{};
+        std::copy_n(mask.shape(), ndim, shape.begin());
+        return nb::int_(slimcv::detail::regionprops_euler_nd(
+            reinterpret_cast<const uint8_t *>(mask.data()), {shape.data(), size_t(ndim)}));
+    }
     if (k == "feret_diameter_max") {
+        if (ndim == 1)
+            return np().attr("abs")(get("area_convex"));
+        if (ndim != 2 && ndim != 3)
+            unsupported("feret_diameter_max supports 1D, 2D and 3D regions only");
         auto hull = np().attr("pad")(get("image_convex"), 2);
         object coords = ndim == 2 ? np().attr("vstack")(measure().attr("find_contours")(hull, 0.5, "high"))
                                   : object(measure().attr("marching_cubes")(hull, 0.5)[0]);
@@ -456,7 +487,7 @@ object RegionProperties::compute(const std::string &k) {
     if (k == "moments_normalized")
         return measure().attr("moments_normalized")(get("moments_central"), 3, spacing);
     if (ndim != 2 && only_2d.count(k))
-        unsupported("Property " + k + " is not implemented for 3D images");
+        unsupported("Property " + k + " is not implemented for " + std::to_string(ndim) + "D images");
     if (k == "moments_hu" || k == "moments_weighted_hu") {
         if (!truth(np().attr("equal")(spacing, 1).attr("all")()))
             unsupported("`moments_hu` supports spacing = (1, 1) only");
@@ -475,11 +506,23 @@ object RegionProperties::compute(const std::string &k) {
         return nb::float_(a == c ? (b < 0 ? 1 : -1) * std::numbers::pi / 4 : .5 * std::atan2(-2 * b, c - a));
     }
     if (k == "eccentricity" || k == "axis_major_length" || k == "axis_minor_length") {
+        if (ndim == 1) {
+            // A line's inertia tensor is identically zero, not its variance.
+            auto mu = b::as_c_array<double>(get("moments_central"));
+            return nb::float_(2 * std::sqrt(3 * mu.data()[2] / mu.data()[0]));
+        }
         auto v = b::as_c_array<double>(get("inertia_tensor_eigvals"));
+        bool major = k == "axis_major_length";
+        if (ndim == 4) {
+            // I = tr(C) Id - C. The equivalent ellipsoid has squared
+            // semi-axes (ndim + 2) times the covariance eigenvalues.
+            const double trace = std::accumulate(v.data(), v.data() + ndim, 0.) / (ndim - 1);
+            const double variance = trace - v.data()[major ? ndim - 1 : 0];
+            return nb::float_(2 * std::sqrt((ndim + 2) * std::max(0., variance)));
+        }
         double a = v.data()[0], b = v.data()[1];
         if (k == "eccentricity")
             return nb::float_(a == 0 ? 0. : std::sqrt(1. - b / a));
-        bool major = k == "axis_major_length";
         if (ndim == 2)
             return nb::float_(4 * std::sqrt(major ? a : b));
         double c = v.data()[2];
@@ -506,6 +549,8 @@ object RegionProperties::compute(const std::string &k) {
     }
     if (k == "centroid_weighted") {
         auto local = get("centroid_weighted_local");
+        // The Python weighted centroid uses the scaled slice origin, not
+        // the display offset applied by coords_scaled and centroid.
         auto origin = start() * spacing;
         return nb::tuple(local + (multichannel ? np().attr("expand_dims")(origin, -1) : origin));
     }
@@ -539,33 +584,26 @@ object RegionProperties::compute(const std::string &k) {
     throw nb::attribute_error(k.c_str());
 }
 
-template <class T> nb::list sparse_bounds(const b::array &labels) {
-    auto a = b::as_c_array<T>(labels);
-    const int rank = int(a.ndim());
-    struct Box {
-        std::array<Py_ssize_t, 3> low, high;
-    };
-    std::map<T, Box> boxes;
-    for (Py_ssize_t i = 0; i < a.size(); ++i) {
-        T v = a.data()[i];
-        if (v <= 0)
-            continue;
-        auto &[lo, hi] =
-            boxes.try_emplace(v, Box{{PY_SSIZE_T_MAX, PY_SSIZE_T_MAX, PY_SSIZE_T_MAX}, {}}).first->second;
-        auto k = i;
-        for (int d = rank - 1; d >= 0; --d) {
-            auto x = k % a.shape(d);
-            k /= a.shape(d);
-            lo[d] = std::min(lo[d], x);
-            hi[d] = std::max(hi[d], x + 1);
-        }
+nb::list sparse_bounds(const b::array &labels) {
+    b::check_array_storage_with_buffers(labels);
+    const auto rank = labels.ndim();
+    slimcv::ComponentsView view;
+    view.data = labels.data();
+    view.type = b::pixel_type(labels.dtype(), false);
+    view.swap = !b::is_native_byteorder(labels);
+    view.shape.assign(labels.shape(), labels.shape() + rank);
+    view.strides.assign(labels.strides(), labels.strides() + rank);
+    std::vector<slimcv::detail::RegionPropsBoundsND> boxes;
+    {
+        nb::gil_scoped_release release;
+        boxes = slimcv::detail::regionprops_bounds_nd(view);
     }
     nb::list rows;
-    for (const auto &[label, box] : boxes) {
-        nb::list slices;
-        for (int d = 0; d < rank; ++d)
-            slices.append(nb::slice(box.low[d], box.high[d]));
-        rows.append(nb::make_tuple(label, nb::tuple(slices)));
+    for (const auto &box : boxes) {
+        auto slices = b::sized_tuple(rank);
+        for (Py_ssize_t d = 0; d < rank; ++d)
+            b::tuple_set_item(slices, d, nb::slice(box.start[d], box.stop[d]));
+        rows.append(nb::make_tuple(box.label, slices));
     }
     return rows;
 }
@@ -574,8 +612,8 @@ nb::list regionprops(object labels, object intensity, bool cache, object extra, 
                      object offset) {
     auto a = checked(labels);
     const int ndim = int(a.ndim());
-    if (ndim != 2 && ndim != 3)
-        throw nb::type_error("Only 2-D and 3-D images supported.");
+    if (ndim < 1 || ndim > 4)
+        throw nb::type_error("label_image must have 1 to 4 spatial dimensions");
     if (a.dtype().kind() != 'i' && a.dtype().kind() != 'u')
         throw nb::type_error("Non-integer label_image types are ambiguous");
     bool multi = false;
@@ -610,10 +648,10 @@ nb::list regionprops(object labels, object intensity, bool cache, object extra, 
         }
     if (!a.size())
         a.attr("max")();
-    auto prepared = core().attr("regionprops_state_prepare")(a, true);
-    nb::list bounds = !prepared.is_none()       ? nb::cast<nb::list>(prepared[1])
-                      : a.dtype().kind() == 'u' ? sparse_bounds<uint64_t>(a)
-                                                : sparse_bounds<int64_t>(a);
+    object prepared = nb::none();
+    if (ndim == 2 || ndim == 3)
+        prepared = core().attr("regionprops_state_prepare")(a, true);
+    nb::list bounds = prepared.is_none() ? sparse_bounds(a) : nb::cast<nb::list>(prepared[1]);
     nb::list result;
     for (auto row : bounds)
         result.append(nb::cast(RegionProperties{a, intensity, object(row[0]), object(row[1]), spacing, offset,
@@ -631,9 +669,10 @@ nb::dict regionprops_table(object labels, object intensity, object properties, b
         auto sample = np().attr("zeros")(shape, "intp");
         sample[nb::make_tuple(1) * nb::int_(a.ndim())] = 1;
         if (!intensity.is_none()) {
-            if (checked(intensity).ndim() > a.ndim())
-                shape = shape + nb::make_tuple(intensity.attr("shape")[-1]);
-            intensity = np().attr("zeros")(shape, intensity.attr("dtype"));
+            auto intensities = checked(intensity);
+            if (intensities.ndim() > a.ndim())
+                shape = shape + nb::make_tuple(intensities.shape(a.ndim()));
+            intensity = np().attr("zeros")(shape, intensities.dtype());
         }
         regions = regionprops(sample, intensity, cache, extra, spacing, nb::none());
     }
@@ -649,6 +688,8 @@ nb::dict regionprops_table(object labels, object intensity, object properties, b
         nb::list values;
         for (auto r : regions)
             values.append(nb::cast<RegionProperties &>(r).get(canonical));
+        if (canonical == "label" && nb::cast<uint64_t>(values[values.size() - 1]) > uint64_t(PY_SSIZE_T_MAX))
+            type = "uint64";
         if (type.empty()) {
             // Infer size-dependent columns even when this particular image
             // contains only one region (or several equally sized regions).

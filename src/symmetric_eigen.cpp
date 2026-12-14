@@ -102,7 +102,7 @@ template<class T> bool execute(const void* const* fields,T* output,std::size_t c
     std::vector<double> large_scratch(n>5 ? std::size_t(workers)*stride : 0);
 #ifdef SLIMCV_AVX2
     const bool vectorized=has_avx2() && precision==PairPrecision::native;
-    const bool simd_allocates=vectorized && n>1 && !(pair && n==2);
+    const bool simd_allocates=vectorized && n>5;
     std::vector<std::exception_ptr> allocation_errors(simd_allocates ? std::size_t(workers) : 0);
 #endif
     detail::partition(blocks,workers,[&](auto block_begin,auto block_end,auto id){
@@ -160,6 +160,34 @@ template<class T> bool execute(const void* const* fields,T* output,std::size_t c
                     values[d]=d>=32 && x==0. ? 0. : x;
                 }
                 detail::eigen_sort_descending(values,n);
+            }else if(n==3){
+                for(std::size_t j=0;j<9;++j){
+                    const auto x=matrix[j];
+                    matrix[j]=x/scale;
+                    if(x!=0. && matrix[j]==0.){supported.store(false,std::memory_order_relaxed);return;}
+                }
+                const double a00=matrix[0],a01=matrix[1],a02=matrix[2],a11=matrix[4],a12=matrix[5],a22=matrix[8];
+                const double p1=a01*a01+a02*a02+a12*a12;
+                const double q=(a00+a11+a22)*(1./3.);
+                const double d0=a00-q,d1=a11-q,d2=a22-q;
+                const double p=std::sqrt((d0*d0+d1*d1+d2*d2+2.*p1)*(1./6.));
+                bool solved=false;
+                if(p>1e-3){
+                    const double invp=1./p;
+                    const double b00=d0*invp,b11=d1*invp,b22=d2*invp,b01=a01*invp,b02=a02*invp,b12=a12*invp;
+                    const double r=0.5*(b00*(b11*b22-b12*b12)-b01*(b01*b22-b12*b02)+b02*(b01*b12-b11*b02));
+                    if(std::abs(r)<=0.99){
+                        const double phi=std::acos(r)*(1./3.);
+                        const double c=std::cos(phi);
+                        const double s=std::sqrt(std::max(0.,1.-c*c));
+                        const double e0=q+2.*p*c;
+                        const double e2=q-p*(c+1.73205080756887729353*s);
+                        const double e1=3.*q-e0-e2;
+                        values[0]=e0;values[1]=e1;values[2]=e2;
+                        solved=true;
+                    }
+                }
+                if(!solved && !detail::eigen_jacobi(matrix,values,3)){supported.store(false,std::memory_order_relaxed);return;}
             }else{
                 for(std::size_t j=0;j<n*n;++j){
                     const auto x=matrix[j];

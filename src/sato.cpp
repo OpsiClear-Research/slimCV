@@ -16,6 +16,12 @@
 namespace slimcv::detail {
 std::unique_ptr<void,void(*)(void*)> acquire_ridge_scratch(std::size_t,bool);
 }
+#ifdef SLIMCV_AVX2
+namespace slimcv::simd {
+std::size_t sato_2d_response(const void* const*,const void*,void*,std::size_t,std::size_t,
+ bool,bool,bool,bool,double,double,bool&);
+}
+#endif
 namespace slimcv { namespace {
 struct WorkerEnv {
  std::fenv_t saved;
@@ -58,90 +64,89 @@ template<class T,std::size_t n> bool response(const void* const* fields,const vo
  if constexpr (n == 2) {
   const auto blocks = (count + 7) / 8;
   const auto workers = detail::active_workers(count * 8);
+  const double limit = detail::eigen_limit<T>(2, true);
   std::vector<int> worker_flags(static_cast<std::size_t>(workers), 0);
-  std::fenv_t saved;
-  if (std::feholdexcept(&saved) == 0) {
-   std::fenv_t held_mode;
-   std::fegetenv(&held_mode);
-   std::atomic<bool> valid{true};
-   detail::partition(blocks, workers, [&](auto first, auto last, auto id) {
-    WorkerEnv worker_env(id != 0, held_mode, worker_flags[id]);
-    alignas(32) T eigen[2 * detail::eigen2_block_size];
-    for (std::size_t offset = first * 8, end = std::min(count, last * 8); offset < end;
-         offset += detail::eigen2_block_size) {
-     if (!valid.load(std::memory_order_relaxed)) return;
-     const std::size_t chunk = std::min(detail::eigen2_block_size, end - offset);
-     if (!detail::symmetric_eigen2_block(fields, offset, chunk, eigen, sizeof(T) == 4)) {
-      valid.store(false, std::memory_order_relaxed);
-      return;
-     }
-     const auto* previous_float = previous && previous_single ? static_cast<const float*>(previous) + offset : nullptr;
-     const auto* previous_double = previous && !previous_single ? static_cast<const double*>(previous) + offset : nullptr;
-     auto* output_float = output_single ? static_cast<float*>(output) + offset : nullptr;
-     auto* output_double = !output_single ? static_cast<double*>(output) + offset : nullptr;
-     std::size_t done = 0;
+  std::fenv_t saved, held_mode;
+  const bool held = std::feholdexcept(&saved) == 0;
+  if (held) std::fegetenv(&held_mode);
+  std::atomic<bool> valid{true};
+  const auto* f0 = static_cast<const T*>(fields[0]);
+  const auto* f1 = static_cast<const T*>(fields[1]);
+  const auto* f2 = static_cast<const T*>(fields[2]);
+  detail::partition(blocks, workers, [&](auto first, auto last, auto id) {
+   WorkerEnv worker_env(held && id != 0, held_mode, worker_flags[id]);
+   if (first == last) return;
+   auto begin = first * 8;
+   const auto end = std::min(count, last * 8);
+   bool supported = true;
 #ifdef SLIMCV_AVX2
-     bool supported = true;
-     if (has_avx2())
-      done = simd::sato_response(eigen, nullptr,
-         previous_single ? static_cast<const void*>(previous_float) : static_cast<const void*>(previous_double),
-         output_single ? static_cast<void*>(output_float) : static_cast<void*>(output_double),
-         chunk, sizeof(T) == 4, previous_single, output_single, value_single, factor, supported);
-     if (!supported) {
-      valid.store(false, std::memory_order_relaxed);
-      return;
-     }
+   if (has_avx2())
+    begin += simd::sato_2d_response(fields, previous, output, begin, end, sizeof(T) == 4,
+                                    previous_single, output_single, value_single, factor, limit, supported);
 #endif
-     for (std::size_t j = done; j < chunk; ++j) {
-      const T value = std::max(T(0), eigen[j]);
-      const double scaled = value_single ? double(float(value) * float(factor)) : double(value) * factor;
-      const double prior = previous ? (previous_single ? double(previous_float[j]) : previous_double[j]) : 0.;
-      const double result = scaled >= prior ? scaled : prior;
-      if (!std::isfinite(scaled) || !std::isfinite(prior) ||
-          (output_single && std::abs(result) > std::numeric_limits<float>::max())) {
-       valid.store(false, std::memory_order_relaxed);
-       return;
-      }
-      if (output_single) output_float[j] = float(result);
-      else output_double[j] = result;
-     }
+   if (!supported) {
+    valid.store(false, std::memory_order_relaxed);
+    return;
+   }
+   for (; begin < end; ++begin) {
+    const T a = f0[begin], b = f1[begin], c = f2[begin];
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) ||
+        std::abs(double(a)) > limit || std::abs(double(b)) > limit || std::abs(double(c)) > limit) {
+     valid.store(false, std::memory_order_relaxed);
+     return;
     }
-   });
-   return finish_response(valid.load(std::memory_order_relaxed),saved,worker_flags);
-  }
- }
- auto workspace=detail::acquire_ridge_scratch(n*count,sizeof(T)==4);
- auto* eigen=static_cast<T*>(workspace.get());
- if(!symmetric_eigenvalues_into(fields,eigen,count,n,sizeof(T)==4))return false;
- std::atomic<bool> valid{true};
- const auto workers=detail::active_workers(count*8);
- std::vector<int> worker_flags(static_cast<std::size_t>(workers),0);
- std::fenv_t saved,held_mode;
- const bool held=std::feholdexcept(&saved)==0;
- if(held)std::fegetenv(&held_mode);
- detail::partition((count+3)/4,workers,[&](auto first,auto last,auto id){
-  WorkerEnv worker_env(held && id!=0,held_mode,worker_flags[id]);
-  if(first==last)return;
-  auto begin=first*4;const auto end=std::min(count,last*4);bool supported=true;
+    const T mean = T(T(a + c) / T(2)), half = T(T(a - c) / T(2));
+    const T upper = T(mean + std::sqrt(T(T(b * b) + T(half * half))));
+    const T value = std::max(T(0), upper);
+    const double scaled = value_single ? double(float(value) * float(factor)) : double(value) * factor;
+    const double prior = previous ? (previous_single ? double(static_cast<const float*>(previous)[begin])
+                                                     : static_cast<const double*>(previous)[begin]) : 0.;
+    const double result = scaled >= prior ? scaled : prior;
+    if (!std::isfinite(scaled) || !std::isfinite(prior) ||
+        (output_single && std::abs(result) > std::numeric_limits<float>::max())) {
+     valid.store(false, std::memory_order_relaxed);
+     return;
+    }
+    if (output_single) static_cast<float*>(output)[begin] = float(result);
+    else static_cast<double*>(output)[begin] = result;
+   }
+  });
+  const bool ok = valid.load(std::memory_order_relaxed);
+  return held ? finish_response(ok, saved, worker_flags) : ok;
+ } else {
+  auto workspace=detail::acquire_ridge_scratch(n*count,sizeof(T)==4);
+  auto* eigen=static_cast<T*>(workspace.get());
+  if(!symmetric_eigenvalues_into(fields,eigen,count,n,sizeof(T)==4))return false;
+  std::atomic<bool> valid{true};
+  const auto workers=detail::active_workers(count*8);
+  std::vector<int> worker_flags(static_cast<std::size_t>(workers),0);
+  std::fenv_t saved,held_mode;
+  const bool held=std::feholdexcept(&saved)==0;
+  if(held)std::fegetenv(&held_mode);
+  detail::partition((count+7)/8,workers,[&](auto first,auto last,auto id){
+   WorkerEnv worker_env(held && id!=0,held_mode,worker_flags[id]);
+   if(first==last)return;
+   auto begin=first*8;const auto end=std::min(count,last*8);bool supported=true;
 #ifdef SLIMCV_AVX2
-  if(has_avx2())begin+=simd::sato_response(eigen+begin,n==3 ? eigen+count+begin : nullptr,
-     previous ? (previous_single ? static_cast<const void*>(static_cast<const float*>(previous)+begin) : static_cast<const void*>(static_cast<const double*>(previous)+begin)) : nullptr,
-     output_single ? static_cast<void*>(static_cast<float*>(output)+begin) : static_cast<void*>(static_cast<double*>(output)+begin),
-     end-begin,sizeof(T)==4,previous_single,output_single,value_single,factor,supported);
+   if(has_avx2())begin+=simd::sato_response(eigen+begin,n==3 ? eigen+count+begin : nullptr,
+      previous ? (previous_single ? static_cast<const void*>(static_cast<const float*>(previous)+begin) : static_cast<const void*>(static_cast<const double*>(previous)+begin)) : nullptr,
+      output_single ? static_cast<void*>(static_cast<float*>(output)+begin) : static_cast<void*>(static_cast<double*>(output)+begin),
+      end-begin,sizeof(T)==4,previous_single,output_single,value_single,factor,supported);
 #endif
-  if(!supported){valid.store(false,std::memory_order_relaxed);return;}
-  for(;begin<end;++begin){
-   T value=std::max(T(0),eigen[begin]);
-   if constexpr(n==3)value=std::sqrt(T(value*std::max(T(0),eigen[count+begin])));
-   const double scaled=value_single ? double(float(value)*float(factor)) : double(value)*factor;
-   const double prior=previous ? (previous_single ? double(static_cast<const float*>(previous)[begin]) : static_cast<const double*>(previous)[begin]) : 0.;
-   const double result=scaled>=prior ? scaled : prior;
-   if(!std::isfinite(scaled) || !std::isfinite(prior) || (output_single && std::abs(result)>std::numeric_limits<float>::max())){valid.store(false,std::memory_order_relaxed);return;}
-   if(output_single)static_cast<float*>(output)[begin]=float(result);else static_cast<double*>(output)[begin]=result;
-  }
- });
- const bool supported=valid.load(std::memory_order_relaxed);
- return held ? finish_response(supported,saved,worker_flags) : supported;
+   if(!supported){valid.store(false,std::memory_order_relaxed);return;}
+   for(;begin<end;++begin){
+    T value=std::max(T(0),eigen[begin]);
+    if constexpr(n==3)value=std::sqrt(T(value*std::max(T(0),eigen[count+begin])));
+    const double scaled=value_single ? double(float(value)*float(factor)) : double(value)*factor;
+    const double prior=previous ? (previous_single ? double(static_cast<const float*>(previous)[begin]) : static_cast<const double*>(previous)[begin]) : 0.;
+    const double result=scaled>=prior ? scaled : prior;
+    if(!std::isfinite(scaled) || !std::isfinite(prior) || (output_single && std::abs(result)>std::numeric_limits<float>::max())){valid.store(false,std::memory_order_relaxed);return;}
+    if(output_single)static_cast<float*>(output)[begin]=float(result);else static_cast<double*>(output)[begin]=result;
+   }
+  });
+  const bool supported=valid.load(std::memory_order_relaxed);
+  return held ? finish_response(supported,saved,worker_flags) : supported;
+ }
 }
 }}
 namespace slimcv {

@@ -56,15 +56,19 @@ def native(request):
     xx.set_num_threads(1)
 
 
-def compare(name,a,**options):
-    expected=getattr(original,name)(a,**options) if original else local_formula(name,a,**options)
-    actual=getattr(xx.filters,name)(a,**options)
+def assert_local_result(actual,expected):
     assert actual.shape==expected.shape
     assert actual.dtype==expected.dtype
     # Identical integral accumulation order is required even when final output
     # is float32. Float64 output retains the project's strict base tolerance.
     tol=2e-6 if expected.dtype==np.float32 else 2e-13
     np.testing.assert_allclose(actual,expected,rtol=tol,atol=tol,equal_nan=True)
+
+
+def compare(name,a,**options):
+    expected=getattr(original,name)(a,**options) if original else local_formula(name,a,**options)
+    actual=getattr(xx.filters,name)(a,**options)
+    assert_local_result(actual,expected)
     return actual,expected
 
 @pytest.mark.parametrize('name',NAMES)
@@ -128,13 +132,29 @@ def test_constant_and_zero_sign(name,dtype,value):
 
 @live_reference
 @pytest.mark.parametrize('name',NAMES)
-@pytest.mark.parametrize('window',[0,2,-1,(3,4),(3,),(),3.5,np.uint8(15)])
+@pytest.mark.parametrize('window',[0,2,-1,(3,4),(3,),(),3.5])
 def test_invalid_window_contract(name,window):
     a=np.arange(77,dtype=np.float64).reshape(7,11)
     try:getattr(original,name)(a,window_size=window)
     except (ValueError,TypeError,IndexError,RuntimeError) as error:
         with pytest.raises(type(error)):getattr(xx.filters,name)(a,window_size=window)
     else:pytest.fail('reference accepted an expected-invalid window')
+
+@live_reference
+@pytest.mark.parametrize('name',NAMES)
+@pytest.mark.parametrize('dtype',[np.uint8,np.uint16,np.uint32,np.uint64])
+@pytest.mark.parametrize('size',[14,15])
+def test_unsigned_scalar_window(name,dtype,size):
+    a=np.arange(77,dtype=np.float64).reshape(7,11)
+    window=dtype(size)
+    try:
+        expected=getattr(original,name)(a,window_size=window)
+    except (ValueError,TypeError) as error:
+        with pytest.raises(type(error)) as caught:
+            getattr(xx.filters,name)(a,window_size=window)
+        assert caught.type is type(error)
+    else:
+        assert_local_result(getattr(xx.filters,name)(a,window_size=window),expected)
 
 @live_reference
 @pytest.mark.parametrize('name',NAMES)

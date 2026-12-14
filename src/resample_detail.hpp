@@ -1,19 +1,21 @@
 #pragma once
 #include "spline_detail.hpp"
 #include <cstdint>
+#include <span>
 
 namespace slimcv::detail {
 struct ZoomPoint {
     std::array<std::ptrdiff_t,6> offsets{};
     std::array<double,6> weights{};
 };
+// Per-invocation sampler view. Only the underlying geometry can be shared.
 struct ZoomPlan {
-    std::vector<std::vector<ZoomPoint>> axes;
-    std::vector<std::size_t> output_strides;
-    std::vector<std::uint8_t> footprint;
-    std::size_t count=0,corners=1;
-    int order=1;
-    double cval=0;
+    std::span<const std::vector<ZoomPoint>> axes;
+    std::span<const std::size_t> output_strides;
+    std::span<const std::uint8_t> footprint;
+    std::size_t count,corners;
+    int order;
+    double cval;
 };
 struct ZoomOptions {
     int order=1;

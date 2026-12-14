@@ -1,18 +1,29 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
-#include <iterator>
+#include <numpy/ufuncobject.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <queue>
+#include <span>
+#include <utility>
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
 using namespace nb::literals;
 
+namespace slimcv::graph_rag {
+bool sparse_cut_eigenvector(std::span<const std::int32_t>, std::span<const std::int32_t>,
+                            std::span<const double>, std::span<const double>, std::span<double>);
+}
+namespace slimcv::bindings {
+void register_plain_rag(nb::handle, nb::object (*)(nb::handle, nb::handle, nb::handle, nb::handle));
+bool is_plain_rag(nb::handle graph);
+bool plain_rag_integer(nb::handle key);
+nb::object plain_rag_copy_data(const nb::dict& nodes, const nb::dict& adjacency);
+}
 namespace {
 using Obj = nb::object;
 using Shape = std::vector<Py_ssize_t>;
@@ -47,11 +58,25 @@ size_t slots(Obj prepared, bool bound = true) {
         unsupported("RAG label range");
     return count;
 }
+void check_keyword_keys(const nb::dict& data) {
+    for (auto [key, value] : data) {
+        (void)value;
+        if (!PyUnicode_Check(key.ptr())) throw nb::type_error("keywords must be strings");
+    }
+}
 nb::dict attrs(Obj d, const nb::kwargs& kw) {
     if (d.is_none())
         return kw;
     d.attr("update")(kw);
-    return nb::cast<nb::dict>(d);
+    if (PyDict_CheckExact(d.ptr())) {
+        auto result = nb::borrow<nb::dict>(d);
+        check_keyword_keys(result);
+        return result;
+    }
+    nb::dict result;
+    result.update(d);
+    check_keyword_keys(result);
+    return result;
 }
 struct NodeView {
     nb::dict nodes;
@@ -106,16 +131,23 @@ struct RAG {
         if (n > max_id)
             max_id = nb::borrow<Obj>(n);
     }
-    void edge(nb::handle u, nb::handle v, const nb::dict& attributes) {
+    void edge(nb::handle u, nb::handle v, const nb::dict& attributes, bool adopt = false) {
         ensure(u);
         ensure(v);
         auto neighbors = nb::cast<nb::dict>(adj[u]);
         if (!neighbors.contains(v)) {
-            nb::dict entry;
+            nb::dict entry = adopt ? attributes : nb::dict();
+            if (!adopt) entry.update(attributes);
             neighbors[v] = entry;
             adj[v][u] = entry;
+        } else {
+            Obj entry = neighbors[v];
+            if (PyDict_CheckExact(entry.ptr()) && PyDict_CheckExact(attributes.ptr())) {
+                if (PyDict_Update(entry.ptr(), attributes.ptr()) < 0) throw nb::python_error();
+            } else {
+                entry.attr("update")(attributes);
+            }
         }
-        neighbors[v].attr("update")(attributes);
         update_max(u);
         update_max(v);
     }
@@ -129,14 +161,14 @@ struct RAG {
             edge(pair[0], pair[1], d);
         }
     }
-    void remove(nb::handle n) {
-        auto neighbors = nb::list(Obj(adj[n]));
+    void remove(nb::handle n, const nb::list& neighbors) {
+        nb::del(nodes[n]);
         for (auto v : neighbors) {
             nb::del(adj[v][n]);
         }
         nb::del(adj[n]);
-        nb::del(nodes[n]);
     }
+    void remove(nb::handle n) { remove(n, nb::list(Obj(adj[n]))); }
     size_t count_edges(Obj u, Obj v) const {
         if (!u.is_none()) {
             if (!adj.contains(u))
@@ -158,6 +190,13 @@ struct RAG {
     RAG copy() const {
         RAG result;
         result.graph = nb::cast<nb::dict>(graph.attr("copy")());
+        Obj copied = b::plain_rag_copy_data(nodes, adj);
+        if (!copied.is_none()) {
+            result.nodes = nb::cast<nb::dict>(copied[0]);
+            result.adj = nb::cast<nb::dict>(copied[1]);
+            result.max_id = max_id;
+            return result;
+        }
         for (auto [n, a] : nodes) {
             result.nodes[n] = a.attr("copy")();
             result.adj[n] = nb::dict();
@@ -167,6 +206,31 @@ struct RAG {
                 if (!nb::cast<nb::dict>(result.adj[u]).contains(v))
                     result.edge(u, v, nb::cast<nb::dict>(a));
         result.max_id = max_id;
+        return result;
+    }
+    Obj copy_python() {
+        Obj self = nb::find(this);
+        if (b::is_plain_rag(self)) return nb::cast(copy());
+        // Graph.copy constructs the actual class and passes lazy streams to
+        // its bulk methods. In particular a subclass retains its overrides
+        // when merge_hierarchical requests a copy.
+        Obj result = self.attr("__class__")();
+        result.attr("graph").attr("update")(self.attr("graph"));
+        Obj map = nb::module_::import_("builtins").attr("map");
+        auto node_item = nb::cpp_function([](Obj item) {
+            return nb::make_tuple(item[0], item[1].attr("copy")());
+        });
+        result.attr("add_nodes_from")(map(node_item, self.attr("_node").attr("items")()));
+        auto row_items = nb::cpp_function([map](Obj row) {
+            Obj key = row[0];
+            auto edge_item = nb::cpp_function([key](Obj item) {
+                return nb::make_tuple(key, item[0], item[1].attr("copy")());
+            });
+            return map(edge_item, row[1].attr("items")());
+        });
+        auto chain = nb::module_::import_("itertools").attr("chain");
+        result.attr("add_edges_from")(chain.attr("from_iterable")(map(row_items, self.attr("_adj").attr("items")())));
+        result.attr("max_id") = self.attr("max_id");
         return result;
     }
     void nodes_from(Obj input, const nb::dict& shared) {
@@ -193,34 +257,128 @@ struct RAG {
         return result;
     }
     Obj merge(Obj src, Obj dst, Obj weight, bool inplace, Obj args, Obj kw) {
-        auto builtins = nb::module_::import_("builtins");
-        auto neighbors = builtins.attr("set")(adj[src]) | builtins.attr("set")(adj[dst]);
-        neighbors.attr("discard")(src);
-        neighbors.attr("discard")(dst);
-        Obj merged = inplace ? dst : max_id + nb::int_(1);
+        Obj self = nb::find(this);
+        const auto plain = [&] {
+            return b::is_plain_rag(self) && b::plain_rag_integer(max_id) &&
+                   PyDict_CheckExact(nodes.ptr()) && PyDict_CheckExact(adj.ptr());
+        };
+        auto neighbors_of = [&](nb::handle u) -> nb::set {
+            // Inserting a dict iterator into a set, rather than the dict
+            // itself, also matches Python's table sizing and iteration order.
+            Obj iter = plain() ? adj[u].attr("__iter__")() : self.attr("neighbors")(u);
+            return nb::set(iter);
+        };
+        const auto left = neighbors_of(src);
+        const auto right = neighbors_of(dst);
+        nb::set excluded;
+        excluded.add(src);
+        excluded.add(dst);
+        Obj neighbors = (left | right) - excluded;
+        Obj merged = dst;
         if (!inplace) {
-            ensure(merged);
-            update_max(merged);
+            merged = plain() ? max_id + nb::int_(1) : self.attr("next_id")();
+            if (plain()) { ensure(merged); update_max(merged); }
+            else self.attr("add_node")(merged);
         }
-        auto self = nb::find(this);
-        nb::tuple extra = args.is_none() ? nb::tuple() : nb::tuple(args);
-        auto options = kw.is_none() ? nb::dict() : nb::cast<nb::dict>(kw);
+        const nb::str weight_key("weight");
+        Obj infinity = weight.is_none() ? Obj(nb::float_(std::numeric_limits<double>::infinity())) : Obj();
         for (auto n : neighbors) {
-            nb::dict a;
+            Obj a;
             if (weight.is_none()) {
-                nb::dict empty;
-                empty["weight"] = np().attr("inf");
-                Obj e1 = adj[n].attr("get")(src, empty), e2 = adj[n].attr("get")(dst, empty);
-                a["weight"] = builtins.attr("min")(e1["weight"], e2["weight"]);
-            } else
-                a = nb::cast<nb::dict>(weight(self, src, dst, n, *extra, **options));
-            edge(n, merged, a);
+                if ((!args.is_none() && nb::len(nb::tuple(args))) || (!kw.is_none() && nb::len(kw)))
+                    throw nb::type_error("min_weight takes only graph, src, dst and neighbor");
+                Obj missing;
+                const auto score = [&](nb::handle other) -> Obj {
+                    Obj row = plain() ? Obj(adj[n]) : Obj(self[n]);
+                    if (PyDict_CheckExact(row.ptr()) && b::plain_rag_integer(other)) {
+                        auto* entry = PyDict_GetItemWithError(row.ptr(), other.ptr());
+                        if (!entry && PyErr_Occurred()) throw nb::python_error();
+                        return entry ? Obj(nb::borrow<Obj>(entry)[weight_key]) : infinity;
+                    }
+                    if (!missing) { missing = nb::dict(); missing[weight_key] = infinity; }
+                    return row.attr("get")(other, missing)[weight_key];
+                };
+                Obj w1 = score(src), w2 = score(dst);
+                nb::dict result;
+                result[weight_key] = w2 < w1 ? w2 : w1;
+                a = std::move(result);
+            } else if (args.is_none() && kw.is_none()) {
+                a = weight(self, src, dst, n);
+            } else {
+                // *args is evaluated separately on each call: a callback
+                // may mutate a list or consume the remaining iterator.
+                auto extra = args.is_none() ? nb::tuple() : nb::tuple(args);
+                nb::dict options;
+                if (!kw.is_none()) { options.update(kw); check_keyword_keys(options); }
+                a = weight(self, src, dst, n, *extra, **options);
+            }
+            // A weight callback can replace the adjacency, descriptors or
+            // add_edge itself. Decide after the callback, not at loop entry.
+            if (plain() && PyDict_CheckExact(a.ptr())) {
+                auto attributes = nb::borrow<nb::dict>(a);
+                if (!weight.is_none()) check_keyword_keys(attributes);
+                edge(n, merged, attributes, weight.is_none());
+            } else self.attr("add_edge")(n, merged, "attr_dict"_a = a);
         }
-        nodes[merged]["labels"] = nodes[src]["labels"] + nodes[dst]["labels"];
-        remove(src);
-        if (!inplace)
-            remove(dst);
-        return merged;
+        const nb::str key("labels");
+        const auto finish = [&](const Obj& first, const Obj& second) {
+            Obj combined = first + second;
+            self.attr("nodes")[merged][key] = combined;
+            self.attr("remove_node")(src);
+            if (!inplace) self.attr("remove_node")(dst);
+            return merged;
+        };
+        if (plain() && b::plain_rag_integer(src) && b::plain_rag_integer(dst) &&
+            b::plain_rag_integer(merged)) {
+            Obj src_attrs = nodes[src], dst_attrs = nodes[dst], new_attrs = nodes[merged];
+            if (PyDict_CheckExact(src_attrs.ptr()) && PyDict_CheckExact(dst_attrs.ptr()) &&
+                PyDict_CheckExact(new_attrs.ptr())) {
+                Obj first = src_attrs[key], second = dst_attrs[key];
+                if (!PyList_CheckExact(first.ptr()) || !PyList_CheckExact(second.ptr())) return finish(first, second);
+                Obj src_neighbors = adj[src];
+                if (!PyDict_CheckExact(src_neighbors.ptr())) return finish(first, second);
+                nb::list outgoing{src_neighbors};
+                nb::list combined;
+#if !defined(PYPY_VERSION) && !defined(Py_GIL_DISABLED)
+                // A retired node/list must still be exclusively owned after
+                // allocations. Transfer its capacity to a *new* list so an
+                // observed identity never changes meaning. Appending to a
+                // growing source is amortized; a growing destination needs
+                // only a pointer memmove, not a copy and refcount per item.
+                const auto unique = [&](const Obj& node, const Obj& attrs, const Obj& list) {
+                    return Py_REFCNT(attrs.ptr()) == (attrs.is(new_attrs) ? 3 : 2) &&
+                           Py_REFCNT(list.ptr()) == 2 && PyDict_GetItem(nodes.ptr(), node.ptr()) == attrs.ptr() &&
+                           PyDict_GetItem(attrs.ptr(), key.ptr()) == list.ptr();
+                };
+                const bool can_move = plain() && !src_attrs.is(dst_attrs);
+                const bool from_src = can_move && unique(src, src_attrs, first);
+                const bool from_dst = can_move && unique(dst, dst_attrs, second);
+                if (from_src || from_dst) {
+                    const bool append = from_src && (!from_dst || PyList_GET_SIZE(first.ptr()) >= PyList_GET_SIZE(second.ptr()));
+                    const Obj& donor = append ? first : second;
+                    const auto at = append ? PyList_GET_SIZE(donor.ptr()) : 0;
+                    if (PyList_SetSlice(donor.ptr(), at, at, (append ? second : first).ptr()) < 0) throw nb::python_error();
+                    auto* from = reinterpret_cast<PyListObject*>(donor.ptr());
+                    auto* to = reinterpret_cast<PyListObject*>(combined.ptr());
+                    std::swap(from->ob_item, to->ob_item);
+                    std::swap(from->allocated, to->allocated);
+                    Py_SET_SIZE(combined.ptr(), Py_SIZE(donor.ptr()));
+                    Py_SET_SIZE(donor.ptr(), 0);
+                } else
+#endif
+                {
+                    combined = nb::steal<nb::list>(PySequence_Concat(first.ptr(), second.ptr()));
+                    if (!combined) throw nb::python_error();
+                }
+                new_attrs[key] = combined;
+                remove(src, outgoing);
+                if (!inplace) remove(dst);
+                return merged;
+            }
+        }
+        // Preserve user-defined __add__, graph views, and removal methods.
+        Obj first = self.attr("nodes")[src][key], second = self.attr("nodes")[dst][key];
+        return finish(first, second);
     }
 };
 struct DegreeView {
@@ -258,64 +416,6 @@ RAG rag_mean_color(Obj image, Obj labels, int conn, const std::string& mode, dou
     g.max_id = data[2];
     return g;
 }
-// Accumulation is order-dependent for duplicate floating-point edge weights.
-// Reproduce the median-of-three row partition and 16-element insertion finish
-// used by the reference sparse CSR sort. Sort a permutation to retain the
-// original precision (and payload) of every weight.
-using Columns = std::vector<std::pair<Py_ssize_t, Py_ssize_t>>;
-void partition_columns(Columns& entries, size_t lo, size_t hi, unsigned depth) {
-    auto less = [](const auto& a, const auto& b) { return a.first < b.first; };
-    while (hi - lo > 16) {
-        if (!depth--) {
-            std::partial_sort(entries.begin() + lo, entries.begin() + hi, entries.begin() + hi, less);
-            return;
-        }
-        size_t a = lo + 1, b = lo + (hi - lo) / 2, c = hi - 1;
-        size_t median;
-        if (less(entries[a], entries[b]))
-            median = less(entries[b], entries[c]) ? b : less(entries[a], entries[c]) ? c : a;
-        else
-            median = less(entries[a], entries[c]) ? a : less(entries[b], entries[c]) ? c : b;
-        std::swap(entries[lo], entries[median]);
-        auto pivot = entries[lo].first;
-        size_t left = lo + 1, right = hi;
-        for (;;) {
-            while (entries[left].first < pivot)
-                ++left;
-            do {
-                --right;
-            } while (pivot < entries[right].first);
-            if (left >= right)
-                break;
-            std::swap(entries[left++], entries[right]);
-        }
-        partition_columns(entries, left, hi, depth);
-        hi = left;
-    }
-}
-Shape column_order(Obj columns) {
-    auto indices = nb::cast<Shape>(columns.attr("tolist")());
-    Columns entries;
-    entries.reserve(indices.size());
-    for (Py_ssize_t i = 0; i < Py_ssize_t(indices.size()); ++i)
-        entries.emplace_back(indices[i], i);
-    unsigned depth = 0;
-    for (size_t n = entries.size(); n > 1; n /= 2)
-        depth += 2;
-    partition_columns(entries, 0, entries.size(), depth);
-    for (size_t i = 1; i < entries.size(); ++i) {
-        auto value = entries[i];
-        size_t j = i;
-        while (j && entries[j - 1].first > value.first) {
-            entries[j] = entries[j - 1];
-            --j;
-        }
-        entries[j] = value;
-    }
-    for (size_t i = 0; i < entries.size(); ++i)
-        indices[i] = entries[i].second;
-    return indices;
-}
 RAG rag_boundary(Obj labels, Obj edge, int connectivity) {
     auto prepared = label_buffer(labels);
     auto a = b::as_array(edge);
@@ -331,16 +431,7 @@ RAG rag_boundary(Obj labels, Obj edge, int connectivity) {
     if (data.is_none()) {
         auto csr = checked(c.attr("graph_rag_boundary_csr_build")(prepared, values, conn, wide, count),
                            "rag_boundary");
-        Obj ptr = csr[0], idx = csr[1], weights = csr[2];
-        auto rows = nb::cast<Shape>(ptr.attr("tolist")());
-        for (size_t i = 1; i < rows.size(); ++i) {
-            auto slice = nb::slice(rows[i - 1], rows[i]);
-            Obj columns = idx[slice];
-            auto order = nb::cast(column_order(columns));
-            idx[slice] = columns[order];
-            weights[slice] = weights[slice][order];
-        }
-        data = c.attr("graph_rag_boundary_csr_collapse")(ptr, idx, weights);
+        data = c.attr("graph_rag_boundary_csr_collapse")(csr[0], csr[1], csr[2], true);
     }
     if (!nb::len(Obj(data[0])))
         unsupported("rag_boundary");
@@ -349,71 +440,71 @@ RAG rag_boundary(Obj labels, Obj edge, int connectivity) {
     g.adj = nb::cast<nb::dict>(data[1]);
     return g;
 }
-// The core fast path handles exactly summable integral weights. For a
-// floating graph keep only one Dijkstra row in memory at a time.
-Obj weighted_distance_sums(Obj ptr, Obj idx, Obj weights, size_t count) {
-    auto rows = nb::cast<Shape>(ptr.attr("tolist")());
-    auto indices = nb::cast<Shape>(idx.attr("tolist")());
-    auto data = nb::cast<std::vector<double>>(weights.attr("tolist")());
-    if (rows.size() != count + 1 || rows.front() != 0 || rows.back() != std::ssize(indices) ||
-        indices.size() != data.size() || !std::is_sorted(rows.begin(), rows.end()))
-        throw nb::value_error("invalid CSR arrays");
-    using Neighbor = std::pair<double, size_t>;
-    std::vector<std::vector<Neighbor>> adjacency(count);
-    for (size_t i = 0; i < count; ++i)
-        for (auto j = rows[i]; j < rows[i + 1]; ++j) {
-            auto other = indices[j];
-            if (other < 0 || size_t(other) >= count)
-                throw nb::value_error("CSR column out of bounds");
-            if (data[j] < 0 || std::isnan(data[j]))
-                unsupported("central_pixel negative or NaN edge weight");
-            adjacency[i].emplace_back(data[j], other);
-            adjacency[other].emplace_back(data[j], i);
-        }
-    auto distance = b::alloc_c_array<double>({Py_ssize_t(count)}),
-         sums = b::alloc_c_array<double>({Py_ssize_t(count)});
-    auto* dist = distance.mutable_data();
-    for (size_t i = 0; i < count; ++i) {
-        {
-            nb::gil_scoped_release release;
-            std::priority_queue<Neighbor, std::vector<Neighbor>, std::greater<>> queue;
-            std::fill_n(dist, count, std::numeric_limits<double>::infinity());
-            dist[i] = 0;
-            queue.emplace(0, i);
-            while (!queue.empty()) {
-                auto [cost, node] = queue.top();
-                queue.pop();
-                if (cost != dist[node])
-                    continue;
-                for (auto [weight, next] : adjacency[node]) {
-                    auto alternative = cost + weight;
-                    if (alternative < dist[next]) {
-                        dist[next] = alternative;
-                        queue.emplace(alternative, next);
-                    }
-                }
-            }
-            for (size_t j = 0; j < count; ++j)
-                if (std::isinf(dist[j]))
-                    dist[j] = std::numeric_limits<double>::max();
-        }
-        sums.mutable_data()[i] = nb::cast<double>(distance.attr("sum")());
+b::array csr_array(Obj input) {
+    auto a = b::as_array(input);
+    b::check_array_storage_with_buffers(a);
+    if (!PyArray_CheckExact(a.ptr())) {
+        auto* base = PyArray_FromArray(reinterpret_cast<PyArrayObject*>(a.ptr()), nullptr, NPY_ARRAY_ENSUREARRAY);
+        if (!base) throw nb::python_error();
+        a = nb::steal<b::array>(base);
     }
-    return sums;
+    return a;
+}
+Obj csr_indices(Obj input) {
+    const auto a = csr_array(input);
+    const auto kind = a.dtype().kind();
+    if (a.ndim() != 1 || (kind != 'i' && kind != 'u')) throw nb::value_error("invalid CSR arrays");
+    // Never let an int64 column or offset silently wrap into another valid
+    // int32 index. The usual signed-int32 CSR needs no conversion or scan.
+    if (a.size() && (a.itemsize() > 4 || (kind == 'u' && a.itemsize() == 4))) {
+        const nb::int_ limit(std::numeric_limits<std::int32_t>::max());
+        if (a.attr("max")() > limit || (kind == 'i' && a.attr("min")() < nb::int_(0)))
+            throw nb::value_error("CSR index values too large for csgraph");
+    }
+    return b::as_c_array<std::int32_t>(a);
+}
+
+// Report sum overflow through NumPy's active policy, once per reference
+// partition, without calling a Python reduction for each distance row.
+void report_sum_overflow() {
+    if (PyArray_GetNDArrayCFeatureVersion() >= 0x12) {
+        auto report = reinterpret_cast<int (*)(const char*, int)>(PyUFunc_API[46]);
+        if (report("reduce", NPY_FPE_OVERFLOW) < 0) throw nb::python_error();
+    } else {
+        auto policy = reinterpret_cast<int (*)(char*, int*, int*, PyObject**)>(PyUFunc_API[25]);
+        auto report = reinterpret_cast<int (*)(int, PyObject*, int, int*)>(PyUFunc_API[29]);
+        int buffer, mask, first = 1;
+        PyObject* raw = nullptr;
+        if (policy(const_cast<char*>("reduce"), &buffer, &mask, &raw) < 0) throw nb::python_error();
+        auto state = nb::steal<Obj>(raw);
+        if (report(mask, raw, NPY_FPE_OVERFLOW, &first) < 0) throw nb::python_error();
+    }
 }
 Obj central_pixel(Obj graph, Obj nodes, Obj dims, Obj partition) {
     auto n = np();
     auto s = shape(graph);
-    if (s.size() != 2 || s[0] != s[1] || (!partition.is_none() && nb::cast<int>(partition) <= 0))
+    const auto part = partition.is_none() ? 0 : nb::cast<Py_ssize_t>(partition);
+    if (s.size() != 2 || s[0] != s[1] || s[0] < 0 || (!partition.is_none() && part <= 0))
         unsupported("central_pixel");
-    auto ptr = n.attr("ascontiguousarray")(graph.attr("indptr"), "i"),
-         idx = n.attr("ascontiguousarray")(graph.attr("indices"), "i");
-    auto weights = n.attr("ascontiguousarray")(graph.attr("data"), "d");
-    auto totals = core().attr("graph_rag_central")(ptr, idx, weights);
-    if (nb::len(ptr) != size_t(s[0] + 1))
+    auto ptr = csr_indices(graph.attr("indptr")), idx = csr_indices(graph.attr("indices"));
+    auto weights = b::as_c_array<double>(csr_array(graph.attr("data")));
+    const auto count = static_cast<std::size_t>(s[0]);
+    if (nb::len(ptr) != count + 1)
         throw nb::value_error("invalid CSR graph shape");
-    if (!nb::len(totals))
-        totals = weighted_distance_sums(ptr, idx, weights, s[0]);
+    Obj totals = core().attr("graph_rag_central")(ptr, idx, weights, true);
+    const auto splits = part ? std::max<std::size_t>(2, count / static_cast<std::size_t>(part)) : 1;
+    const auto row_sums = b::as_c_array<double>(totals);
+    if (row_sums.ndim() != 1 || std::cmp_not_equal(row_sums.size(), count))
+        throw nb::value_error("invalid central_pixel row sums");
+    std::size_t overflowing = 0;
+    const double* values = row_sums.data();
+    for (std::size_t start = 0, p = 0; start < count; ++p) {
+        const auto stop = start + count / splits + (p < count % splits);
+        overflowing += std::find(values + start, values + stop, std::numeric_limits<double>::infinity())
+                       != values + stop;
+        start = stop;
+    }
+    for (std::size_t i = 0; i < overflowing; ++i) report_sum_overflow();
     auto nonzero = n.attr("flatnonzero")(totals);
     Obj center = nonzero[totals[nonzero].attr("argmin")()];
     if (!nodes.is_none())
@@ -428,20 +519,66 @@ Obj cut_threshold(Obj labels, RAG& rag, Obj threshold, bool inplace) {
     auto count = slots(prepared);
     auto result = checked(c.attr("graph_rag_apply_threshold")(rag.adj, rag.nodes, threshold, count, inplace),
                           "cut_threshold");
-    Obj assignments = result[1], map = np().attr("arange")(count, "dtype"_a = labels.attr("dtype"));
+    Obj assignments = result[1], dtype = labels.attr("dtype"), map;
     if (inplace)
         for (auto pair : result[0])
             rag.remove_edge(pair[0], pair[1]);
-    if (PyArray_Check(assignments.ptr()))
-        map[nb::ellipsis()] = assignments;
-    else
+    if (PyArray_Check(assignments.ptr())) {
+        const auto dt = b::as_array(labels).dtype();
+        const char kind = dt.kind();
+        if (kind == 'i' || kind == 'u') {
+            const auto arr = b::as_c_array<std::int64_t>(assignments);
+            std::int64_t lo = 0, hi = std::numeric_limits<std::int64_t>::max();
+            if (kind == 'i') {
+                const int bits = int(dt.itemsize()) * 8;
+                if (bits < 64) {
+                    lo = -(std::int64_t{1} << (bits - 1));
+                    hi = (std::int64_t{1} << (bits - 1)) - 1;
+                } else {
+                    lo = std::numeric_limits<std::int64_t>::min();
+                }
+            } else if (dt.itemsize() < 8) {
+                hi = (std::int64_t{1} << (int(dt.itemsize()) * 8)) - 1;
+            }
+            const auto* data = arr.data();
+            const std::size_t n = std::size_t(arr.size());
+            for (std::size_t i = 0; i < n; ++i) {
+                if (data[i] < lo || data[i] > hi) {
+                    PyErr_Format(PyExc_OverflowError,
+                                 "Python integer %lld out of bounds for label dtype",
+                                 static_cast<long long>(data[i]));
+                    throw nb::python_error();
+                }
+            }
+        }
+        map = assignments.attr("astype")(dtype, "copy"_a = false);
+    } else {
+        map = np().attr("arange")(count, "dtype"_a = dtype);
         for (auto pair : assignments)
             map[rag.nodes[pair[0]]["labels"]] = pair[1];
+    }
     return c.attr("graph_rag_gather")(prepared, map);
 }
-Obj eigenvector(Obj data, Obj rows, Obj offsets, int size, Obj, Obj) {
-    if (size > 4096)
-        unsupported("cut_normalized dense eigensolver");
+Obj eigenvector(Obj data, Obj rows, Obj offsets, int size, Obj, Obj start) {
+    if (size > 4096) {
+        const auto ptr = b::as_c_array<std::int32_t>(offsets), idx = b::as_c_array<std::int32_t>(rows);
+        const auto weights = b::as_c_array<double>(data), seed = b::as_c_array<double>(start);
+        if (ptr.ndim() != 1 || idx.ndim() != 1 || weights.ndim() != 1 || seed.ndim() != 1 ||
+            ptr.size() - 1 != size || seed.size() != size) throw nb::value_error("invalid RAG sparse eigensystem");
+        constexpr auto changed = "RAG eigenvector buffers changed during allocation";
+        const b::ValidatedView p(ptr, ptr.dtype(), changed), i(idx, idx.dtype(), changed);
+        const b::ValidatedView w(weights, weights.dtype(), changed), s(seed, seed.dtype(), changed);
+        b::array_t<double> vec(size);
+        const b::ValidatedView out(vec, vec.dtype(), changed, {.writeable = true});
+        const bool ok = b::ValidatedView::with_gil_released<
+            const std::int32_t, const std::int32_t, const double, const double, double>(
+            slimcv::graph_rag::sparse_cut_eigenvector, p, i, w, s, out);
+        if (!ok) {
+            PyErr_SetString(np().attr("linalg").attr("LinAlgError").ptr(), "sparse RAG eigensolver did not converge");
+            throw nb::python_error();
+        }
+        return vec;
+    }
     auto n = np();
     auto matrix = n.attr("zeros")(nb::make_tuple(size, size), "d");
     auto cols = n.attr("repeat")(n.attr("arange")(size), n.attr("diff")(offsets));
@@ -473,10 +610,17 @@ Obj merge_hierarchical(Obj labels, Obj rag, double threshold, bool copy, bool in
                                                                nb::none(), nb::none(), heapify, nb::none(),
                                                                nb::none(), copy)))
         unsupported("merge_hierarchical");
-    auto mapping = np().attr("arange")(slots(prepared));
-    int index = 0;
-    for (auto pair : rag.attr("nodes")("data"_a = true))
-        mapping[pair[1]["labels"]] = nb::int_(index++);
+    const auto count = slots(prepared);
+    Obj mapping = b::is_plain_rag(rag)
+        ? c.attr("graph_rag_merge_mapping")(rag.attr("_node"), count) : nb::none();
+    if (mapping.is_none()) {
+        mapping = np().attr("arange")(count);
+        Py_ssize_t index = 0;
+        for (auto pair : rag.attr("nodes")("data"_a = true))
+            mapping[pair[1]["labels"]] = nb::int_(index++);
+    } else {
+        mapping = mapping.attr("astype")(np().attr("int_"), "copy"_a = false);
+    }
     return c.attr("graph_rag_gather")(prepared, mapping);
 }
 } // namespace
@@ -600,7 +744,7 @@ void bind_graph_rag_api(nb::module_& sub) {
             [](RAG& g, Obj edges, Obj weight, nb::kwargs kw) { g.edges_from(edges, kw, weight); },
             "ebunch_to_add"_a, "weight"_a = "weight", "attr"_a)
         .def("_add_node_silent", &RAG::ensure)
-        .def("remove_node", &RAG::remove)
+        .def("remove_node", [](RAG& g, Obj n) { g.remove(n); })
         .def("remove_edge", &RAG::remove_edge)
         .def("remove_edges_from",
              [](RAG& g, Obj edges) {
@@ -608,7 +752,7 @@ void bind_graph_rag_api(nb::module_& sub) {
                      if (g.adj.contains(e[0]) && nb::cast<nb::dict>(g.adj[e[0]]).contains(e[1]))
                          g.remove_edge(e[0], e[1]);
              })
-        .def("copy", &RAG::copy)
+        .def("copy", &RAG::copy_python)
         .def("__deepcopy__",
              [](const RAG& g, Obj memo) {
                  auto dc = nb::module_::import_("copy").attr("deepcopy");
@@ -623,6 +767,10 @@ void bind_graph_rag_api(nb::module_& sub) {
         .def("next_id", [](RAG& g) { return g.max_id + nb::int_(1); })
         .def("merge_nodes", &RAG::merge, "src"_a, "dst"_a, "weight_func"_a = nb::none(), "in_place"_a = true,
              "extra_arguments"_a = nb::none(), "extra_keywords"_a = nb::none());
+    b::register_plain_rag(nb::type<RAG>(), [](nb::handle graph, nb::handle src, nb::handle dst, nb::handle weight) {
+        return nb::cast<RAG&>(graph).merge(nb::borrow<Obj>(src), nb::borrow<Obj>(dst),
+                                           nb::borrow<Obj>(weight), true, nb::none(), nb::none());
+    });
     sub.def("_eigenvector", &eigenvector);
     sub.def("rag_mean_color", &rag_mean_color, "image"_a, "labels"_a, "connectivity"_a = 2,
             "mode"_a = "distance", "sigma"_a = 255.);

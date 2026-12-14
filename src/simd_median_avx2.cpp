@@ -29,8 +29,31 @@ template<int N,int Phase,int K,class M> void network(typename M::V (&v)[N]) {
 template<int N,int K,class M,class T> void loads(const T* input,const std::size_t* offsets,typename M::V (&v)[N]) {
     if constexpr(K<N){v[K]=M::load(input+offsets[K]);loads<N,K+1,M>(input,offsets,v);}
 }
+template<class M> MEDIAN_INLINE typename M::V median9(typename M::V (&v)[9]) {
+    const auto ex=[&](int a,int b){
+        const auto lo=M::low(v[a],v[b]);
+        v[b]=M::high(v[a],v[b]);
+        v[a]=lo;
+    };
+    ex(0,7); ex(1,2); ex(3,5); ex(4,8);
+    ex(0,2); ex(1,5); ex(3,8); ex(4,7);
+    ex(0,3); ex(1,4); ex(2,8); ex(5,7);
+    ex(3,4); ex(5,6);
+    ex(2,5); ex(4,6);
+    ex(2,3); ex(4,5);
+    ex(3,4);
+    return v[4];
+}
 template<int N,class M,class T> std::size_t sort(const T* input,T* output,std::size_t n,const std::size_t* offsets,std::size_t rank) {
-    std::size_t i=0;for(;i+4<=n;i+=4){typename M::V v[N];loads<N,0,M>(input+i,offsets,v);network<N,0,0,M>(v);M::save(output+i,v[rank]);}return i;
+    std::size_t i=0;
+    if constexpr(N==9) {
+        if(rank==4) {
+            for(;i+4<=n;i+=4){typename M::V v[9];loads<9,0,M>(input+i,offsets,v);M::save(output+i,median9<M>(v));}
+            return i;
+        }
+    }
+    for(;i+4<=n;i+=4){typename M::V v[N];loads<N,0,M>(input+i,offsets,v);network<N,0,0,M>(v);M::save(output+i,v[rank]);}
+    return i;
 }
 template<int N,int Width,int Distance,int I,class M> MEDIAN_INLINE void bitonic(typename M::V (&v)[N]) {
     if constexpr(Width<=N) {

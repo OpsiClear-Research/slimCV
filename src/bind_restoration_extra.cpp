@@ -1,15 +1,15 @@
 #include "slimcv/runtime.hpp"
-#include <slimcv/restoration_extra.hpp>
-#include <slimcv/tv_denoise.hpp>
 #include <slimcv/tv_bregman.hpp>
+#include "execution.hpp"
+#include "tv_denoise_internal.hpp"
 #include "bind_array_storage.hpp"
 #include "bind_helpers.hpp"
+#include "bind_restoration_extra.hpp"
 
 #include "bind_numpy.hpp"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/array.h>
-#include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/complex.h>
 #include <algorithm>
 #include <array>
@@ -17,10 +17,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <new>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -39,10 +39,6 @@ template<class T>
 void restoration_replace_phase(const T*, std::size_t, std::size_t,
                                std::array<std::size_t, 2>, std::size_t, T*);
 
-namespace detail {
-const char* tv_denoise_try_finite_reuse_into(const TvConstView&, const TvDenoiseWorkspace&,
-    const TvDenoiseParameters&, TvDenoiseResult&);
-}
 }
 
 namespace nb = nanobind;
@@ -127,7 +123,8 @@ void report_roll_add_errors(int errors) {
     lhs.attr("__iadd__")(rhs);
 }
 
-using Phase = std::array<std::size_t, 2>;
+using Phase = slimcv::bindings::RestorationPhase;
+using slimcv::bindings::RestorationBatchScratch;
 
 std::size_t phase_extent(std::size_t extent, std::size_t offset, std::size_t stride) {
     return offset < extent ? 1 + (extent - 1 - offset) / stride : 0;
@@ -153,48 +150,85 @@ void visit_phase(const RestorationShape& shape, Phase phase, std::size_t stride,
     }
 }
 
-template<class T, class Denoise>
-bool denoise_batch(const T* input, const T* interp, const RestorationShape& shape,
-                   const std::vector<Phase>& jobs, std::size_t stride, T* shifted, T* output,
-                   bool masked, bool compact, bool compact_interp, Denoise denoise) {
-    using namespace slimcv;
-    const auto height = shape[0], width = shape[1], size = height * width;
-    if (masked) {
-        std::copy_n(input, size, shifted);
-        if (!compact && jobs.size() == 1) std::fill_n(output, size, T(0));
+template<class T>
+T* batch_storage(RestorationBatchScratch& scratch, std::size_t elements) {
+    const auto bytes = elements * sizeof(T);
+    if (scratch.capacity < bytes) {
+        scratch.storage.reset(new std::byte[bytes]);
+        scratch.capacity = bytes;
     }
-    RestorationShape shift(2);
-    bool add = false;
+    return reinterpret_cast<T*>(scratch.storage.get());
+}
+
+template<class T, class Denoise>
+bool masked_jobs(const T* input, const T* interp, const RestorationShape& shape,
+                 std::span<const Phase> jobs, std::size_t stride, T* shifted, T* output,
+                 bool compact, bool compact_interp, Denoise denoise) {
+    const auto height = shape[0], width = shape[1], size = height * width;
+    if (stride != 1) std::copy_n(input, size, shifted);
     for (const auto& job : jobs) {
-        const auto [y, x] = job;
         if (interp) {
             visit_phase(shape, job, stride, [&](auto i, auto j) {
                 shifted[i] = interp[compact_interp ? j : i];
             });
-        } else if (masked) {
-            restoration_replace_phase(input, height, width, job, stride, shifted);
-        } else if (y || x) {
-            shift[0] = y;
-            shift[1] = x;
-            restoration_roll(input, shape, shift, shifted, false);
-        }
-        const auto* denoised = denoise(masked || y || x ? shifted : input);
-        if (!denoised) return false;
-        if (masked) {
-            visit_phase(shape, job, stride, [&](auto i, auto j) {
-                output[compact ? j : i] = denoised[i];
-                shifted[i] = input[i];
-            });
-        } else if (y || x) {
-            shift[0] = y ? height - y : 0;
-            shift[1] = x ? width - x : 0;
-            restoration_roll(denoised, shape, shift, output, add);
-        } else if (add) {
-            std::transform(denoised, denoised + size, output, output, std::plus<T>());
         } else {
-            std::copy_n(denoised, size, output);
+            slimcv::restoration_replace_phase(input, height, width, job, stride, shifted);
         }
-        add = true;
+        const auto* denoised = denoise(shifted);
+        if (!denoised) return false;
+        const bool restore = &job != &jobs.back();
+        visit_phase(shape, job, stride, [&](auto i, auto j) {
+            output[compact ? j : i] = denoised[i];
+            if (restore) shifted[i] = input[i];
+        });
+    }
+    return true;
+}
+
+// Only exact, stateless native solvers reach this loop. Repeated reduced
+// offsets may share a solve, but each addition must occur in product order.
+template<class T, class Denoise>
+bool cycle_jobs(const T* input, const RestorationShape& shape, const std::vector<Phase>& jobs,
+                T* storage, std::size_t slot_size, T* output, int team, Denoise denoise) {
+    struct Slot {
+        RestorationShape shift = RestorationShape(2);
+        std::size_t first, end;
+        const T* result;
+    };
+    std::vector<Slot> slots(static_cast<std::size_t>(team));
+    for (std::size_t next = 0; next < jobs.size();) {
+        std::size_t count = 0;
+        while (count < slots.size() && next < jobs.size()) {
+            auto& slot = slots[count++];
+            slot.first = next;
+            slot.shift[0] = jobs[next][0];
+            slot.shift[1] = jobs[next][1];
+            do { ++next; } while (next < jobs.size() && jobs[next] == jobs[slot.first]);
+            slot.end = next;
+        }
+        slimcv::detail::partition(count, int(count), [&](auto begin, auto end, auto) {
+            for (auto k = begin; k < end; ++k) {
+                auto& slot = slots[k];
+                const bool shifted = slot.shift[0] || slot.shift[1];
+                const T* source = input;
+                if (shifted) {
+                    auto* buffer = storage + k * slot_size;
+                    slimcv::restoration_roll(input, shape, slot.shift, buffer, false);
+                    source = buffer;
+                    for (std::size_t d = 0; d < 2; ++d)
+                        if (slot.shift[d]) slot.shift[d] = shape[d] - slot.shift[d];
+                }
+                T* direct = !shifted && slot.end == 1 ? output : nullptr;
+                slot.result = denoise(source, k, direct);
+            }
+        });
+        for (std::size_t k = 0; k < count; ++k) {
+            const auto& slot = slots[k];
+            if (!slot.result) return false;
+            if (slot.result != output)
+                for (auto j = slot.first; j < slot.end; ++j)
+                    slimcv::restoration_roll(slot.result, shape, slot.shift, output, j != 0);
+        }
     }
     return true;
 }
@@ -203,62 +237,71 @@ template<class T>
 bool tv_batch(const T* input, const T* interp, const RestorationShape& shape,
               const std::vector<Phase>& jobs, std::size_t stride,
               const slimcv::TvDenoiseParameters& parameters, T* output,
-              bool masked, bool compact, bool compact_interp) {
+              bool masked, bool compact, bool compact_interp, RestorationBatchScratch& scratch) {
     using namespace slimcv;
-    const auto size = shape[0] * shape[1];
+    const auto height = shape[0], width = shape[1], size = height * width;
     const auto type = std::is_same_v<T, float> ? TvScalarType::float32 : TvScalarType::float64;
-    const std::vector<std::ptrdiff_t> strides{std::ptrdiff_t(shape[1] * sizeof(T)), sizeof(T)};
-    if (size > std::numeric_limits<std::size_t>::max() / sizeof(T) / 9)
+    if (!detail::tv_batch_eligible({input, type, shape, {std::ptrdiff_t(width * sizeof(T)), sizeof(T)}},
+                                   parameters)) return false;
+    if (interp) {
+        const auto count = compact_interp
+            ? phase_extent(height, jobs.front()[0], stride) * phase_extent(width, jobs.front()[1], stride)
+            : size;
+        for (std::size_t i = 0; i < count; ++i)
+            if (!(std::abs(interp[i]) <= T(1048576))) return false;
+    }
+#ifdef _OPENMP
+    const auto workers = std::size_t(detail::worker_limit());
+#else
+    constexpr std::size_t workers = 1;
+#endif
+    auto team = std::min(workers, jobs.size());
+    if (!masked && team > 1) {
+        std::size_t runs = 1;
+        for (std::size_t i = 1; i < jobs.size() && runs < team; ++i)
+            runs += jobs[i] != jobs[i - 1];
+        team = runs;
+    }
+    const int inner = team == 1 && size >= detail::parallel_min ? int(workers) : 1;
+    // One shifted input, four solver planes and one result per active job.
+    if (size > std::numeric_limits<std::size_t>::max() / sizeof(T) / 6 / team)
         throw std::bad_array_new_length();
-    const std::unique_ptr<T[]> scratch(new T[9 * size]);
-    auto* shifted = scratch.get();
-    auto* p = shifted + size;
-    auto* g = p + 2 * size;
-    auto* d = g + 2 * size;
-    auto* out = d + size;
-    auto* squared = out + size;
-    auto* norm = squared + size;
-    const TvDenoiseWorkspace workspace{
-        {p, type, shape}, {g, type, shape}, {d, type, shape, strides},
-        {out, type, shape, strides}, {squared, type, shape, strides},
-        {norm, type, shape, strides}, {p, type, shape}, {g, type, shape},
-        {out, type, shape, strides}, {norm, type, shape, strides}};
-    TvConstView source{input, type, shape, strides};
-    return denoise_batch(input, interp, shape, jobs, stride, shifted, output,
-                         masked, compact, compact_interp,
-                         [&](const T* values) -> const T* {
-        source.data = values;
-        TvDenoiseResult result{};
-        if (detail::tv_denoise_try_finite_reuse_into(source, workspace, parameters, result))
-            return nullptr;
-        return result.input_alias ? values : out;
+    const auto slot_size = 6 * size;
+    T* storage = batch_storage<T>(scratch, slot_size * team);
+    const auto solve = [&](const T* values, std::size_t slot, T* direct) {
+        auto* work = storage + slot_size * slot + size;
+        return detail::tv_chambolle_batch_2d(values, height, width, work,
+            direct ? direct : work + 4 * size, parameters, inner);
+    };
+    if (!masked)
+        return cycle_jobs(input, shape, jobs, storage, slot_size, output, int(team), solve);
+    detail::partition(jobs.size(), int(team), [&](auto begin, auto end, auto slot) {
+        masked_jobs(input, interp, shape, std::span<const Phase>(jobs).subspan(begin, end - begin),
+                    stride, storage + slot_size * slot, output, compact, compact_interp,
+                    [&](const T* values) { return solve(values, slot, nullptr); });
     });
+    return true;
 }
 
 template<class T>
 bool bregman_batch(const T* input, const T* interp, const RestorationShape& shape,
                    const std::vector<Phase>& jobs, std::size_t stride,
                    slimcv::TvBregmanParameters parameters, T* output,
-                   bool masked, bool compact, bool compact_interp) {
+                   bool masked, bool compact, bool compact_interp, RestorationBatchScratch& scratch) {
     using namespace slimcv;
     const auto height = shape[0], width = shape[1], size = height * width;
     if (height < 2 || width < 2) return false;
-    const auto limit = std::numeric_limits<std::size_t>::max() / sizeof(T) / 5;
+    const auto limit = std::numeric_limits<std::size_t>::max() / sizeof(T) / 7;
     if (height + 2 > limit / (width + 2)) throw std::bad_array_new_length();
     const auto padded = (height + 2) * (width + 2);
-    const std::unique_ptr<T[]> scratch(new T[5 * padded]);
-    const std::unique_ptr<T[]> images(new T[2 * size]);
-    auto* shifted = images.get();
-    auto* denoised = shifted + size;
-    auto* out = scratch.get();
+    auto* shifted = batch_storage<T>(scratch, 5 * padded + 2 * size);
+    auto* out = shifted + 2 * size;
     const TvBregmanWorkspace workspace{
         {out, padded}, {out + padded, padded}, {out + 2 * padded, padded},
         {out + 3 * padded, padded}, {out + 4 * padded, padded}};
     const auto type = std::is_same_v<T, float> ? TvBregmanType::float32 : TvBregmanType::float64;
-    parameters.weight = T(parameters.weight);
-    return denoise_batch(input, interp, shape, jobs, stride, shifted, output,
-                         masked, compact, compact_interp,
-                         [&](const T* values) -> const T* {
+    const auto solve = [&](const T* values, std::size_t, T* direct) -> const T* {
+        auto* denoised = direct ? direct : shifted + size;
         std::fill_n(out, padded, T(0));
         // The native solver rejects an unsupported input before writing.
         try {
@@ -276,9 +319,177 @@ bool bregman_batch(const T* input, const T* interp, const RestorationShape& shap
             }
         }
         return denoised;
-    });
+    };
+    if (!masked)
+        return cycle_jobs(input, shape, jobs, shifted, 0, output, 1, solve);
+    return masked_jobs(input, interp, shape, jobs, stride, shifted, output, compact, compact_interp,
+                       [&](const T* values) { return solve(values, 0, nullptr); });
 }
 } // namespace
+namespace slimcv::bindings {
+nb::object restoration_denoise_batch_impl(
+    const array& image, const nb::object& interpolation,
+    std::vector<std::array<std::size_t, 2>> jobs, std::size_t stride,
+    bool masked, bool compact, bool bregman, double weight, double eps,
+    int iterations, bool profile_or_isotropic, std::size_t buffer_elements,
+    RestorationBatchScratch* reusable) {
+    using namespace slimcv;
+    const auto shape = shape_of(image);
+    if (shape.size() != 2 || !stride || stride > 64 || iterations < 1 ||
+        std::max(shape[0], shape[1]) > std::numeric_limits<std::size_t>::max() - stride)
+        throw nb::value_error("invalid restoration denoise batch");
+    auto output_shape = shape;
+    const bool partial = masked && !jobs.empty() && !compact && stride != 1;
+    if (masked && jobs.empty() && !compact) {
+        // An empty phase cannot contribute a pixel. Python callbacks, unlike
+        // these native jobs, must still see every phase.
+        const auto rows = std::min(stride, shape[0]), cols = std::min(stride, shape[1]);
+        jobs.reserve(rows * cols);
+        for (std::size_t row = 0; row < rows; ++row)
+            for (std::size_t col = 0; col < cols; ++col)
+                jobs.push_back({row, col});
+    } else if (masked && jobs.size() == 1) {
+        check_phase(shape, jobs.front(), stride);
+        if (compact) output_shape = phase_shape(shape, jobs.front(), stride);
+    } else if (masked || compact || jobs.empty()) {
+        throw nb::value_error("invalid restoration denoise jobs");
+    } else {
+        for (const auto& job : jobs)
+            if (job[0] >= shape[0] || job[1] >= shape[1])
+                throw nb::value_error("restoration denoise shift is not reduced");
+    }
+    const bool has_interp = !interpolation.is_none();
+    const auto interp = has_interp ? slimcv::bindings::cast_array(interpolation) : nb::steal<slimcv::bindings::array>(nullptr);
+    const bool compact_interp = has_interp && !shapes_equal(image, interp);
+    if (has_interp && (!masked || (compact_interp && (!compact || shape_of(interp) != output_shape))))
+        throw nb::value_error("restoration denoise interpolation shape mismatch");
+    const auto profile = profile_or_isotropic ? TvReductionProfile::numpy_254_aligned_contiguous
+                                              : TvReductionProfile::numpy_1244_buffered;
+    const TvDenoiseParameters tv{weight, eps, std::size_t(iterations),
+                                 {profile, buffer_elements}};
+    const TvBregmanParameters bg{weight, iterations, eps, profile_or_isotropic};
+    return real_dispatch(image, [&]<class T>(const T* input) -> nb::object {
+        const auto* values = has_interp ? dense<T>(interp) : nullptr;
+        slimcv::bindings::array_t<T> output(numpy_shape(output_shape));
+        input = revalidate_dense<T>(image, shape,
+            "restoration denoise image changed during allocation");
+        if (has_interp) {
+            values = revalidate_dense<T>(interp, compact_interp ? output_shape : shape,
+                "restoration denoise interpolation changed during allocation");
+        }
+        auto* out = output.mutable_data();
+        bool success;
+        {
+            nb::gil_scoped_release release;
+            RestorationBatchScratch local;
+            auto& scratch = reusable ? *reusable : local;
+            if (partial) std::fill_n(out, shape[0] * shape[1], T(0));
+            success = bregman
+                ? bregman_batch(input, values, shape, jobs, stride, bg, out, masked, compact, compact_interp, scratch)
+                : tv_batch(input, values, shape, jobs, stride, tv, out, masked, compact, compact_interp, scratch);
+        }
+        if (!success) return nb::none();
+        return output;
+    });
+}
+
+array restoration_phase_input(const array& image, const array& interp, Phase phase, std::size_t stride) {
+    const auto shape = shape_of(image);
+    check_phase(shape, phase, stride);
+    const bool compact = !shapes_equal(image, interp);
+    const auto compact_shape = compact ? phase_shape(shape, phase, stride) : RestorationShape{};
+    if (compact && shape_of(interp) != compact_shape)
+        throw nb::value_error("restoration interpolation shape mismatch");
+    const auto size = std::size_t(image.size());
+    return real_dispatch(image, [&]<class T>(const T* input) -> array {
+        const auto* interpolated = dense<T>(interp);
+        array_t<T> output(std::array<Py_ssize_t, 2>{Py_ssize_t(shape[0]), Py_ssize_t(shape[1])});
+        input = revalidate_dense<T>(image, shape, "restoration phase input changed during allocation");
+        interpolated = revalidate_dense<T>(interp, compact ? compact_shape : shape,
+            "restoration phase interpolation changed during allocation");
+        auto* out = output.mutable_data();
+        {
+            nb::gil_scoped_release release;
+            if (stride == 1) {
+                std::copy_n(interpolated, size, out);
+            } else {
+                std::copy_n(input, size, out);
+                visit_phase(shape, phase, stride, [&](auto i, auto j) {
+                    out[i] = interpolated[compact ? j : i];
+                });
+            }
+        }
+        return output;
+    });
+}
+
+void restoration_phase_store(const array& denoised, array& output, Phase phase,
+                             std::size_t stride, bool compact) {
+    const auto shape = shape_of(denoised);
+    check_phase(shape, phase, stride);
+    if (compact ? shape_of(output) != phase_shape(shape, phase, stride) : !shapes_equal(denoised, output))
+        throw nb::value_error("invalid restoration mask destination");
+    real_dispatch(denoised, [&]<class T>(const T* input) {
+        dense<T>(output);
+        if (!output.writeable() || spans_overlap(denoised, output))
+            throw nb::value_error("invalid restoration mask destination");
+        auto* out = static_cast<T*>(output.mutable_data());
+        nb::gil_scoped_release release;
+        visit_phase(shape, phase, stride, [&](auto i, auto j) { out[compact ? j : i] = input[i]; });
+    });
+}
+
+array restoration_roll_array(const array& input, const RestorationShape& shape,
+                             const RestorationShape& shift, nb::handle accumulator) {
+    return real_dispatch(input, [&]<class T>(const T* source) -> array {
+        const bool add = !accumulator.is_none();
+        auto output = add ? cast_array(accumulator) : array(dtype::of<T>(), numpy_shape(shape));
+        if (add) {
+            dense<T>(output);
+            if (!output.owndata() || !output.writeable() || !shapes_equal(input, output))
+                throw nb::value_error("restoration roll requires an owning writable accumulator");
+        }
+        source = revalidate_dense<T>(input, shape, "restoration roll input changed during allocation");
+        if (add && spans_overlap(input, output))
+            throw nb::value_error("restoration roll buffers overlap");
+        auto* out = static_cast<T*>(output.mutable_data());
+        int errors = 0;
+        bool rolled = false;
+        {
+            nb::gil_scoped_release release;
+            if (!add) {
+                slimcv::restoration_roll(source, shape, shift, out, false);
+                rolled = true;
+            } else {
+                std::fenv_t original;
+                if (std::feholdexcept(&original) == 0) {
+                    try {
+                        slimcv::restoration_roll(source, shape, shift, out, true);
+                    } catch (...) {
+                        std::fesetenv(&original);
+                        throw;
+                    }
+                    errors = std::fetestexcept(FE_OVERFLOW | FE_INVALID);
+                    std::fesetenv(&original);
+                    rolled = true;
+                }
+            }
+        }
+        if (!rolled) {
+            array_t<T> aligned(numpy_shape(shape));
+            source = revalidate_dense<T>(input, shape, "restoration roll input changed during allocation");
+            auto* dst = aligned.mutable_data();
+            {
+                nb::gil_scoped_release release;
+                slimcv::restoration_roll(source, shape, shift, dst, false);
+            }
+            output.attr("__iadd__")(aligned);
+        }
+        report_roll_add_errors<T>(errors);
+        return output;
+    });
+}
+} // namespace slimcv::bindings
 
 void bind_restoration_extra(nb::module_& module) {
     module.def("restoration_extra_transfer", [](const slimcv::bindings::array& input, const RestorationShape& shape) {
@@ -429,107 +640,15 @@ void bind_restoration_extra(nb::module_& module) {
         const nb::object& interpolation, std::vector<Phase> jobs, std::size_t stride, bool masked, bool compact,
         bool bregman, double weight, double eps, int iterations,
         bool profile_or_isotropic, std::size_t buffer_elements) -> nb::object {
-        using namespace slimcv;
-        const auto shape = shape_of(image);
-        if (shape.size() != 2 || !stride || stride > 64 || iterations < 1 ||
-            std::max(shape[0], shape[1]) > std::numeric_limits<std::size_t>::max() - stride)
-            throw nb::value_error("invalid restoration denoise batch");
-        auto output_shape = shape;
-        if (masked && jobs.empty() && !compact) {
-            jobs.reserve(stride * stride);
-            for (std::size_t row = 0; row < stride; ++row)
-                for (std::size_t col = 0; col < stride; ++col)
-                    jobs.push_back({row, col});
-        } else if (masked && jobs.size() == 1) {
-            check_phase(shape, jobs.front(), stride);
-            if (compact) output_shape = phase_shape(shape, jobs.front(), stride);
-        } else if (masked || compact || jobs.empty()) {
-            throw nb::value_error("invalid restoration denoise jobs");
-        } else {
-            for (const auto& job : jobs)
-                if (job[0] >= shape[0] || job[1] >= shape[1])
-                    throw nb::value_error("restoration denoise shift is not reduced");
-        }
-        const bool has_interp = !interpolation.is_none();
-        const auto interp = has_interp ? slimcv::bindings::cast_array(interpolation) : nb::steal<slimcv::bindings::array>(nullptr);
-        const bool compact_interp = has_interp && !shapes_equal(image, interp);
-        if (has_interp && (!masked || (compact_interp && (!compact || shape_of(interp) != output_shape))))
-            throw nb::value_error("restoration denoise interpolation shape mismatch");
-        const auto profile = profile_or_isotropic ? TvReductionProfile::numpy_254_aligned_contiguous
-                                                  : TvReductionProfile::numpy_1244_buffered;
-        const TvDenoiseParameters tv{weight, eps, std::size_t(iterations),
-                                     {profile, buffer_elements}};
-        const TvBregmanParameters bg{weight, iterations, eps, profile_or_isotropic};
-        return real_dispatch(image, [&]<class T>(const T* input) -> nb::object {
-            const auto* values = has_interp ? dense<T>(interp) : nullptr;
-            slimcv::bindings::array_t<T> output(numpy_shape(output_shape));
-            input = revalidate_dense<T>(image, shape,
-                "restoration denoise image changed during allocation");
-            if (has_interp) {
-                values = revalidate_dense<T>(interp, compact_interp ? output_shape : shape,
-                    "restoration denoise interpolation changed during allocation");
-            }
-            auto* out = output.mutable_data();
-            bool success;
-            {
-                nb::gil_scoped_release release;
-                success = bregman
-                    ? bregman_batch(input, values, shape, jobs, stride, bg, out, masked, compact, compact_interp)
-                    : tv_batch(input, values, shape, jobs, stride, tv, out, masked, compact, compact_interp);
-            }
-            if (!success) return nb::none();
-            return output;
-        });
+        return slimcv::bindings::restoration_denoise_batch_impl(
+            image, interpolation, std::move(jobs), stride, masked, compact, bregman,
+            weight, eps, iterations, profile_or_isotropic, buffer_elements, nullptr);
     }, nb::arg("image").noconvert(), nb::arg("interpolation").none(), nb::arg("jobs"), nb::arg("stride"), nb::arg("masked"),
        nb::arg("compact"), nb::arg("bregman"), nb::arg("weight"), nb::arg("eps"),
        nb::arg("iterations"), nb::arg("profile_or_isotropic"), nb::arg("buffer_elements"));
 
-    module.def("restoration_extra_phase_input", [](const slimcv::bindings::array& image, const slimcv::bindings::array& interp,
-                                                    Phase phase, std::size_t stride) {
-        const auto shape = shape_of(image);
-        check_phase(shape, phase, stride);
-        const bool compact_interp = !shapes_equal(image, interp);
-        const auto expected_interp = compact_interp ? phase_shape(shape, phase, stride) : shape;
-        if (compact_interp && shape_of(interp) != expected_interp)
-            throw nb::value_error("restoration interpolation shape mismatch");
-        const auto size = std::size_t(image.size());
-        return real_dispatch(image, [&]<class T>(const T* input) -> slimcv::bindings::array {
-            const auto* interpolated = dense<T>(interp);
-            slimcv::bindings::array_t<T> output(numpy_shape(shape));
-            input = revalidate_dense<T>(image, shape,
-                "restoration phase input changed during allocation");
-            interpolated = revalidate_dense<T>(interp, expected_interp,
-                "restoration phase interpolation changed during allocation");
-            auto* out = output.mutable_data();
-            {
-                nb::gil_scoped_release release;
-                std::copy_n(input, size, out);
-                visit_phase(shape, phase, stride, [&](auto i, auto j) {
-                    out[i] = interpolated[compact_interp ? j : i];
-                });
-            }
-            return output;
-        });
-    });
-
-    module.def("restoration_extra_phase_store", [](const slimcv::bindings::array& denoised, slimcv::bindings::array& output,
-                                                    Phase phase, std::size_t stride, bool compact) {
-        const auto shape = shape_of(denoised);
-        check_phase(shape, phase, stride);
-        const auto expected = compact
-            ? phase_shape(shape, phase, stride)
-            : shape;
-        if (shape_of(output) != expected)
-            throw nb::value_error("invalid restoration mask destination");
-        real_dispatch(denoised, [&]<class T>(const T* input) {
-            dense<T>(output);
-            if (spans_overlap(denoised, output))
-                throw nb::value_error("invalid restoration mask destination");
-            auto* out = static_cast<T*>(output.mutable_data());
-            nb::gil_scoped_release release;
-            visit_phase(shape, phase, stride, [&](auto i, auto j) { out[compact ? j : i] = input[i]; });
-        });
-    });
+    module.def("restoration_extra_phase_input", &slimcv::bindings::restoration_phase_input);
+    module.def("restoration_extra_phase_store", &slimcv::bindings::restoration_phase_store);
 
     module.def("restoration_extra_squared_error", [](const slimcv::bindings::array& image, const slimcv::bindings::array& denoised,
         Phase phase, std::size_t stride, bool modern_mean) -> nb::object {
@@ -620,65 +739,17 @@ void bind_restoration_extra(nb::module_& module) {
 
     module.def("restoration_extra_roll", [](const slimcv::bindings::array& input, RestorationShape shift,
                                             const nb::object& accumulator, bool inverse) {
-        return real_dispatch(input, [&]<class T>(const T* source) -> slimcv::bindings::array {
-            const auto shape = shape_of(input);
-            if (inverse) {
-                if (shift.size() != shape.size())
-                    throw nb::value_error("restoration roll shift rank mismatch");
-                for (std::size_t axis = 0; axis < shape.size(); ++axis) {
-                    if (shift[axis] >= shape[axis])
-                        throw nb::value_error("restoration roll shift is not reduced");
-                    if (shift[axis]) shift[axis] = shape[axis] - shift[axis];
-                }
+        const auto shape = shape_of(input);
+        if (inverse) {
+            if (shift.size() != shape.size())
+                throw nb::value_error("restoration roll shift rank mismatch");
+            for (std::size_t axis = 0; axis < shape.size(); ++axis) {
+                if (shift[axis] >= shape[axis])
+                    throw nb::value_error("restoration roll shift is not reduced");
+                if (shift[axis]) shift[axis] = shape[axis] - shift[axis];
             }
-            const bool add = !accumulator.is_none();
-            auto output = add ? slimcv::bindings::cast_array(accumulator) : slimcv::bindings::array(slimcv::bindings::dtype::of<T>(), numpy_shape(shape));
-            if (add) {
-                dense<T>(output);
-                if (!output.owndata() || !output.writeable() || shape_of(output) != shape)
-                    throw nb::value_error("restoration roll requires an owning writable accumulator");
-            }
-            source = revalidate_dense<T>(input, shape,
-                "restoration roll input changed during allocation");
-            if (add && spans_overlap(input, output))
-                throw nb::value_error("restoration roll buffers overlap");
-            auto* out = static_cast<T*>(output.mutable_data());
-            int errors = 0;
-            bool rolled = false;
-            {
-                nb::gil_scoped_release release;
-                if (!add) {
-                    slimcv::restoration_roll(source, shape, shift, out, false);
-                    rolled = true;
-                } else {
-                    std::fenv_t original;
-                    if (std::feholdexcept(&original) == 0) {
-                        try {
-                            slimcv::restoration_roll(source, shape, shift, out, true);
-                        } catch (...) {
-                            std::fesetenv(&original);
-                            throw;
-                        }
-                        errors = std::fetestexcept(FE_OVERFLOW | FE_INVALID);
-                        std::fesetenv(&original);
-                        rolled = true;
-                    }
-                }
-            }
-            if (!rolled) {
-                slimcv::bindings::array_t<T> aligned(numpy_shape(shape));
-                source = revalidate_dense<T>(input, shape,
-                    "restoration roll input changed during allocation");
-                auto* dst = aligned.mutable_data();
-                {
-                    nb::gil_scoped_release release;
-                    slimcv::restoration_roll(source, shape, shift, dst, false);
-                }
-                output.attr("__iadd__")(aligned);
-            }
-            report_roll_add_errors<T>(errors);
-            return output;
-        });
+        }
+        return slimcv::bindings::restoration_roll_array(input, shape, shift, accumulator);
     }, nb::arg("input").noconvert(), nb::arg("shift"), nb::arg("accumulator") = nb::none(),
        nb::arg("inverse") = false);
 }

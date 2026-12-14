@@ -13,6 +13,7 @@
 #include <nanobind/stl/vector.h>
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <cmath>
 #include <numeric>
 #include <string_view>
@@ -229,7 +230,11 @@ constexpr StainMatrix stain_matrices[] = {
     {"hpx_from_rgb", {1.796248629320238, -1.3532430626886411, -0.5396001977732555, -0.40217098263123624, 1.3146414393882129, -0.19159601757688152, 0.49097939203162966, -0.2632254972363925, 1.817187791288268}},
     {"rgb_from_hpx", {0.644211, 0.716556, 0.266844, 0.175411, 0.972178, 0.154589, -0.14864819074800004, -0.05278056139499999, 0.5005959570419999}},
 };
-nb::module_ numpy() { return nb::module_::import_("numpy"); }
+PyObject* cached_numpy_module = nullptr;
+nb::module_ numpy() {
+    if (cached_numpy_module) return nb::borrow<nb::module_>(cached_numpy_module);
+    return nb::module_::import_("numpy");
+}
 
 array checked(nb::handle obj) {
     auto a = as_array(obj);
@@ -278,7 +283,10 @@ Py_ssize_t axis_argument(nb::handle axis) {
 }
 
 array move_axis(const array& a, Py_ssize_t from, Py_ssize_t to) {
-    if (from == to) return a;
+    const auto nd = a.ndim();
+    const auto f = from < 0 ? from + nd : from;
+    const auto t = to < 0 ? to + nd : to;
+    if (f == t && f >= 0 && f < nd) return a;
     return nb::cast<array>(numpy().attr("moveaxis")(a, from, to));
 }
 
@@ -347,13 +355,20 @@ nb::object grayscale(nb::object input, nb::object channel) {
 
 array expand(nb::handle image, nb::object alpha, int channels, Py_ssize_t axis) {
     auto a = checked(image);
-    auto np = numpy();
-    auto dt = dtype::from_args(np.attr("result_type")(a.dtype(), a.dtype()));
+    auto dt = a.dtype();
     if (has_object(dt)) throw nb::type_error("grayscale expansion requires fixed-size values");
-    a = cast_array(a, dt, dense_flags);
+    const bool native = is_native_byteorder(dt);
+    if (!native) {
+        dt = dtype::from_args(numpy().attr("result_type")(dt, dt));
+        if (has_object(dt)) throw nb::type_error("grayscale expansion requires fixed-size values");
+        a = cast_array(a, dt, dense_flags);
+    } else if (channels == 4 && !is_c_contiguous(a)) {
+        a = cast_array(a, dt, dense_flags);
+    }
     nb::object opacity = nb::none();
     array opa;
     if (channels == 4) {
+        auto np = numpy();
         if (alpha.is_none()) {
             const char kind = dt.kind();
             if (kind == 'b' || kind == 'f') alpha = nb::int_(1);
@@ -373,13 +388,48 @@ array expand(nb::handle image, nb::object alpha, int channels, Py_ssize_t axis) 
     }
     auto shape = dimensions(a); shape.push_back(channels);
     auto output = empty_c_array(dt, shape.data(), int(shape.size()));
-    std::ptrdiff_t offset = 0;
-    if (a.size() && dt.itemsize()) {
+    const auto bytes = dt.itemsize();
+    if (a.size() && bytes) {
         const void* alpha_data = channels == 4 ? opa.data() : nullptr;
-        auto bytes = dt.itemsize();
-        nb::gil_scoped_release release;
-        gray_expand_rows_into(a.data(), alpha_data, output.mutable_data(), 1, a.size(), bytes,
-                              channels, &offset, &offset, bytes, bytes);
+        if (channels == 4 || is_c_contiguous(a)) {
+            std::ptrdiff_t offset = 0;
+            nb::gil_scoped_release release;
+            gray_expand_rows_into(a.data(), alpha_data, output.mutable_data(), 1, a.size(), bytes,
+                                  channels, &offset, &offset, bytes, bytes);
+        } else if (a.ndim() <= 1) {
+            std::ptrdiff_t offset = 0;
+            const std::ptrdiff_t step = a.ndim() == 1 ? a.strides(0) : bytes;
+            nb::gil_scoped_release release;
+            gray_expand_rows_into(a.data(), nullptr, output.mutable_data(), 1, a.size(), bytes,
+                                  3, &offset, &offset, step, step);
+        } else {
+            const auto nd = a.ndim();
+            const std::size_t cols = std::size_t(a.shape(nd - 1));
+            const std::size_t rows = std::size_t(a.size()) / cols;
+            const std::ptrdiff_t step = a.strides(nd - 1);
+            std::vector<std::ptrdiff_t> offsets(rows);
+            if (nd == 2) {
+                const std::ptrdiff_t row_stride = a.strides(0);
+                for (std::size_t r = 0; r < rows; ++r) offsets[r] = std::ptrdiff_t(r) * row_stride;
+            } else {
+                std::vector<Py_ssize_t> coords(std::size_t(nd - 1), 0);
+                std::ptrdiff_t cur = 0;
+                for (std::size_t r = 0; r < rows; ++r) {
+                    offsets[r] = cur;
+                    for (Py_ssize_t d = nd - 2; d >= 0; --d) {
+                        if (++coords[std::size_t(d)] < a.shape(d)) {
+                            cur += a.strides(d);
+                            break;
+                        }
+                        coords[std::size_t(d)] = 0;
+                        cur -= (a.shape(d) - 1) * a.strides(d);
+                    }
+                }
+            }
+            nb::gil_scoped_release release;
+            gray_expand_rows_into(a.data(), nullptr, output.mutable_data(), rows, cols, bytes,
+                                  3, offsets.data(), offsets.data(), step, step);
+        }
     }
     return move_axis(output, -1, axis);
 }
@@ -407,15 +457,26 @@ array composite(nb::object input, nb::object background, nb::object channel) {
     return move_axis(output, -1, axis);
 }
 
-Triple whitepoint(const std::string& illuminant, const std::string& observer) {
-    auto uppercase = [](std::string s) {
-        for (char& c : s) if (c >= 'a' && c <= 'z') c -= 'a'-'A';
+bool ci_equal_upper(std::string_view input, const char* upper) {
+    std::size_t k = 0;
+    for (; k < input.size() && upper[k] != '\0'; ++k) {
+        char c = input[k];
+        if (c >= 'a' && c <= 'z') c = char(c - ('a' - 'A'));
+        if (c != upper[k]) return false;
+    }
+    return k == input.size() && upper[k] == '\0';
+}
+
+Triple whitepoint(std::string_view illuminant, std::string_view observer) {
+    for (const auto& w : white_points)
+        if (ci_equal_upper(illuminant, w.illuminant) && ci_equal_upper(observer, w.observer)) return w.xyz;
+    auto uppercase = [](std::string_view sv) {
+        std::string s(sv);
+        for (char& c : s) if (c >= 'a' && c <= 'z') c = char(c - ('a' - 'A'));
         return s;
     };
-    auto i = uppercase(illuminant), o = uppercase(observer);
-    for (const auto& w : white_points)
-        if (i == w.illuminant && o == w.observer) return w.xyz;
-    throw nb::value_error(("Unknown illuminant/observer combination (" + i + ", " + o + ")").c_str());
+    throw nb::value_error(("Unknown illuminant/observer combination (" + uppercase(illuminant) + ", " +
+                           uppercase(observer) + ")").c_str());
 }
 
 template<class T>
@@ -775,8 +836,43 @@ void bind_api_color(nb::module_& m) {
         }
         names.append(perceptual_names[i]);
     }
-    sub.def("xyz_tristimulus_values", [](const std::string& illuminant, const std::string& observer, nb::object dt) {
-        return numpy().attr("array")(nb::cast(whitepoint(illuminant, observer)), dt);
+    sub.def("xyz_tristimulus_values", [](nb::str illuminant, nb::str observer, nb::handle dt) -> nb::object {
+        auto to_sv = [](const nb::str& s) -> std::string_view {
+            Py_ssize_t len = 0;
+            const char* ptr = PyUnicode_AsUTF8AndSize(s.ptr(), &len);
+            if (!ptr) throw nb::python_error();
+            return {ptr, std::size_t(len)};
+        };
+        const auto xyz = whitepoint(to_sv(illuminant), to_sv(observer));
+        npy_intp dims[1] = {3};
+        if (dt.ptr() == reinterpret_cast<PyObject*>(&PyFloat_Type)) {
+            PyObject* out = PyArray_SimpleNew(1, dims, NPY_DOUBLE);
+            if (!out) throw nb::python_error();
+            std::memcpy(PyArray_DATA(reinterpret_cast<PyArrayObject*>(out)), xyz.data(), 3 * sizeof(double));
+            return nb::steal<nb::object>(out);
+        }
+        PyArray_Descr* descr = nullptr;
+        if (PyArray_DescrConverter(dt.ptr(), &descr) == NPY_SUCCEED && descr) {
+            const int tnum = numpy_detail::descr_typenum(descr);
+            const bool native_ord = is_native_byteorder(numpy_detail::descr_byteorder(descr));
+            Py_DECREF(descr);
+            if (native_ord && tnum == NPY_DOUBLE) {
+                PyObject* out = PyArray_SimpleNew(1, dims, NPY_DOUBLE);
+                if (!out) throw nb::python_error();
+                std::memcpy(PyArray_DATA(reinterpret_cast<PyArrayObject*>(out)), xyz.data(), 3 * sizeof(double));
+                return nb::steal<nb::object>(out);
+            }
+            if (native_ord && tnum == NPY_FLOAT) {
+                PyObject* out = PyArray_SimpleNew(1, dims, NPY_FLOAT);
+                if (!out) throw nb::python_error();
+                auto* p = static_cast<float*>(PyArray_DATA(reinterpret_cast<PyArrayObject*>(out)));
+                p[0] = float(xyz[0]); p[1] = float(xyz[1]); p[2] = float(xyz[2]);
+                return nb::steal<nb::object>(out);
+            }
+        } else {
+            PyErr_Clear();
+        }
+        return numpy().attr("array")(nb::cast(xyz), dt);
     }, nb::kw_only(), "illuminant"_a, "observer"_a, "dtype"_a=nb::borrow<nb::object>((PyObject*)&PyFloat_Type));
     for (auto& entry : stain_matrices) {
         auto mat = alloc_c_array<double>({3,3});
@@ -793,7 +889,11 @@ void bind_api_color(nb::module_& m) {
         }, nb::arg(combine ? "hed" : "rgb"), nb::kw_only(), "channel_axis"_a.none()=-1);
     }
     sub.def("convert_colorspace", &colorspace, "arr"_a, "fromspace"_a, "tospace"_a, nb::kw_only(), "channel_axis"_a.none()=-1);
-    auto np = numpy();
+    auto np = nb::module_::import_("numpy");
+    if (!cached_numpy_module) {
+        cached_numpy_module = np.ptr();
+        Py_AtExit([]() noexcept { cached_numpy_module = nullptr; });
+    }
     auto angle = np.attr("arctan2")(np.attr("full")(8, 0x1.3eb851eb851ecp+1), np.attr("full")(8, -0x1.892cd53d31f11p-10));
     Distances distance{m.attr("delta_e76"), m.attr("distance_metric"),
                        np.attr("lib").attr("NumpyVersion")(np.attr("__version__")) < nb::str("2.0.0"),

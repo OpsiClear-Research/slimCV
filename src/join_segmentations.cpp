@@ -1,9 +1,11 @@
 #include "slimcv/join_segmentations.hpp"
-#include "slimcv/component_consumers.hpp"
 #include "execution.hpp"
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
+#include <functional>
+#include <optional>
+#include <unordered_map>
 #include <stdexcept>
 #if defined(__SSE2__) && !defined(SLIMCV_JOIN_SCALAR)
 #include <emmintrin.h>
@@ -106,62 +108,162 @@ std::size_t count(const ComponentsView& view) {
     if(!view.data)throw std::invalid_argument("join source data is null");
     return n;
 }
-std::vector<std::uint64_t> words(const ComponentsView& view,JoinType type,std::size_t n) {
-    std::vector<std::uint64_t> out(n);const auto workers=detail::active_workers(n);
-    detail::partition(n,workers,[&](auto first,auto last,auto){
-        for(auto i=first;i<last;++i) {
-            auto index=i;std::ptrdiff_t offset=0;
-            for(auto axis=view.shape.size();axis-->0;){offset+=std::ptrdiff_t(index%view.shape[axis])*view.strides[axis];index/=view.shape[axis];}
-            out[i]=read(static_cast<const char*>(view.data)+offset,0,type);
+// Visit both logical C-order rows without making widened copies of either
+// image. The final signed byte strides can be negative or zero.
+template<class Visit>
+void visit_labels(const ComponentsView& left,JoinType lt,const ComponentsView& right,
+                  JoinType rt,std::size_t n,Visit visit) {
+    const auto rank=left.shape.size();
+    const auto width=rank?left.shape.back():1;
+    const auto sx=rank?left.strides.back():0,sy=rank?right.strides.back():0;
+    for(std::size_t base=0;base<n;base+=width) {
+        auto row=base/width;std::ptrdiff_t ox=0,oy=0;
+        for(auto d=rank?rank-1:0;d-->0;) {
+            const auto pos=static_cast<std::ptrdiff_t>(row%left.shape[d]);row/=left.shape[d];
+            ox+=pos*left.strides[d];oy+=pos*right.strides[d];
         }
-    });
-    if(type.is_signed && std::any_of(out.begin(),out.end(),[](auto x){return std::int64_t(x)<0;}))throw std::invalid_argument("Cannot relabel array that contains negative values.");
-    return out;
+        const auto* x=static_cast<const char*>(left.data)+ox;
+        const auto* y=static_cast<const char*>(right.data)+oy;
+        for(std::size_t i=0;i<width;++i)
+            visit(base+i,read(x+std::ptrdiff_t(i)*sx,0,lt),read(y+std::ptrdiff_t(i)*sy,0,rt));
+    }
 }
 JoinArray array(JoinType type,std::vector<std::size_t> shape,std::size_t n) {return {type,std::move(shape),std::vector<std::uint8_t>(n*type.bytes)};}
-struct Ranked {JoinArray array;std::vector<std::uint64_t> unique,ids;};
-Ranked rank(const std::vector<std::uint64_t>& input,JoinType type,const std::vector<std::size_t>& shape) {
-    auto unique=consumer_sorted_unique(input.data(),input.size());const bool zero=unique.front()==0;
-    const auto last=unique.size()-std::size_t(zero);unsigned required=1;
-    while(required<8 && last>(required==8 ? ~std::uint64_t(0) : (std::uint64_t(1)<<(required*8))-1))required*=2;
-    const auto limit=type.is_signed ? mask(type)>>1 : mask(type);
-    if(type.bytes<required || last>=limit)type={required,false};
-    auto values=array(type,{unique.size()},unique.size());std::vector<std::uint64_t> ids(unique.size());
-    for(std::size_t i=0;i<ids.size();++i){ids[i]=i+std::size_t(!zero);write(values.data.data(),i,type,ids[i]);}
-    auto out=array(type,shape,input.size());
-    consumer_map_into(input.data(),input.size(),unique.data(),values.data.data(),unique.size(),type.bytes,64,out.data.data());
-    return {std::move(out),std::move(unique),std::move(ids)};
+
+struct Ranks {
+    std::vector<std::uint64_t> keys;
+    std::vector<std::uint32_t> dense;
+    std::unordered_map<std::uint64_t,std::size_t> sparse;
+    std::size_t first=0;
+    bool identity=false;
+
+    Ranks(JoinType type,std::size_t n) {
+        if(type.bytes==1 || (type.bytes==2 && n>=4096))
+            dense.resize(std::size_t{1}<<(8*type.bytes));
+    }
+    void insert(std::uint64_t key,JoinType type) {
+        if(type.is_signed && std::int64_t(key)<0)
+            throw std::invalid_argument("Cannot relabel array that contains negative values.");
+        if(!dense.empty()) {
+            auto& slot=dense[static_cast<std::size_t>(key)];
+            if(slot)return;
+            slot=1;
+        } else if(!sparse.try_emplace(key,0).second)return;
+        keys.push_back(key);
+    }
+    JoinType finish(JoinType type) {
+        if(!std::is_sorted(keys.begin(),keys.end()))std::sort(keys.begin(),keys.end());
+        first=std::size_t(keys.front()!=0);
+        identity=keys.front()==first && keys.back()==first+keys.size()-1;
+        if(!identity)for(std::size_t i=0;i<keys.size();++i) {
+            if(dense.empty())sparse.at(keys[i])=first+i;
+            else dense[static_cast<std::size_t>(keys[i])]=static_cast<std::uint32_t>(first+i+1);
+        }
+        // With offset 1, nonnegative labels cannot gain width. At exactly
+        // the signed maximum relabel_sequential selects the unsigned dtype.
+        if(type.is_signed && first+keys.size()-1==(mask(type)>>1))type.is_signed=false;
+        return type;
+    }
+    std::uint64_t id(std::uint64_t key) const {
+        if(identity) {
+            if(key>=first && key<=keys.back())return key;
+            throw std::invalid_argument("join input changed during preparation");
+        }
+        if(dense.empty())return sparse.at(key);
+        const auto slot=dense[static_cast<std::size_t>(key)&(dense.size()-1)];
+        if(!slot)throw std::invalid_argument("join input changed during preparation");
+        return slot-1;
+    }
+    std::uint64_t original(std::uint64_t index,std::uint64_t index_mask) const {
+        // map_array casts the contiguous backward keys to the division dtype.
+        // If that narrows them, the last matching key wins.
+        const std::uint64_t last=first+keys.size()-1;
+        index&=index_mask;
+        if(index>last)return 0;
+        index+=(last-index)&~index_mask;
+        return index<first?0:keys[static_cast<std::size_t>(index-first)];
+    }
+};
+
+void check_plan(const JoinParameters& p) {
+    check(p.product_type);check(p.sum_type);check(p.division_type);
+    if(p.product_type.floating || p.sum_type.floating || p.division_type.floating)
+        throw std::invalid_argument("join SDK floating promotion is outside integer coverage");
 }
-JoinArray mapped(const JoinArray& indices,const Ranked& backward,JoinType original_type) {
-    const auto n=indices.data.size()/indices.type.bytes;std::vector<std::uint64_t> keys(n);
-    for(std::size_t i=0;i<n;++i)keys[i]=read(indices.data.data(),i,indices.type);
-    auto values=array(original_type,{backward.unique.size()},backward.unique.size());
-    for(std::size_t i=0;i<backward.unique.size();++i)write(values.data.data(),i,original_type,backward.unique[i]);
-    auto out=array(original_type,indices.shape,n);
-    consumer_map_into(keys.data(),n,backward.ids.data(),values.data.data(),backward.ids.size(),original_type.bytes,indices.type.bytes*8,out.data.data());return out;
+
+template<class Prepare,class Allocate>
+std::optional<JoinType> join_ranked(const ComponentsView& left,JoinType lt,
+    const ComponentsView& right,JoinType rt,std::size_t n,const Prepare& prepare,const Allocate& allocate) {
+    Ranks a(lt,n),b(rt,n);
+    visit_labels(left,lt,right,rt,n,[&](auto,auto x,auto y){a.insert(x,lt);b.insert(y,rt);});
+    const auto first_type=a.finish(lt),second_type=b.finish(rt);
+    JoinParameters p{};std::uint64_t factor;
+    if(!prepare(first_type,second_type,b.keys.back(),factor,p))return std::nullopt;
+    Ranks encoded(p.sum_type,n);
+    auto* joined=allocate(0,p.sum_type,n);
+    visit_labels(left,lt,right,rt,n,[&](auto i,auto x,auto y) {
+        const auto product=extend(factor*a.id(x),p.product_type);
+        const auto key=extend(product+b.id(y),p.sum_type);
+        encoded.insert(key,p.sum_type);
+        write(joined,i,p.sum_type,key);
+    });
+    const auto joined_type=encoded.finish(p.sum_type);
+    // The encoded image is already in the final allocation. Its rank has
+    // the same element width, even at the signed-to-unsigned cutoff.
+    if(!encoded.identity)detail::partition(n,detail::active_workers(n),[&](auto begin,auto end,auto) {
+        for(auto i=begin;i<end;++i)write(joined,i,joined_type,encoded.id(read(joined,i,p.sum_type)));
+    });
+    if(p.return_mapping) {
+        if(p.division_type.bytes<p.sum_type.bytes || (p.sum_type.bytes==p.division_type.bytes &&
+           !p.sum_type.is_signed && p.division_type.is_signed))
+            throw std::invalid_argument("join division promotion cannot narrow encoded dtype");
+        const auto size=encoded.keys.size();
+        const auto bits=mask(p.division_type);
+        auto* keys=allocate(1,joined_type,size);
+        for(std::size_t i=0;i<size;++i)write(keys,i,joined_type,encoded.first+i);
+        auto* first=allocate(2,lt,size);
+        for(std::size_t i=0;i<size;++i)write(first,i,lt,a.original(encoded.keys[i]/factor,bits));
+        auto* second=allocate(3,rt,size);
+        for(std::size_t i=0;i<size;++i)write(second,i,rt,b.original(encoded.keys[i]%factor,bits));
+    }
+    return joined_type;
 }
 } // namespace
+
+namespace detail {
+// Let the Python adapter choose NumPy's version-dependent scalar promotion
+// after ranking, and write into its owning ndarray allocations directly.
+std::optional<JoinType> join_segmentations_into(const ComponentsView& left,const ComponentsView& right,
+    const std::function<bool(JoinType,JoinType,std::uint64_t,std::uint64_t&,JoinParameters&)>& prepare,
+    const std::function<void*(unsigned,JoinType,std::size_t)>& allocate) {
+    if(left.shape!=right.shape)throw std::invalid_argument("Cannot join segmentations of different shape.");
+    const auto lt=source_type(left.type),rt=source_type(right.type);
+    const auto n=count(left);count(right);
+    return join_ranked(left,lt,right,rt,n,prepare,allocate);
+}
+}
+
 JoinResult join_segmentations(const ComponentsView& left,const ComponentsView& right,const JoinParameters& p) {
     if(left.shape!=right.shape)throw std::invalid_argument("Cannot join segmentations of different shape.");
     auto lt=source_type(left.type),rt=source_type(right.type);const auto n=count(left);count(right);
-    check(p.product_type);check(p.sum_type);check(p.division_type);
-    if(p.product_type.floating || p.sum_type.floating || p.division_type.floating)throw std::invalid_argument("join SDK floating promotion is outside integer coverage");
-    const auto a=words(left,lt,n),b=words(right,rt,n);auto first=rank(a,lt,left.shape),second=rank(b,rt,right.shape);
-    auto factor_type=rt;if(rt.bytes==1 && rt.is_signed)factor_type={2,true};
-    const auto factor=extend(*std::max_element(b.begin(),b.end())+1,factor_type);
-    if(!factor || (factor_type.is_signed && std::int64_t(factor)<=0))throw std::invalid_argument("join SDK nonpositive/overflowed original factor unsupported");
-    auto encoded=array(p.sum_type,left.shape,n);
-    join_encode(first.array.data.data(),first.array.type,second.array.data.data(),second.array.type,n,factor,p.product_type,p.sum_type,encoded.data.data());
-    std::vector<std::uint64_t> encoded_words(n);
-    for(std::size_t i=0;i<n;++i)encoded_words[i]=read(encoded.data.data(),i,encoded.type);
-    if(encoded.type.is_signed && std::any_of(encoded_words.begin(),encoded_words.end(),[](auto x){return std::int64_t(x)<0;}))throw std::invalid_argument("Cannot relabel array that contains negative values.");
-    auto result=rank(encoded_words,encoded.type,left.shape);JoinResult out{};out.joined=std::move(result.array);
-    if(!p.return_mapping)return out;
-    if(p.division_type.bytes<p.sum_type.bytes || (p.sum_type.bytes==p.division_type.bytes && !p.sum_type.is_signed && p.division_type.is_signed))throw std::invalid_argument("join division promotion cannot narrow encoded dtype");
-    out.has_mapping=true;const auto size=result.unique.size();out.keys=array(out.joined.type,{size},size);
-    auto labels=array(encoded.type,{size},size),q=array(p.division_type,{size},size),r=array(p.division_type,{size},size);
-    for(std::size_t i=0;i<size;++i){write(out.keys.data.data(),i,out.keys.type,result.ids[i]);write(labels.data.data(),i,encoded.type,result.unique[i]);}
-    join_divmod(labels.data.data(),labels.type,size,factor,p.division_type,q.data.data(),r.data.data());
-    out.first_values=mapped(q,first,lt);out.second_values=mapped(r,second,rt);return out;
+    check_plan(p);
+    JoinResult out{};
+    const auto prepare=[&](JoinType,JoinType,std::uint64_t maximum,std::uint64_t& factor,JoinParameters& plan) {
+        auto factor_type=rt;if(rt.bytes==1 && rt.is_signed)factor_type={2,true};
+        factor=extend(maximum+1,factor_type);
+        if(!factor || (factor_type.is_signed && std::int64_t(factor)<=0))
+            throw std::invalid_argument("join SDK nonpositive/overflowed original factor unsupported");
+        plan=p;
+        return true;
+    };
+    JoinArray* fields[]{&out.joined,&out.keys,&out.first_values,&out.second_values};
+    const auto allocate=[&](unsigned field,JoinType type,std::size_t size)->void* {
+        auto& result=*fields[field];
+        result=array(type,field==0?left.shape:std::vector<std::size_t>{size},size);
+        return result.data.data();
+    };
+    out.joined.type=*join_ranked(left,lt,right,rt,n,prepare,allocate);
+    out.has_mapping=p.return_mapping;
+    return out;
 }
 }

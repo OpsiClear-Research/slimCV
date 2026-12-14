@@ -3,6 +3,7 @@
 #ifdef SLIMCV_AVX2
 #include <immintrin.h>
 #include <limits>
+#include <cmath>
 
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -37,6 +38,17 @@ std::size_t apply_u8(const std::uint8_t* a, const std::uint8_t* b,
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), result);
     }
     return end;
+}
+
+template<class T>
+T blend_scalar(T x, T y, T wa, T wb, bool interpolate) {
+    if (x == y) return x;
+    if (std::signbit(x) != std::signbit(y) &&
+        (interpolate || (std::isfinite(x) && std::isfinite(y) &&
+         std::abs(x) > (std::numeric_limits<T>::max)() - std::abs(y)))) {
+        return x * wa + y * wb;
+    }
+    return x + (y - x) * wb;
 }
 
 }  // namespace
@@ -97,8 +109,12 @@ std::size_t blend_f32_avx2(const float* a, const float* b, float* out,
             weighted = _mm256_blendv_ps(value, safe, wide);
         }
         const auto result = _mm256_blendv_ps(weighted, x, equal);
-        // Let the scalar expression determine NaN payloads.
-        if (_mm256_movemask_ps(_mm256_cmp_ps(result, result, _CMP_UNORD_Q))) break;
+        // Let the scalar expression determine NaN payloads for this vector.
+        if (_mm256_movemask_ps(_mm256_cmp_ps(result, result, _CMP_UNORD_Q))) {
+            for (std::size_t lane = 0; lane < 8; ++lane)
+                out[i + lane] = blend_scalar(a[i + lane], b[i + lane], weight_a, weight_b, interpolate);
+            continue;
+        }
         _mm256_storeu_ps(out + i, result);
     }
     return i;
@@ -141,7 +157,11 @@ std::size_t blend_f64_avx2(const double* a, const double* b, double* out,
             weighted = _mm256_blendv_pd(value, safe, wide);
         }
         const auto result = _mm256_blendv_pd(weighted, x, equal);
-        if (_mm256_movemask_pd(_mm256_cmp_pd(result, result, _CMP_UNORD_Q))) break;
+        if (_mm256_movemask_pd(_mm256_cmp_pd(result, result, _CMP_UNORD_Q))) {
+            for (std::size_t lane = 0; lane < 4; ++lane)
+                out[i + lane] = blend_scalar(a[i + lane], b[i + lane], weight_a, weight_b, interpolate);
+            continue;
+        }
         _mm256_storeu_pd(out + i, result);
     }
     return i;

@@ -226,11 +226,19 @@ bool fit_ellipse(const double* points, std::size_t count, EllipseParameters& out
         const double y = (points[2 * i + 1] - norm.origin[1]) / norm.scale;
         const Triple quadratic{x * x, x * y, y * y}, linear{x, y, 1};
         for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) {
+            for (int c = r; c < 3; ++c) {
                 s1[r][c] += quadratic[r] * quadratic[c];
-                s2[r][c] += quadratic[r] * linear[c];
                 s3[r][c] += linear[r] * linear[c];
             }
+            for (int c = 0; c < 3; ++c) {
+                s2[r][c] += quadratic[r] * linear[c];
+            }
+        }
+    }
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < r; ++c) {
+            s1[r][c] = s1[c][r];
+            s3[r][c] = s3[c][r];
         }
     }
     Matrix inverse;

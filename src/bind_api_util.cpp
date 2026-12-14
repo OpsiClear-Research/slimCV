@@ -2,6 +2,7 @@
 #include "bind_pixel_type.hpp"
 #include "compare_images.hpp"
 #include "map_array.hpp"
+#include "execution.hpp"
 #include "slimcv/array_views.hpp"
 #include "slimcv/image.hpp"
 #include "slimcv/label_points.hpp"
@@ -361,42 +362,95 @@ nb::object slice_axes(nb::handle image, nb::handle slices, nb::handle axes, bool
     return sliced(a, result.plan, copy, "C");
 }
 
-nb::object invert(nb::handle image, bool signed_float) {
+nb::object invert(const nb::module_& np, nb::handle image, bool signed_float) {
     auto a = image_array(image);
-    const auto kind = a.dtype().kind();
-    if (!b::is_native_byteorder(a.dtype()) || kind == 'c') {
-        auto np = nb::module_::import_("numpy");
+    const auto dt = a.dtype();
+    const auto kind = dt.kind();
+    if (!b::is_native_byteorder(dt) || kind == 'c') {
         if (kind == 'f' || kind == 'c')
-            return signed_float ? np.attr("negative")(a) : np.attr("subtract")(1, a, "dtype"_a = a.dtype());
+            return signed_float ? np.attr("negative")(a) : np.attr("subtract")(1, a, "dtype"_a = dt);
         if (kind == 'u' || kind == 'i')
-            return np.attr("subtract")(kind == 'u' ? nb::object(limits(a.dtype(), false)[1])
-                                                   : nb::object(nb::int_(-1)),
-                                       a, "dtype"_a = a.dtype());
+            return np.attr("subtract")(kind == 'u' ? nb::object(limits(dt, false)[1]) : nb::object(nb::int_(-1)),
+                                       a, "dtype"_a = dt);
         throw nb::type_error("invert requires a numeric image");
     }
-    auto run = [&]<class T>() -> nb::object {
-        auto input = b::as_c_array<T>(a);
-        auto out = b::alloc_c_array<T>(shape(a));
-        if (a.size()) {
-            nb::gil_scoped_release release;
-            invert_into(input.data(), out.mutable_data(), 1, input.size(), signed_float);
+    auto alloc_like = [&](int typenum) -> array {
+        PyObject* raw = PyArray_SimpleNew(PyArray_NDIM(a.array_ptr()), PyArray_DIMS(a.array_ptr()), typenum);
+        if (!raw) throw nb::python_error();
+        return nb::steal<array>(raw);
+    };
+    if (kind == 'u' || kind == 'i') {
+        auto out = alloc_like(dt.num());
+        const auto nbytes = static_cast<std::size_t>(out.nbytes());
+        if (nbytes) {
+            const void* in_ptr = nullptr;
+            if (b::is_c_contiguous(a)) {
+                in_ptr = a.data();
+            } else {
+                if (PyArray_CopyInto(out.array_ptr(), a.array_ptr()) < 0) throw nb::python_error();
+                in_ptr = out.data();
+            }
+            const auto* src = static_cast<const std::uint8_t*>(in_ptr);
+            auto* dst = static_cast<std::uint8_t*>(out.mutable_data());
+            constexpr auto limit =
+                static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(double);
+            b::optional_gil_release release(nbytes >= 65536);
+            if (nbytes <= limit) {
+                invert_into(src, dst, 1, nbytes, false);
+            } else {
+                const int workers = nbytes >= detail::parallel_min ? get_num_threads() : 1;
+                detail::partition(nbytes, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+                    for (std::size_t i = begin; i < end; ++i) dst[i] = static_cast<std::uint8_t>(~src[i]);
+                });
+            }
+        }
+        return out.ndim() ? nb::object(out) : nb::object(out[nb::tuple()]);
+    }
+    if (kind == 'b') {
+        auto out = alloc_like(NPY_BOOL);
+        const auto n = static_cast<std::size_t>(out.size());
+        if (n) {
+            const void* in_ptr = nullptr;
+            if (b::is_c_contiguous(a)) {
+                in_ptr = a.data();
+            } else {
+                if (PyArray_CopyInto(out.array_ptr(), a.array_ptr()) < 0) throw nb::python_error();
+                in_ptr = out.data();
+            }
+            const auto* src = static_cast<const std::uint8_t*>(in_ptr);
+            auto* dst = static_cast<std::uint8_t*>(out.mutable_data());
+            b::optional_gil_release release(n >= 65536);
+            const int workers = n >= detail::parallel_min ? get_num_threads() : 1;
+            detail::partition(n, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+                for (std::size_t i = begin; i < end; ++i) dst[i] = static_cast<std::uint8_t>(src[i] == 0);
+            });
+        }
+        return out.ndim() ? nb::object(out) : nb::object(out[nb::tuple()]);
+    }
+    auto run_float = [&]<class T>() -> nb::object {
+        auto out = alloc_like(dtype::num_of<T>());
+        const auto n = static_cast<std::size_t>(out.size());
+        if (n) {
+            const T* src = nullptr;
+            if (b::is_aligned_c(a)) {
+                src = static_cast<const T*>(a.data());
+            } else {
+                if (PyArray_CopyInto(out.array_ptr(), a.array_ptr()) < 0) throw nb::python_error();
+                src = static_cast<const T*>(out.data());
+            }
+            b::optional_gil_release release(static_cast<std::size_t>(out.nbytes()) >= 65536);
+            invert_into(src, static_cast<T*>(out.mutable_data()), 1, n, signed_float);
         }
         return out.ndim() ? nb::object(out) : nb::object(out[nb::tuple()]);
     };
-    switch (a.dtype().num()) {
-    case NPY_UINT8:
-        return run.operator()<std::uint8_t>();
+    switch (dt.num()) {
     case NPY_FLOAT:
-        return run.operator()<float>();
+        return run_float.operator()<float>();
     case NPY_DOUBLE:
-        return run.operator()<double>();
-    case NPY_HALF: {
-        auto np = nb::module_::import_("numpy");
+        return run_float.operator()<double>();
+    case NPY_HALF:
         return signed_float ? np.attr("negative")(a) : np.attr("subtract")(1, a);
-    }
     default:
-        if (a.dtype().kind() == 'i' || a.dtype().kind() == 'u' || a.dtype().kind() == 'b')
-            return nb::module_::import_("numpy").attr("invert")(a);
         throw nb::type_error("invert requires a real image");
     }
 }
@@ -683,8 +737,60 @@ array montage(nb::handle arr_in, nb::handle fill, bool rescale, nb::handle grid_
     return channel_axis.is_none() ? b::as_array(out[nb::make_tuple(nb::ellipsis(), 0)]) : out;
 }
 
-nb::object random_noise(nb::handle image, nb::str mode, nb::handle rng, bool clip, const nb::kwargs& kwargs) {
-    auto np = nb::module_::import_("numpy");
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("fp-contract=off")
+#elif defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
+void apply_normal_noise_inplace(const double* input, double* noise, std::size_t count,
+                                bool speckle, bool clip, double low) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    const int workers = count >= detail::parallel_min ? get_num_threads() : 1;
+    detail::partition(count, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+        if (speckle) {
+            if (clip) {
+                for (std::size_t i = begin; i < end; ++i) {
+                    const double x = input[i];
+                    const double product = x * noise[i];
+                    double val = x + product;
+                    if (val < low) val = low;
+                    else if (val > 1.0) val = 1.0;
+                    noise[i] = val;
+                }
+            } else {
+                for (std::size_t i = begin; i < end; ++i) {
+                    const double x = input[i];
+                    const double product = x * noise[i];
+                    noise[i] = x + product;
+                }
+            }
+        } else {
+            if (clip) {
+                for (std::size_t i = begin; i < end; ++i) {
+                    double val = input[i] + noise[i];
+                    if (val < low) val = low;
+                    else if (val > 1.0) val = 1.0;
+                    noise[i] = val;
+                }
+            } else {
+                for (std::size_t i = begin; i < end; ++i) {
+                    noise[i] = input[i] + noise[i];
+                }
+            }
+        }
+    });
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#elif defined(_MSC_VER)
+#pragma fp_contract(on)
+#endif
+
+nb::object random_noise(const nb::module_& np, const nb::object& default_rng,
+                        nb::handle image, nb::str mode, nb::handle rng, bool clip, const nb::kwargs& kwargs) {
     const auto name = nb::cast<std::string>(mode.attr("lower")());
     const bool normal = name == "gaussian" || name == "speckle";
     const bool impulse = name == "salt" || name == "pepper" || name == "s&p";
@@ -700,9 +806,12 @@ nb::object random_noise(nb::handle image, nb::str mode, nb::handle rng, bool cli
         return kwargs.contains(key) ? nb::cast<double>(kwargs[key]) : value;
     };
     auto a = image_array(image);
-    const double low = nb::cast<double>(a.attr("min")()) < 0 ? -1. : 0.;
+    const char orig_kind = a.dtype().kind();
+    const double low = (a.size() > 0 && (orig_kind == 'u' || orig_kind == 'b'))
+                           ? 0.
+                           : (nb::cast<double>(a.attr("min")()) < 0 ? -1. : 0.);
     a = b::as_array(convert(a, NPY_NOTYPE, false));
-    auto generator = np.attr("random").attr("default_rng")(rng);
+    auto generator = default_rng(rng);
     nb::object result;
     if (name == "poisson") {
         const auto n = nb::len(np.attr("unique")(a));
@@ -720,43 +829,55 @@ nb::object random_noise(nb::handle image, nb::str mode, nb::handle rng, bool cli
         if (nb::bool_(np.attr("any")(np.attr("less_equal")(variance, 0))))
             throw nb::value_error("All values of local_vars must be > 0.");
         result = np.attr("add")(a, generator.attr("normal")(0, np.attr("sqrt")(variance)));
+    } else if (normal) {
+        auto input = b::as_c_array<double>(a);
+        auto variance = number("var", 0.01);
+        if (variance < 0)
+            throw nb::value_error("var must be nonnegative");
+        auto noise = b::as_c_array<double>(
+            generator.attr("normal")(number("mean", 0.), std::sqrt(variance), a.attr("shape")));
+        const std::size_t count = static_cast<std::size_t>(input.size());
+        const bool speckle = name == "speckle";
+        if (a.ndim() > 0 && b::is_owned_contiguous_root(noise) && noise.writeable() &&
+            !b::spans_overlap(input, noise)) {
+            if (count) {
+                b::optional_gil_release release(count * sizeof(double) >= 65536);
+                apply_normal_noise_inplace(input.data(), noise.mutable_data(), count, speckle, clip, low);
+            }
+            return noise;
+        }
+        auto out = b::alloc_c_array<double>(shape(a));
+        for (std::size_t offset = 0; offset < count;) {
+            const auto n = std::min<std::size_t>(524288, count - offset);
+            random_noise_normal_into(input.data() + offset, noise.data() + offset,
+                                     out.mutable_data() + offset, n, speckle);
+            offset += n;
+        }
+        result = nb::object(out);
     } else {
         auto input = b::as_c_array<double>(a);
         auto out = b::alloc_c_array<double>(shape(a));
-        b::array_t<double, array::c_style> noise, flipped, salted;
-        double p = 0, q = 0;
-        if (normal) {
-            auto variance = number("var", 0.01);
-            if (variance < 0)
-                throw nb::value_error("var must be nonnegative");
-            noise = b::as_c_array<double>(
-                generator.attr("normal")(number("mean", 0.), std::sqrt(variance), a.attr("shape")));
-        } else {
-            p = number("amount", 0.05);
-            q = name == "salt" ? 1. : name == "pepper" ? 0. : number("salt_vs_pepper", 0.5);
-            if (!(0 <= p && p <= 1 && 0 <= q && q <= 1))
-                throw nb::value_error("noise probabilities must be between 0 and 1");
-            if (p > 0 && p < 1)
-                flipped = b::as_c_array<double>(generator.attr("random")(a.attr("shape")));
-            if (q > 0 && q < 1)
-                salted = b::as_c_array<double>(generator.attr("random")(a.attr("shape")));
-        }
+        b::array_t<double, array::c_style> flipped, salted;
+        const double p = number("amount", 0.05);
+        const double q = name == "salt" ? 1. : name == "pepper" ? 0. : number("salt_vs_pepper", 0.5);
+        if (!(0 <= p && p <= 1 && 0 <= q && q <= 1))
+            throw nb::value_error("noise probabilities must be between 0 and 1");
+        if (p > 0 && p < 1)
+            flipped = b::as_c_array<double>(generator.attr("random")(a.attr("shape")));
+        if (q > 0 && q < 1)
+            salted = b::as_c_array<double>(generator.attr("random")(a.attr("shape")));
         // Split only the arithmetic. Each RNG call above consumes exactly the
         // same stream as a full-image draw, including at probability endpoints.
-        const std::size_t count = input.size();
+        const std::size_t count = static_cast<std::size_t>(input.size());
         for (std::size_t offset = 0; offset < count;) {
             const auto n = std::min<std::size_t>(524288, count - offset);
-            if (normal)
-                random_noise_normal_into(input.data() + offset, noise.data() + offset,
-                                         out.mutable_data() + offset, n, name == "speckle");
-            else
-                random_noise_impulse_into(input.data() + offset, out.mutable_data() + offset, n,
-                                          {flipped ? flipped.data() + offset : nullptr, flipped ? n : 0, p},
-                                          {salted ? salted.data() + offset : nullptr, salted ? n : 0, q},
-                                          low);
+            random_noise_impulse_into(input.data() + offset, out.mutable_data() + offset, n,
+                                      {flipped ? flipped.data() + offset : nullptr, flipped ? n : 0, p},
+                                      {salted ? salted.data() + offset : nullptr, salted ? n : 0, q},
+                                      low);
             offset += n;
         }
-        result = impulse ? out.attr("astype")(a.dtype(), "copy"_a = false) : nb::object(out);
+        result = out.attr("astype")(a.dtype(), "copy"_a = false);
     }
     return clip ? np.attr("clip")(result, low, 1.) : result;
 }
@@ -767,7 +888,10 @@ void bind_api_util(nb::module_& m) {
     auto sub = m.def_submodule("util");
     nb::list names;
     sub.attr("__file__") = nb::none();
-    sub.def("invert", &invert, "image"_a, "signed_float"_a = false);
+    auto np = nb::module_::import_("numpy");
+    nb::object default_rng = np.attr("random").attr("default_rng");
+    sub.def("invert", [np](nb::handle image, bool signed_float) { return invert(np, image, signed_float); },
+            "image"_a, "signed_float"_a = false);
     names.append("invert");
     for (auto [name, type] : {std::pair<const char*, int>{"img_as_float", NPY_NOTYPE},
                               {"img_as_float32", NPY_FLOAT},
@@ -813,8 +937,11 @@ void bind_api_util(nb::module_& m) {
     sub.def("map_array", &map_array, "input_arr"_a, "input_vals"_a, "output_vals"_a, "out"_a = nb::none());
     sub.def("montage", &montage, "arr_in"_a, "fill"_a = "mean", "rescale_intensity"_a = false,
             "grid_shape"_a = nb::none(), "padding_width"_a = 0, nb::kw_only(), "channel_axis"_a = nb::none());
-    sub.def("random_noise", &random_noise, "image"_a, "mode"_a = "gaussian", "rng"_a = nb::none(),
-            "clip"_a = true, "kwargs"_a);
+    sub.def("random_noise",
+            [np, default_rng](nb::handle image, nb::str mode, nb::handle rng, bool clip, const nb::kwargs& kwargs) {
+                return random_noise(np, default_rng, image, mode, rng, clip, kwargs);
+            },
+            "image"_a, "mode"_a = "gaussian", "rng"_a = nb::none(), "clip"_a = true, "kwargs"_a);
     sub.def("regular_grid", &grid_slices, "ar_shape"_a, "n_points"_a);
     sub.def("regular_seeds", &regular_seeds, "ar_shape"_a, "n_points"_a,
             "dtype"_a = nb::borrow<nb::object>((PyObject*)&PyLong_Type));

@@ -23,7 +23,7 @@ struct HausdorffResult {
     std::array<std::vector<std::array<int, 4>>, 2> points;
 };
 
-// Nonzero bytes represent points. Supports rank 1–4 and at most 262144 bytes
+// Nonzero bytes represent points. Supports rank 1-4 and at most 262144 bytes
 // and 256 points per mask, with extents at most 16384. Keep both buffers valid
 // and unchanged for the whole call. No provider and no internal workers.
 // Declines ambiguous multi-leaf pair ties and unsupported FENV or inputs.

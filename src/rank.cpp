@@ -369,6 +369,27 @@ struct Histogram {
     bool median(std::int64_t& selected)const {
         selected=0;
         if(!pop)return true;
+        if(!prefix_blocks.empty()) {
+            const std::int64_t target=pop/2;
+            std::int64_t cumulative=0;
+            std::size_t block=0;
+            while(block<prefix_blocks.size()) {
+                if(block+4<=prefix_blocks.size()) {
+                    const auto chunk=four_blocks(prefix_blocks,block);
+                    if(cumulative+chunk<=target){cumulative+=chunk;block+=4;continue;}
+                }
+                const auto next=cumulative+prefix_blocks[block];
+                if(next>target) {
+                    const auto stop=std::min(limit,(block+1)*64);
+                    for(auto i=block*64;i<stop;++i) {
+                        cumulative+=counts[i];
+                        if(cumulative>target){selected=std::int64_t(i);return true;}
+                    }
+                }
+                cumulative=next;++block;
+            }
+            return false;
+        }
         double remaining=double(pop)/2.;bool store=false;
         // Feedback counts may be negative: the CDF is not monotone. Visit
         // occupied bins in order and retain the first crossing, or no store.
@@ -395,37 +416,41 @@ struct Histogram {
         return std::int64_t(word*64+(op==RankOperation::minimum ? first(bits[word]):last(bits[word])));
     }
 };
-template<class T,bool Prefix,bool CountsOnly=false> void update(Histogram& hist,const RankView& v,const std::vector<Run>& runs,std::ptrdiff_t p,std::ptrdiff_t r,std::ptrdiff_t c,int sign,int row_adjust=0,int col_adjust=0) {
-    const auto* image=static_cast<const unsigned char*>(v.image);
+template<class T,bool Prefix,bool CountsOnly>
+void update_samples(Histogram& hist,const void* image,const std::uint8_t* mask,std::size_t index,
+                    std::size_t n,int sign,bool live_words) {
     const auto read=[](const unsigned char* p){T value;std::memcpy(&value,p,sizeof(T));return value;};
+    const auto* data=static_cast<const unsigned char*>(image)+index*sizeof(T);
+    if(!mask && hist.counts.empty() && !live_words) {
+        std::uint64_t sum=0;
+#ifdef SLIMCV_AVX2
+        if(n>=32/sizeof(T) && has_avx2())sum=simd::rank_sum(data,n,sizeof(T)==2);
+        else
+#endif
+        for(std::size_t i=0;i<n;++i)sum+=read(data+i*sizeof(T));
+        hist.pop+=std::int64_t(n)*sign;hist.sum+=std::int64_t(sum)*sign;return;
+    }
+    std::size_t i=0;
+#ifdef SLIMCV_AVX2
+    constexpr auto width=32/sizeof(T);
+    if(!mask && n>=width && has_avx2()) {
+        for(;i+width<=n;i+=width) {
+            std::uint32_t value;
+            if(simd::rank_uniform(data+i*sizeof(T),sizeof(T)==2,value))hist.add<Prefix,CountsOnly>(value,std::int64_t(width)*sign);
+            else for(std::size_t j=0;j<width;++j)hist.add<Prefix,CountsOnly>(read(data+(i+j)*sizeof(T)),sign);
+        }
+    }
+#endif
+    for(;i<n;++i)if(!mask || mask[index+i])hist.add<Prefix,CountsOnly>(read(data+i*sizeof(T)),sign);
+}
+template<class T,bool Prefix,bool CountsOnly=false> void update(Histogram& hist,const RankView& v,const std::vector<Run>& runs,std::ptrdiff_t p,std::ptrdiff_t r,std::ptrdiff_t c,int sign,int row_adjust=0,int col_adjust=0) {
     for(const auto& run:runs) {
         const auto pp=p+run.plane,rr=r+run.row+row_adjust,cc=c+run.col+col_adjust;
         if(pp<0 || rr<0 || std::size_t(pp)>=v.shape[0] || std::size_t(rr)>=v.shape[1])continue;
         const auto lo=std::max(std::ptrdiff_t{0},-cc),hi=std::min(std::ptrdiff_t(run.count),std::ptrdiff_t(v.shape[2])-cc);
         if(lo>=hi)continue;
-        const auto index=(std::size_t(pp)*v.shape[1]+std::size_t(rr))*v.shape[2]+std::size_t(cc+lo),n=std::size_t(hi-lo);
-        const auto* data=image+index*sizeof(T);
-        if(!v.mask && hist.counts.empty() && !(v.uint16 && v.serial_alias)) {
-            std::uint64_t sum=0;
-#ifdef SLIMCV_AVX2
-            if(has_avx2())sum=simd::rank_sum(data,n,sizeof(T)==2);
-            else
-#endif
-            for(std::size_t i=0;i<n;++i)sum+=read(data+i*sizeof(T));
-            hist.pop+=std::int64_t(n)*sign;hist.sum+=std::int64_t(sum)*sign;continue;
-        }
-        std::size_t i=0;
-#ifdef SLIMCV_AVX2
-        if(!v.mask && has_avx2()) {
-            constexpr auto width=32/sizeof(T);
-            for(;i+width<=n;i+=width) {
-                std::uint32_t value;
-                if(simd::rank_uniform(data+i*sizeof(T),sizeof(T)==2,value))hist.add<Prefix,CountsOnly>(value,std::int64_t(width)*sign);
-                else for(std::size_t j=0;j<width;++j)hist.add<Prefix,CountsOnly>(read(data+(i+j)*sizeof(T)),sign);
-            }
-        }
-#endif
-        for(;i<n;++i)if(!v.mask || v.mask[index+i])hist.add<Prefix,CountsOnly>(read(data+i*sizeof(T)),sign);
+        const auto index=(std::size_t(pp)*v.shape[1]+std::size_t(rr))*v.shape[2]+std::size_t(cc+lo);
+        update_samples<T,Prefix,CountsOnly>(hist,v.image,v.mask,index,std::size_t(hi-lo),sign,v.uint16 && v.serial_alias);
     }
 }
 template<class T,class Value> void store(unsigned char* out,Value value) {
@@ -433,68 +458,114 @@ template<class T,class Value> void store(unsigned char* out,Value value) {
     if constexpr(std::is_integral_v<T> && std::is_floating_point_v<Value>)result=T(std::int64_t(value));else result=T(value);
     std::memcpy(out,&result,sizeof(result));
 }
+// Geometry and traversal order do not affect the histogram queries. In
+// particular, share the original integer CDF, rounding and raw store rules.
+struct HistogramQuery {
+    RankOperation op;
+    const std::vector<double>& logarithms;
+    std::size_t depth;
+    bool domain_only;
+    double p0,p1;
+    std::ptrdiff_t s0,s1;
+
+    Histogram histogram(std::size_t bins,bool prefix,bool counts_only) const {
+        const bool weighted=op==RankOperation::mean_percentile || op==RankOperation::subtract_mean_percentile || op==RankOperation::sum_percentile || (int(op)>=26 && int(op)<=28);
+        const bool counts=op!=RankOperation::mean && op!=RankOperation::sum && op!=RankOperation::pop && op!=RankOperation::threshold && op!=RankOperation::subtract_mean;
+        return Histogram(bins,counts,prefix,weighted,counts_only);
+    }
+
+    template<class T,class View>
+    void write(const Histogram& hist,const View& v,unsigned char* out,std::size_t index) const {
+        const auto emit=[&](auto value){
+            if(domain_only) {
+                const double truncated=std::trunc(double(value));
+                const double maximum=v.output_type==PixelType::uint16 ? 65535.:255.;
+                if(!std::isfinite(truncated) || truncated<0 || truncated>maximum)
+                    throw std::invalid_argument(op==RankOperation::subtract_mean_percentile ?
+                        "subtract_mean_percentile unsigned conversion outside defined coverage":
+                        "subtract_mean unsigned conversion outside defined coverage");
+                return;
+            }
+            switch(v.output_type) {
+                case PixelType::boolean:case PixelType::uint8:store<std::uint8_t>(out,value);break;
+                case PixelType::uint16:store<std::uint16_t>(out,value);break;
+                case PixelType::float32:store<float>(out,value);break;
+                case PixelType::float64:store<double>(out,value);break;
+                default:break;
+            }
+        };
+        if(op==RankOperation::windowed_histogram) {
+            const double scale=hist.pop ? 1./double(hist.pop):0.;
+            const auto emit_vector=[&](auto tag) {
+                using O=decltype(tag);
+                std::size_t i=0;
+#ifdef SLIMCV_AVX2
+                if constexpr(std::is_floating_point_v<O>)
+                    if(has_avx2() && hist.pop<=std::numeric_limits<std::int32_t>::max())
+                        i=simd::rank_histogram_normalized(hist.counts.data(),out,depth,scale,sizeof(O)==4);
+#endif
+                for(;i<depth;++i)store<O>(out+i*sizeof(O),double(hist.counts[i])*scale);
+            };
+            switch(v.output_type) {
+                case PixelType::boolean:case PixelType::uint8:emit_vector(std::uint8_t{});break;
+                case PixelType::uint16:emit_vector(std::uint16_t{});break;
+                case PixelType::float32:emit_vector(float{});break;
+                case PixelType::float64:emit_vector(double{});break;
+                default:break;
+            }
+            return;
+        }
+        if(op==RankOperation::mean)emit(hist.pop ? double(hist.sum)/double(hist.pop):0.);
+        else if(op==RankOperation::entropy)emit(hist.entropy());
+        else if(op==RankOperation::geometric_mean)emit(hist.geometric_mean(logarithms));
+        else if(op==RankOperation::median){std::int64_t selected;if(hist.median(selected))emit(selected);}
+        else if(op==RankOperation::otsu)emit(hist.otsu());
+        else if(op==RankOperation::majority)emit(hist.majority());
+        else if(int(op)>=9) {
+            // Radius hooks may change uint16 pixels after bins/buffers were
+            // captured. A zero bilateral population never indexes those bins.
+            const bool bilateral=int(op)>=26 && int(op)<=28;
+            if(bilateral && !hist.pop){emit(std::int64_t{0});return;}
+            T pixel;
+            std::memcpy(&pixel,static_cast<const unsigned char*>(v.image)+index*sizeof(T),sizeof(T));
+            // Bilateral uses g only in a clipped interval comparison,
+            // never as hist[g]. A masked center may exceed captured bins.
+            if(pixel>=v.bins && !bilateral)throw std::invalid_argument("rank center exceeded histogram bounds");
+            if(bilateral)emit(hist.bilateral(op,pixel,s0,s1));
+            else if(int(op)>=17) {
+                if(op==RankOperation::subtract_mean_percentile) {
+                    const auto values=hist.selected(p0,p1);
+                    emit(values.count ? double(std::int64_t(pixel)-values.weighted/values.count)*.5+double(v.bins/2):0.);
+                } else emit(hist.percentile_integer(op,pixel,p0,p1));
+            }
+            else if(op==RankOperation::threshold)emit(hist.pop && double(pixel)>double(hist.sum)/double(hist.pop) ? std::int64_t{1}:std::int64_t{0});
+            else if(op==RankOperation::noise_filter)emit(hist.noise(pixel));
+            else if(op==RankOperation::subtract_mean)emit(hist.pop ? ((double(pixel)-double(hist.sum)/double(hist.pop))/2.+double(v.bins/2))-1.:0.);
+            else if(op==RankOperation::equalize)emit(hist.equalize(pixel));
+            else {
+                const auto low=hist.integer(RankOperation::minimum),high=hist.integer(RankOperation::maximum),g=std::int64_t(pixel);
+                if(op==RankOperation::autolevel) {
+                    // Signed integer division truncates toward zero even
+                    // for floating outputs. Integer stores wrap separately.
+                    if(high<=low)emit(std::int64_t{0});
+                    else if(v.bins==256)emit(autolevel_byte(g-low,unsigned(high-low)));
+                    else emit(std::int64_t(v.bins-1)*(g-low)/(high-low));
+                } else emit(hist.pop ? (high-g<g-low ? high:low):std::int64_t{0});
+            }
+        }
+        else emit(hist.integer(op));
+    }
+};
 template<class T,bool Prefix=false,bool CountsOnly=false> void process(const RankView& v,RankOperation op,const Plan& prepared,std::size_t begin,std::size_t end,const std::vector<double>& logarithms={},std::size_t depth=0,bool domain_only=false,double p0=0.,double p1=1.,std::ptrdiff_t s0=0,std::ptrdiff_t s1=0) {
+    const HistogramQuery query{op,logarithms,depth,domain_only,p0,p1,s0,s1};
     while(begin<end) {
         const auto p=begin/v.shape[1],start=begin%v.shape[1],finish=std::min(v.shape[1],start+end-begin);
-        const bool weighted=op==RankOperation::mean_percentile || op==RankOperation::subtract_mean_percentile || op==RankOperation::sum_percentile || (int(op)>=26 && int(op)<=28);
-        Histogram hist(v.bins,op!=RankOperation::mean && op!=RankOperation::sum && op!=RankOperation::pop && op!=RankOperation::threshold && op!=RankOperation::subtract_mean,Prefix,weighted,CountsOnly);
+        auto hist=query.histogram(v.bins,Prefix,CountsOnly);
         auto r=std::ptrdiff_t(start),c=std::ptrdiff_t{0};
         update<T,Prefix,CountsOnly>(hist,v,prepared.initial,p,r,c,1);
         const auto write=[&](){
             auto* out=static_cast<unsigned char*>(v.output)+std::ptrdiff_t(p)*v.output_strides[0]+r*v.output_strides[1]+c*v.output_strides[2];
-            const auto emit=[&](auto value){
-                if(domain_only){const double truncated=std::trunc(double(value));const double maximum=v.output_type==PixelType::uint16 ? 65535.:255.;if(!std::isfinite(truncated) || truncated<0 || truncated>maximum)throw std::invalid_argument(op==RankOperation::subtract_mean_percentile ? "subtract_mean_percentile unsigned conversion outside defined coverage":"subtract_mean unsigned conversion outside defined coverage");return;}
-                switch(v.output_type){case PixelType::boolean:case PixelType::uint8:store<std::uint8_t>(out,value);break;case PixelType::uint16:store<std::uint16_t>(out,value);break;case PixelType::float32:store<float>(out,value);break;case PixelType::float64:store<double>(out,value);break;default:break;}};
-            if(op==RankOperation::windowed_histogram) {
-                const double scale=hist.pop ? 1./double(hist.pop):0.;
-                const auto emit_vector=[&](auto tag){using O=decltype(tag);std::size_t i=0;
-#ifdef SLIMCV_AVX2
-                    if constexpr(std::is_floating_point_v<O>)if(has_avx2() && hist.pop<=std::numeric_limits<std::int32_t>::max())i=simd::rank_histogram_normalized(hist.counts.data(),out,depth,scale,sizeof(O)==4);
-#endif
-                    for(;i<depth;++i)store<O>(out+i*sizeof(O),double(hist.counts[i])*scale);
-                };
-                switch(v.output_type){case PixelType::boolean:case PixelType::uint8:emit_vector(std::uint8_t{});break;case PixelType::uint16:emit_vector(std::uint16_t{});break;case PixelType::float32:emit_vector(float{});break;case PixelType::float64:emit_vector(double{});break;default:break;}
-                return;
-            }
-            if(op==RankOperation::mean)emit(hist.pop ? double(hist.sum)/double(hist.pop):0.);
-            else if(op==RankOperation::entropy)emit(hist.entropy());
-            else if(op==RankOperation::geometric_mean)emit(hist.geometric_mean(logarithms));
-            else if(op==RankOperation::median){std::int64_t selected;if(hist.median(selected))emit(selected);}
-            else if(op==RankOperation::otsu)emit(hist.otsu());
-            else if(op==RankOperation::majority)emit(hist.majority());
-            else if(int(op)>=9) {
-                // Radius hooks may change uint16 pixels after bins/buffers
-                // were captured. A zero bilateral population never indexes
-                // those bins upstream, so emit before the center-bin guard.
-                if(int(op)>=26 && int(op)<=28 && !hist.pop){emit(std::int64_t{0});return;}
-                T pixel;const auto index=(std::size_t(p)*v.shape[1]+std::size_t(r))*v.shape[2]+std::size_t(c);
-                std::memcpy(&pixel,static_cast<const unsigned char*>(v.image)+index*sizeof(T),sizeof(T));
-                // Bilateral uses g only in a clipped interval comparison,
-                // never as hist[g]. A masked center may exceed captured bins.
-                if(pixel>=v.bins && (int(op)<26 || int(op)>28))throw std::invalid_argument("rank center exceeded histogram bounds");
-                if(int(op)>=26 && int(op)<=28)emit(hist.bilateral(op,pixel,s0,s1));
-                else if(int(op)>=17) {
-                    if(op==RankOperation::subtract_mean_percentile) {
-                        const auto values=hist.selected(p0,p1);
-                        emit(values.count ? double(std::int64_t(pixel)-values.weighted/values.count)*.5+double(v.bins/2):0.);
-                    } else emit(hist.percentile_integer(op,pixel,p0,p1));
-                }
-                else if(op==RankOperation::threshold)emit(hist.pop && double(pixel)>double(hist.sum)/double(hist.pop) ? std::int64_t{1}:std::int64_t{0});
-                else if(op==RankOperation::noise_filter)emit(hist.noise(pixel));
-                else if(op==RankOperation::subtract_mean)emit(hist.pop ? ((double(pixel)-double(hist.sum)/double(hist.pop))/2.+double(v.bins/2))-1.:0.);
-                else if(op==RankOperation::equalize)emit(hist.equalize(pixel));
-                else {
-                    const auto low=hist.integer(RankOperation::minimum),high=hist.integer(RankOperation::maximum),g=std::int64_t(pixel);
-                    if(op==RankOperation::autolevel) {
-                        // Signed integer division truncates toward zero even
-                        // for floating outputs. Integer stores wrap separately.
-                        if(high<=low)emit(std::int64_t{0});
-                        else if(v.bins==256)emit(autolevel_byte(g-low,unsigned(high-low)));
-                        else emit(std::int64_t(v.bins-1)*(g-low)/(high-low));
-                    } else emit(hist.pop ? (high-g<g-low ? high:low):std::int64_t{0});
-                }
-            }
-            else emit(hist.integer(op));
+            query.write<T>(hist,v,out,(p*v.shape[1]+std::size_t(r))*v.shape[2]+std::size_t(c));
         };
         write();bool east=true;
         while(true) {
@@ -1086,6 +1157,133 @@ void process_bytes(const RankView& v,const Plan& prepared,const BytePlan& fast,s
         if constexpr(Op!=R::windowed_histogram)clipped(remove,prepared.leave[1],-1,0);
     }
 }
+struct FullCounts {
+    std::uint32_t pop=0;
+    alignas(64) std::int32_t counts[256]{};
+    template<bool Add> void update(unsigned value) { counts[value]+=Add ? 1:-1; }
+};
+template<class O>
+void windowed_histogram_bytes(const RankView& v,const Plan& prepared,const BytePlan& fast,
+                              std::size_t begin,std::size_t end) {
+    if(begin==end)return;
+    const auto* image=static_cast<const std::uint8_t*>(v.image);
+    const auto rows=std::ptrdiff_t(v.shape[1]),cols=std::ptrdiff_t(v.shape[2]);
+    const auto top=v.center[1],bottom=rows-std::ptrdiff_t(v.footprint_shape[1])+top+1;
+    const auto left=v.center[2],right=cols-std::ptrdiff_t(v.footprint_shape[2])+left;
+    const auto depth=fast.depth;
+    const auto col_stride=v.output_strides[2];
+    const auto* const enter=fast.enter.data();
+    const auto* const leave=fast.leave.data();
+    const auto endpoints=fast.enter.size();
+    const bool has_interior=!fast.enter.empty() && right>=left && bottom>top;
+    const bool is_3x3=has_interior && v.footprint_shape[1]==3 && v.footprint_shape[2]==3 &&
+        fast.population==9 && v.center[1]==1 && v.center[2]==1;
+    const double inv_pop=1./double(fast.population);
+    std::vector<O> lut(std::size_t(fast.population)+1);
+    for(std::size_t k=0;k<=fast.population;++k) {
+        const double val=double(k)*inv_pop;
+        if constexpr(std::is_integral_v<O>)lut[k]=O(std::int64_t(val));
+        else lut[k]=O(val);
+    }
+    const auto* const lut_ptr=lut.data();
+#ifdef SLIMCV_AVX2
+    const bool simd_border=std::is_floating_point_v<O> && depth>=4 && has_avx2();
+#endif
+    FullCounts col0{};
+    update_byte_clipped<true,true>(col0,image,rows,cols,prepared.initial,std::ptrdiff_t(begin),0,0,0);
+    FullCounts cur{};
+    alignas(64) O scaled[256]{};
+    const auto emit_border=[&](unsigned char* dst,const std::int32_t* cnt,std::uint32_t pop) {
+        const double scale=pop ? 1./double(pop):0.;
+        std::size_t i=0;
+#ifdef SLIMCV_AVX2
+        if constexpr(std::is_floating_point_v<O>)
+            if(simd_border)i=simd::rank_histogram_normalized_i32(cnt,dst,depth,scale,sizeof(O)==4);
+#endif
+        write_byte_bins<O>(dst,cnt,i,depth,scale);
+    };
+    for(auto r=std::ptrdiff_t(begin);r<std::ptrdiff_t(end);++r) {
+        cur.pop=col0.pop;
+        std::memcpy(cur.counts,col0.counts,sizeof(cur.counts));
+        auto* row_out=static_cast<unsigned char*>(v.output)+r*v.output_strides[1];
+        if(has_interior && r>=top && r<bottom) {
+            if(left==0) {
+                for(std::size_t b=0;b<depth;++b)scaled[b]=lut_ptr[cur.counts[b]];
+                std::memcpy(row_out,scaled,depth*sizeof(O));
+            } else {
+                emit_border(row_out,cur.counts,cur.pop);
+                for(std::ptrdiff_t c=1;c<left;++c) {
+                    update_byte_clipped<false,true>(cur,image,rows,cols,prepared.leave[2],r,c,0,-1);
+                    update_byte_clipped<true,true>(cur,image,rows,cols,prepared.enter[2],r,c,0,0);
+                    emit_border(row_out+c*col_stride,cur.counts,cur.pop);
+                }
+                update_byte_clipped<false,true>(cur,image,rows,cols,prepared.leave[2],r,left,0,-1);
+                update_byte_clipped<true,true>(cur,image,rows,cols,prepared.enter[2],r,left,0,0);
+                for(std::size_t b=0;b<depth;++b)scaled[b]=lut_ptr[cur.counts[b]];
+                std::memcpy(row_out+left*col_stride,scaled,depth*sizeof(O));
+            }
+            if(is_3x3) {
+                const auto* top_row=image+(r-1)*cols;
+                const auto* mid_row=image+r*cols;
+                const auto* bot_row=image+(r+1)*cols;
+                for(auto c=left+1;c<=right;++c) {
+                    const auto l0=top_row[c-2],l1=mid_row[c-2],l2=bot_row[c-2];
+                    scaled[l0]=lut_ptr[--cur.counts[l0]];
+                    scaled[l1]=lut_ptr[--cur.counts[l1]];
+                    scaled[l2]=lut_ptr[--cur.counts[l2]];
+                    const auto e0=top_row[c+1],e1=mid_row[c+1],e2=bot_row[c+1];
+                    scaled[e0]=lut_ptr[++cur.counts[e0]];
+                    scaled[e1]=lut_ptr[++cur.counts[e1]];
+                    scaled[e2]=lut_ptr[++cur.counts[e2]];
+                    std::memcpy(row_out+c*col_stride,scaled,depth*sizeof(O));
+                }
+            } else {
+                for(auto c=left+1;c<=right;++c) {
+                    const auto* center=image+r*cols+c;
+                    for(std::size_t i=0;i<endpoints;++i) {
+                        const auto lv=center[leave[i]];
+                        scaled[lv]=lut_ptr[--cur.counts[lv]];
+                    }
+                    for(std::size_t i=0;i<endpoints;++i) {
+                        const auto ev=center[enter[i]];
+                        scaled[ev]=lut_ptr[++cur.counts[ev]];
+                    }
+                    std::memcpy(row_out+c*col_stride,scaled,depth*sizeof(O));
+                }
+            }
+            for(auto c=right+1;c<cols;++c) {
+                update_byte_clipped<false,true>(cur,image,rows,cols,prepared.leave[2],r,c,0,-1);
+                update_byte_clipped<true,true>(cur,image,rows,cols,prepared.enter[2],r,c,0,0);
+                emit_border(row_out+c*col_stride,cur.counts,cur.pop);
+            }
+        } else {
+            emit_border(row_out,cur.counts,cur.pop);
+            for(std::ptrdiff_t c=1;c<cols;++c) {
+                update_byte_clipped<false,true>(cur,image,rows,cols,prepared.leave[2],r,c,0,-1);
+                update_byte_clipped<true,true>(cur,image,rows,cols,prepared.enter[2],r,c,0,0);
+                emit_border(row_out+c*col_stride,cur.counts,cur.pop);
+            }
+        }
+        if(r+1<std::ptrdiff_t(end)) {
+            update_byte_clipped<false,true>(col0,image,rows,cols,prepared.leave[1],r+1,0,-1,0);
+            update_byte_clipped<true,true>(col0,image,rows,cols,prepared.enter[1],r+1,0,0,0);
+        }
+    }
+}
+void windowed_histogram_byte_dispatch(const RankView& v,const Plan& prepared,const BytePlan& fast,
+                                      std::size_t begin,std::size_t end) {
+    switch(v.output_type) {
+        case PixelType::boolean:case PixelType::uint8:
+            return windowed_histogram_bytes<std::uint8_t>(v,prepared,fast,begin,end);
+        case PixelType::uint16:
+            return windowed_histogram_bytes<std::uint16_t>(v,prepared,fast,begin,end);
+        case PixelType::float32:
+            return windowed_histogram_bytes<float>(v,prepared,fast,begin,end);
+        case PixelType::float64:
+            return windowed_histogram_bytes<double>(v,prepared,fast,begin,end);
+        default:break;
+    }
+}
 
 template<class O>
 void byte_dispatch_output(const RankView& v,RankOperation op,const Plan& prepared,const BytePlan& fast,
@@ -1303,7 +1501,7 @@ void run(const RankView& view,RankOperation operation) {
         if(rank_3x3)return rank_3x3_bytes(view,operation,itemsize,begin,end);
         if(rect_sum_mean)return rank_rect_sum_mean_u8(view,operation==R::mean,itemsize,begin,end);
         if(fast.population)return byte_dispatch(view,operation,prepared,fast,begin,end);
-        if(operation==RankOperation::equalize) {
+        if(operation==RankOperation::equalize || (operation==RankOperation::median && !view.serial_alias)) {
             if(view.uint16)process<std::uint16_t,true>(view,operation,prepared,begin,end);else process<std::uint8_t,true>(view,operation,prepared,begin,end);
         } else {
             if(view.uint16)process<std::uint16_t>(view,operation,prepared,begin,end);else process<std::uint8_t>(view,operation,prepared,begin,end);
@@ -1314,6 +1512,23 @@ void run(const RankView& view,RankOperation operation) {
     std::vector<std::exception_ptr> failures(std::size_t(workers),std::exception_ptr{});
     detail::partition(rows,workers,[&](auto begin,auto end,auto id){try{run(begin,end);}catch(...){failures[id]=std::current_exception();}});
     for(const auto& failure:failures)if(failure)std::rethrow_exception(failure);
+}
+template<class View>
+std::vector<double> prepare_bins(const View& v,RankOperation op,std::size_t pixels,const std::uint8_t* mask=nullptr) {
+    std::vector<double> logarithms(op==RankOperation::geometric_mean ? v.bins:0,0.);
+    if(logarithms.empty() && v.bins>=(v.uint16 ? 65536u:256u))return logarithms;
+    // Cache log only for globally occupied values; each output still accumulates
+    // in ascending-bin order. No reassociation/incremental floating reduction.
+    std::vector<std::uint8_t> seen(logarithms.empty() ? 0:v.bins,0);
+    const auto* image=static_cast<const unsigned char*>(v.image);
+    for(std::size_t i=0;i<pixels;++i)if(!mask || mask[i]) {
+        std::uint16_t value;
+        if(v.uint16)std::memcpy(&value,image+2*i,2);else value=image[i];
+        if(value>=v.bins)throw std::invalid_argument("rank image exceeded histogram bounds");
+        if(!seen.empty())seen[value]=1;
+    }
+    for(std::size_t i=0;i<seen.size();++i)if(seen[i])logarithms[i]=std::log(double(i+1));
+    return logarithms;
 }
 // Statistics/vectors are a separate admission surface. Validate every read
 // value and every accessed output byte before any worker can write.
@@ -1328,24 +1543,18 @@ std::vector<double> statistics_validate(const RankView& v,RankOperation op,std::
     const auto pixels=v.shape[0]*v.shape[1]*v.shape[2],fp=v.footprint_shape[0]*v.footprint_shape[1]*v.footprint_shape[2];
     if(fp>std::size_t(std::numeric_limits<std::int64_t>::max())/(v.uint16 ? 65535:255))throw std::overflow_error("rank statistics population sum overflow");
     if(v.serial_alias || overlaps(v,v.image,pixels*(v.uint16 ? 2:1),width) || overlaps(v,v.mask,pixels,width) || overlaps(v,v.footprint,fp,width))throw std::invalid_argument("overlapping buffers are outside rank-statistics-v1 parity");
-    std::vector<double> logarithms(op==RankOperation::geometric_mean ? v.bins:0,0.);
-    // Cache log only for globally occupied values; each output still accumulates
-    // in ascending-bin order. No reassociation/incremental floating reduction.
-    std::vector<std::uint8_t> seen(logarithms.empty() ? 0:v.bins,0);
-    // A full typed range needs no bounds scan unless we also collect logs.
-    if((!v.uint16 && v.bins>=256 && op!=RankOperation::geometric_mean) ||
-       (int(op)>=17 && v.bins==65536))return logarithms;
-    const auto* image=static_cast<const unsigned char*>(v.image);
-    for(std::size_t i=0;i<pixels;++i){std::uint16_t value;if(v.uint16)std::memcpy(&value,image+2*i,2);else value=image[i];if(value>=v.bins)throw std::invalid_argument("rank image exceeded histogram bounds");if(!seen.empty())seen[value]=1;}
-    for(std::size_t i=0;i<seen.size();++i)if(seen[i])logarithms[i]=std::log(double(i+1));
-    return logarithms;
+    return prepare_bins(v,op,pixels);
 }
 void statistics_run(const RankView& view,RankOperation operation,std::size_t depth) {
     const auto logarithms=statistics_validate(view,operation,depth);const auto prepared=plan(view);
     const auto fast=byte_plan(view,prepared,operation,depth);
     const auto rows=view.shape[0]*view.shape[1];
     const auto invoke=[&](std::size_t begin,std::size_t end,bool check){
-        if(!check && fast.population)return byte_dispatch(view,operation,prepared,fast,begin,end,logarithms);
+        if(!check && fast.population) {
+            if(operation==RankOperation::windowed_histogram && fast.population<=65536)
+                return windowed_histogram_byte_dispatch(view,prepared,fast,begin,end);
+            return byte_dispatch(view,operation,prepared,fast,begin,end,logarithms);
+        }
         if(operation==RankOperation::windowed_histogram) {
             if(view.uint16)process<std::uint16_t,false,true>(view,operation,prepared,begin,end,logarithms,depth,check);
             else process<std::uint8_t,false,true>(view,operation,prepared,begin,end,logarithms,depth,check);
@@ -1473,10 +1682,269 @@ void rank_bilateral_into(const RankView& view,RankOperation op,std::ptrdiff_t s0
     detail::partition(rows,workers,[&](auto begin,auto end,auto id){try{invoke(begin,end);}catch(...){failures[id]=std::current_exception();}});
     for(const auto& failure:failures)if(failure)std::rethrow_exception(failure);
 }
-void rank_percentile_into(const RankView& view,RankOperation op,double p0,double p1) {
-    if(int(op)<17 || int(op)>25)throw std::invalid_argument("invalid rank percentile operation");
+namespace {
+void validate_percentiles(RankOperation op,double p0,double p1) {
     const bool single=op==RankOperation::percentile || op==RankOperation::threshold_percentile;
     if(!std::isfinite(p0) || !std::isfinite(p1) || p0<0 || p0>1 || p1<0 || p1>1 || (!single && p0>p1))throw std::invalid_argument("rank percentile parameters outside defined coverage");
+}
+
+// Left-pad shorter ranks with singleton axes, never flatten spatial axes.
+// The footprint bounds discard offsets unreachable from any image center.
+using Coordinates=std::array<std::ptrdiff_t,4>;
+struct NDLayout {
+    std::array<std::size_t,4> shape{1,1,1,1},footprint_step{};
+    Coordinates input_step{},output_step{},lower{},upper{};
+    std::size_t pixels=1,footprint_size=1,origin=0;
+};
+
+NDLayout nd_layout(const RankNDView& v,RankOperation op) {
+    const auto rank=v.shape.size();
+    if(!rank || rank>4 || v.footprint_shape.size()!=rank || v.center.size()!=rank || v.output_strides.size()!=rank)
+        throw std::invalid_argument("rank image, footprint, center and strides must have matching rank 1..4");
+    if(!v.image || !v.output || !v.footprint || !v.bins || v.bins>65536)
+        throw std::invalid_argument("invalid rank buffers or bins");
+    if(v.output_type!=PixelType::boolean && v.output_type!=PixelType::uint8 && v.output_type!=PixelType::uint16 &&
+       v.output_type!=PixelType::float32 && v.output_type!=PixelType::float64)
+        throw std::invalid_argument("invalid rank output type");
+    if(!v.output_depth || v.output_depth>v.bins || (op!=RankOperation::windowed_histogram && v.output_depth!=1))
+        throw std::invalid_argument("invalid rank vector depth");
+    const auto width=pixel_size(v.output_type)*v.output_depth;
+    constexpr auto bound=std::size_t(std::numeric_limits<std::ptrdiff_t>::max());
+    NDLayout g;
+    for(auto i=rank;i--;) {
+        const auto axis=4-rank+i,n=v.shape[i],f=v.footprint_shape[i];
+        const auto center=v.center[i];
+        if(!n || !f || center<0 || std::size_t(center)>=f)
+            throw std::invalid_argument("invalid rank dimensions or center");
+        if(n>bound/g.pixels || f>bound/g.footprint_size || n>bound-(f-1))
+            throw std::overflow_error("rank dimensions overflow");
+        g.shape[axis]=n;
+        g.input_step[axis]=std::ptrdiff_t(g.pixels);
+        g.output_step[axis]=n>1 ? v.output_strides[i]:0;
+        g.footprint_step[axis]=g.footprint_size;
+        g.origin+=std::size_t(center)*g.footprint_size;
+        g.lower[axis]=std::max(-center,1-std::ptrdiff_t(n));
+        g.upper[axis]=std::min(std::ptrdiff_t(f-1)-center,std::ptrdiff_t(n-1));
+        g.pixels*=n;
+        g.footprint_size*=f;
+    }
+    const auto input_width=v.uint16 ? 2u:1u;
+    if(g.pixels>bound/input_width)throw std::overflow_error("rank buffer size overflow");
+
+    // Certify injective stores, including transposed, padded or unaligned
+    // outputs. A stride separates entire blocks of all smaller strides.
+    std::array<int,4> axes{0,1,2,3};
+    std::sort(axes.begin(),axes.end(),[&](int a,int b){return g.output_step[a]<g.output_step[b];});
+    auto span=width;
+    for(auto d:axes)if(g.shape[d]>1) {
+        if(g.output_step[d]<std::ptrdiff_t(span))throw std::invalid_argument("rank output stores overlap");
+        const auto stride=std::size_t(g.output_step[d]),extent=g.shape[d]-1;
+        if(stride>(bound-span)/extent)throw std::overflow_error("rank output strides overflow");
+        span+=extent*stride;
+    }
+    const auto base=reinterpret_cast<std::uintptr_t>(v.output);
+    const auto maximum=std::numeric_limits<std::uintptr_t>::max();
+    if(span>maximum-base)throw std::overflow_error("rank pointer range overflow");
+    const auto disjoint=[&](const void* data,std::size_t bytes) {
+        const auto low=reinterpret_cast<std::uintptr_t>(data);
+        if(bytes>maximum-low)throw std::overflow_error("rank pointer range overflow");
+        const auto high=low+bytes;
+        if(base>=high || base+span<=low)return;
+        // Find the last store starting below high. The block certificate
+        // makes this greedy descent exact even if the input lies in a gap.
+        auto dst=base;
+        for(auto it=axes.rbegin();it!=axes.rend();++it)if(g.shape[*it]>1) {
+            const auto stride=std::size_t(g.output_step[*it]);
+            dst+=std::min(g.shape[*it]-1,std::size_t((high-1-dst)/stride))*stride;
+        }
+        if(dst+width>low)throw std::invalid_argument("overlapping buffers are outside rank N-D coverage");
+    };
+    disjoint(v.image,g.pixels*input_width);
+    if(v.mask)disjoint(v.mask,g.pixels);
+    disjoint(v.footprint,g.footprint_size);
+    return g;
+}
+
+struct NDRun {Coordinates offset;std::size_t count;};
+struct NDPlan {
+    std::vector<NDRun> initial;
+    std::array<std::vector<NDRun>,4> enter,leave;
+    std::size_t population=0;
+};
+
+NDPlan nd_plan(const RankNDView& v,const NDLayout& g,RankOperation op) {
+    NDPlan plan;
+    const auto omit=op==RankOperation::noise_filter ? g.origin:g.footprint_size;
+    const auto active=[&](std::size_t i){return i!=omit && v.footprint[i]!=0;};
+    auto delta=g.lower;
+    auto index=g.origin;
+    for(int d=0;d<4;++d)index-=std::size_t(-delta[d])*g.footprint_step[d];
+    const auto append=[&](std::vector<NDRun>& runs) {
+        if(!runs.empty()) {
+            auto& prev=runs.back();
+            if(prev.offset[0]==delta[0] && prev.offset[1]==delta[1] && prev.offset[2]==delta[2] &&
+               prev.offset[3]+std::ptrdiff_t(prev.count)==delta[3]) {
+                ++prev.count;
+                return;
+            }
+        }
+        runs.push_back({delta,1});
+    };
+    for(;;) {
+        if(active(index)) {
+            ++plan.population;
+            append(plan.initial);
+            for(int d=0;d<4;++d)if(g.shape[d]>1) {
+                if(delta[d]==g.lower[d] || !active(index-g.footprint_step[d]))append(plan.leave[d]);
+                if(delta[d]==g.upper[d] || !active(index+g.footprint_step[d]))append(plan.enter[d]);
+            }
+        }
+        int d=3;
+        for(;d>=0 && delta[d]==g.upper[d];--d) {
+            index-=std::size_t(delta[d]-g.lower[d])*g.footprint_step[d];
+            delta[d]=g.lower[d];
+        }
+        if(d<0)break;
+        ++delta[d];
+        index+=g.footprint_step[d];
+    }
+    return plan;
+}
+
+template<class T,bool Prefix,bool CountsOnly>
+void nd_scan(const RankNDView& v,const NDLayout& g,const NDPlan& plan,const HistogramQuery& query,
+             Histogram& hist,std::size_t begin,std::size_t end) {
+    if(begin==end)return;
+    // Reflected mixed-radix order: a worker can start at any traversal
+    // index, then move exactly one cell per step, even across volumes.
+    Coordinates pos{},direction{};
+    std::ptrdiff_t pixel=0,byte=0;
+    auto code=begin;
+    for(int d=3;d>=0;--d) {
+        const auto digit=code%g.shape[d];
+        code/=g.shape[d];
+        direction[d]=(code&1) ? -1:1;
+        pos[d]=std::ptrdiff_t((code&1) ? g.shape[d]-1-digit:digit);
+        pixel+=pos[d]*g.input_step[d];
+        byte+=pos[d]*g.output_step[d];
+    }
+    const auto update_runs=[&](const std::vector<NDRun>& runs,int sign) {
+        for(const auto& run:runs) {
+            const auto t=std::size_t(pos[0]+run.offset[0]),p=std::size_t(pos[1]+run.offset[1]);
+            const auto r=std::size_t(pos[2]+run.offset[2]);
+            if(t>=g.shape[0] || p>=g.shape[1] || r>=g.shape[2])continue;
+            const auto c=pos[3]+run.offset[3];
+            const auto skip=std::max(std::ptrdiff_t{0},-c);
+            if(std::size_t(skip)>=run.count || c>=std::ptrdiff_t(g.shape[3]))continue;
+            const auto x=std::size_t(c+skip);
+            const auto n=std::min(run.count-std::size_t(skip),g.shape[3]-x);
+            const auto index=((t*g.shape[1]+p)*g.shape[2]+r)*g.shape[3]+x;
+            update_samples<T,Prefix,CountsOnly>(hist,v.image,v.mask,index,n,sign,false);
+        }
+    };
+    update_runs(plan.initial,1);
+    for(;;) {
+        query.write<T>(hist,v,static_cast<unsigned char*>(v.output)+byte,std::size_t(pixel));
+        if(++begin==end)break;
+        for(int d=3;d>=0;--d) {
+            const auto step=direction[d],next=pos[d]+step;
+            if(std::size_t(next)>=g.shape[d]){direction[d]=-step;continue;}
+            // Disjoint reads let us subtract first, so no intermediate
+            // counter or weighted sum ever exceeds a full neighborhood.
+            update_runs(step>0 ? plan.leave[d]:plan.enter[d],-1);
+            pos[d]=next;
+            pixel+=step*g.input_step[d];
+            byte+=step*g.output_step[d];
+            update_runs(step>0 ? plan.enter[d]:plan.leave[d],1);
+            break;
+        }
+    }
+}
+
+template<class T>
+void nd_run(const RankNDView& v,const NDLayout& g,const NDPlan& plan,const HistogramQuery& query) {
+    using R=RankOperation;
+    const auto op=query.op;
+    const bool prefix=op==R::equalize || op==R::median || (int(op)>=17 && int(op)<=28);
+    const bool counts_only=op==R::windowed_histogram;
+    const auto scan=[&](Histogram& hist,const HistogramQuery& q,std::size_t begin,std::size_t end) {
+        if(prefix)nd_scan<T,true,false>(v,g,plan,q,hist,begin,end);
+        else if(counts_only)nd_scan<T,false,true>(v,g,plan,q,hist,begin,end);
+        else nd_scan<T,false,false>(v,g,plan,q,hist,begin,end);
+    };
+    const bool narrow=v.output_type==PixelType::uint8 || v.output_type==PixelType::boolean;
+    const bool integral=narrow || v.output_type==PixelType::uint16;
+    if((op==R::subtract_mean && integral && ((v.bins&1) || (narrow && v.bins>256))) ||
+       (op==R::subtract_mean_percentile && narrow && v.bins>256)) {
+        auto check=query;
+        check.domain_only=true;
+        auto hist=query.histogram(v.bins,prefix,counts_only);
+        scan(hist,check,0,g.pixels);
+    }
+    const auto workers=detail::active_workers(g.pixels);
+    if(workers==1) {
+        auto hist=query.histogram(v.bins,prefix,counts_only);
+        return scan(hist,query,0,g.pixels);
+    }
+    // Allocate every worker's state before the first write.
+    std::vector<Histogram> states;
+    states.reserve(std::size_t(workers));
+    for(int i=0;i<workers;++i)states.push_back(query.histogram(v.bins,prefix,counts_only));
+    std::vector<std::exception_ptr> failures(std::size_t(workers),std::exception_ptr{});
+    detail::partition(g.pixels,workers,[&](auto begin,auto end,auto id){
+        try{scan(states[id],query,begin,end);}catch(...){failures[id]=std::current_exception();}
+    });
+    for(const auto& failure:failures)if(failure)std::rethrow_exception(failure);
+}
+} // namespace
+
+std::array<std::ptrdiff_t,4> rank_nd_center(std::span<const std::size_t> shape,RankOperation op,
+                                           std::ptrdiff_t x,std::ptrdiff_t y,std::ptrdiff_t z) {
+    const auto rank=shape.size();
+    if(!rank || rank>4 || int(op)<0 || int(op)>30)throw std::invalid_argument("invalid rank dimensions or operation");
+    Coordinates center{};
+    if(rank==1)center[0]=x;
+    else if(rank==2)center={y,x,0,0};
+    else if(rank==3)center=int(op)>=16 && int(op)<=28 ? Coordinates{0,y,x,0}:Coordinates{x,y,z,0};
+    else center={0,x,y,z};
+    for(std::size_t d=0;d<rank;++d) {
+        if(shape[d]>std::size_t(std::numeric_limits<std::ptrdiff_t>::max()))throw std::overflow_error("rank dimensions overflow");
+        const auto half=std::ptrdiff_t(shape[d]/2);
+        if(center[d]<-half || center[d]>=std::ptrdiff_t(shape[d])-half)
+            throw std::invalid_argument("half footprint + shift must be between 0 and footprint");
+        center[d]+=half;
+    }
+    return center;
+}
+
+void rank_nd_into(const RankNDView& v,RankOperation op,double p0,double p1,std::ptrdiff_t s0,std::ptrdiff_t s1) {
+    if(int(op)<0 || int(op)>30)throw std::invalid_argument("invalid rank operation");
+    if(int(op)>=17 && int(op)<=25)validate_percentiles(op,p0,p1);
+    const auto g=nd_layout(v,op);
+    const auto plan=nd_plan(v,g,op);
+    const auto population=std::uint64_t(std::min(g.pixels,plan.population));
+    const auto maximum=std::uint64_t(std::numeric_limits<std::int64_t>::max());
+    const auto largest=std::uint64_t(v.bins-1);
+    if(population>(std::uint64_t{1}<<52) || (largest && population>maximum/largest))
+        throw std::overflow_error("rank population or sum outside defined coverage");
+    if(op==RankOperation::otsu && largest && population && population>maximum/largest/population)
+        throw std::overflow_error("rank decisions moment products outside defined coverage");
+    const auto limit=std::numeric_limits<std::ptrdiff_t>::max();
+    if(int(op)>=26 && int(op)<=28 && population &&
+       (s0<std::ptrdiff_t(largest)-limit || s1>limit-std::ptrdiff_t(largest)) &&
+       (!v.mask || std::any_of(v.mask,v.mask+g.pixels,[](auto value){return value!=0;})))
+        throw std::invalid_argument("rank bilateral radius arithmetic outside defined coverage");
+    // Decisions and bilateral never index a bin using a masked center.
+    const bool masked=int(op)>=26;
+    const auto logs=prepare_bins(v,op,masked && !population ? 0:g.pixels,masked ? v.mask:nullptr);
+    const HistogramQuery query{op,logs,v.output_depth,false,p0,p1,s0,s1};
+    if(v.uint16)nd_run<std::uint16_t>(v,g,plan,query);
+    else nd_run<std::uint8_t>(v,g,plan,query);
+}
+
+void rank_percentile_into(const RankView& view,RankOperation op,double p0,double p1) {
+    if(int(op)<17 || int(op)>25)throw std::invalid_argument("invalid rank percentile operation");
+    validate_percentiles(op,p0,p1);
     percentile_run(view,op,p0,p1);
 }
 std::uint32_t rank_statistics_capabilities() noexcept {return 0xe000u;}

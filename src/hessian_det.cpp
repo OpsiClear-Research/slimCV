@@ -30,6 +30,35 @@ template<class T> bool fields(const void* const* input,T* output,std::size_t cou
 #endif
   if(!supported){valid.store(false,std::memory_order_relaxed);return;}
   for(auto i=begin;i<end;++i){
+   if(n==2){
+    const auto a00=double(static_cast<const T*>(input[0])[i]);
+    const auto a01=double(static_cast<const T*>(input[1])[i]);
+    const auto a11=double(static_cast<const T*>(input[2])[i]);
+    if(!std::isfinite(a00) || !std::isfinite(a01) || !std::isfinite(a11)){valid.store(false,std::memory_order_relaxed);return;}
+    const auto mx=std::max({std::abs(a00),std::abs(a01),std::abs(a11)});
+    if(mx==0. || (mx>=1e-140 && mx<=1e140)){
+     const double det=(a00*a11-a01*a01)+0.;
+     const T value=T(det);
+     if(!std::isfinite(value)){valid.store(false,std::memory_order_relaxed);return;}
+     output[i]=value;continue;
+    }
+   }else if(n==3){
+    const auto a00=double(static_cast<const T*>(input[0])[i]);
+    const auto a01=double(static_cast<const T*>(input[1])[i]);
+    const auto a02=double(static_cast<const T*>(input[2])[i]);
+    const auto a11=double(static_cast<const T*>(input[3])[i]);
+    const auto a12=double(static_cast<const T*>(input[4])[i]);
+    const auto a22=double(static_cast<const T*>(input[5])[i]);
+    if(!std::isfinite(a00) || !std::isfinite(a01) || !std::isfinite(a02) ||
+       !std::isfinite(a11) || !std::isfinite(a12) || !std::isfinite(a22)){valid.store(false,std::memory_order_relaxed);return;}
+    const auto mx=std::max({std::abs(a00),std::abs(a01),std::abs(a02),std::abs(a11),std::abs(a12),std::abs(a22)});
+    if(mx==0. || (mx>=1e-95 && mx<=1e95)){
+     const double det=(a00*(a11*a22-a12*a12)-a01*(a01*a22-a02*a12)+a02*(a01*a12-a02*a11))+0.;
+     const T value=T(det);
+     if(!std::isfinite(value)){valid.store(false,std::memory_order_relaxed);return;}
+     output[i]=value;continue;
+    }
+   }
    double a[25],sign=1.,logdet=0.;std::size_t field=0;bool singular=false;
    for(std::size_t r=0;r<n;++r)for(std::size_t c=r;c<n;++c){const auto v=double(static_cast<const T*>(input[field++])[i]);
     if(!std::isfinite(v)){valid.store(false,std::memory_order_relaxed);return;}a[r*n+c]=a[c*n+r]=v;}

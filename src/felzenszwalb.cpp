@@ -2,6 +2,7 @@
 #include "slimcv/runtime.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -29,16 +30,37 @@ struct GridEdges {
     Index down_end;
     Index diagonal_end;
     Index count;
+    std::uint64_t div_mul = 0;
+    unsigned div_shift = 0;
+    bool fast_div = false;
 
     GridEdges(Index height, Index w)
         : width(w), right(height * (w - 1)), down_end(right + (height - 1) * w),
           diagonal_end(down_end + (height - 1) * (w - 1)),
-          count(diagonal_end + (height - 1) * (w - 1)) {}
+          count(diagonal_end + (height - 1) * (w - 1)) {
+        if (w > 1 && right <= std::numeric_limits<std::int32_t>::max() &&
+            w - 1 <= std::numeric_limits<std::int32_t>::max()) {
+            const auto d = static_cast<std::uint32_t>(w - 1);
+            const unsigned s = static_cast<unsigned>(std::bit_width(d - 1u));
+            div_shift = 31u + s;
+            div_mul = ((std::uint64_t{1} << div_shift) + d - 1u) / d;
+            fast_div = true;
+        }
+    }
+
+    Index origin_of(Index local) const {
+        if (fast_div) {
+            const auto row = static_cast<Index>(
+                (static_cast<std::uint64_t>(local) * div_mul) >> div_shift);
+            return local + row;
+        }
+        return local + local / (width - 1);
+    }
 
     template<class Position>
-    std::pair<Position, Position> endpoints(Index edge, const Position* origins) const {
+    std::pair<Position, Position> endpoints(Index edge) const {
         if (edge < right) {
-            const Index left = origins[edge];
+            const Index left = origin_of(edge);
             return {Position(left), Position(left + 1)};
         }
         if (edge < down_end) {
@@ -46,17 +68,16 @@ struct GridEdges {
             return {Position(top), Position(top + width)};
         }
         if (edge < diagonal_end) {
-            const Index top = origins[edge - down_end];
+            const Index top = origin_of(edge - down_end);
             return {Position(top), Position(top + width + 1)};
         }
-        const Index top = origins[edge - diagonal_end];
+        const Index top = origin_of(edge - diagonal_end);
         return {Position(top + 1), Position(top + width)};
     }
 };
 
 template<Index fixed_channels>
 void fill_costs(const double* image, double* out, Index height, Index width, Index channels) {
-    const auto count = fixed_channels ? fixed_channels : channels;
 #ifdef SLIMCV_AVX2
     const bool vectorized = fixed_channels && has_avx2();
 #endif
@@ -79,13 +100,23 @@ void fill_costs(const double* image, double* out, Index height, Index width, Ind
                 }
             }
 #endif
-            for (; col < cols; ++col, a += channels, b += channels) {
-                double squared = 0;
-                for (Index channel = 0; channel < count; ++channel) {
-                    const double difference = a[channel] - b[channel];
-                    squared += difference * difference;
+            if constexpr (fixed_channels == 1) {
+                for (; col < cols; ++col, ++a, ++b) {
+                    const double difference = *a - *b;
+                    const double magnitude = std::fabs(difference);
+                    *out++ = (magnitude == 0.0 || (magnitude >= 0x1p-511 && magnitude <= 0x1p511))
+                        ? magnitude : std::sqrt(difference * difference);
                 }
-                *out++ = std::sqrt(squared);
+            } else {
+                const auto count = fixed_channels ? fixed_channels : channels;
+                for (; col < cols; ++col, a += channels, b += channels) {
+                    double squared = 0;
+                    for (Index channel = 0; channel < count; ++channel) {
+                        const double difference = a[channel] - b[channel];
+                        squared += difference * difference;
+                    }
+                    *out++ = std::sqrt(squared);
+                }
             }
         }
     };
@@ -111,19 +142,11 @@ Position find_root(Position* parent, Position pixel) {
     return pixel;
 }
 
-template<class Position>
-void label_components(const double* costs, const Index* order, Index* labels,
+template<class Position, class EdgeIndex>
+void label_components(const double* costs, const EdgeIndex* order, Index* labels,
                       Index height, Index width, double scale, Index min_size, Position* parent) {
     const GridEdges edges(height, width);
     const auto pixels = height * width;
-    // Right edges and both diagonal blocks share the same row-major origin
-    // map. Vertical edges already use their top endpoint as the local index.
-    std::unique_ptr<Position[]> origins(new Position[edges.right]);
-    Index origin = 0;
-    for (Index row = 0; row < height && width > 1; ++row)
-        for (Index col = 0; col < width - 1; ++col)
-            origins[origin++] = static_cast<Position>(row * width + col);
-
     std::iota(parent, parent + pixels, Position{0});
     std::vector<Position> sizes(static_cast<std::size_t>(pixels), 1);
     scale /= 255;
@@ -135,9 +158,10 @@ void label_components(const double* costs, const Index* order, Index* labels,
         return root;
     };
 
+    std::vector<std::pair<Position, Position>> deferred;
     for (Index i = 0; i < edges.count; ++i) {
-        const auto edge = order[i];
-        const auto [first, second] = edges.endpoints(edge, origins.get());
+        const auto edge = static_cast<Index>(order[i]);
+        const auto [first, second] = edges.template endpoints<Position>(edge);
         const auto a = find_root(parent, first);
         const auto b = find_root(parent, second);
         if (a == b) continue;
@@ -145,13 +169,14 @@ void label_components(const double* costs, const Index* order, Index* labels,
         if (cost < std::min(thresholds[a], thresholds[b])) {
             const auto root = join(a, b);
             thresholds[root] = static_cast<float>(cost + scale / static_cast<double>(sizes[root]));
+        } else if (min_size > 1 && (sizes[a] < min_size || sizes[b] < min_size)) {
+            deferred.emplace_back(a, b);
         }
     }
     if (min_size > 1) {
-        for (Index i = 0; i < edges.count; ++i) {
-            const auto [first, second] = edges.endpoints(order[i], origins.get());
-            const auto a = find_root(parent, first);
-            const auto b = find_root(parent, second);
+        for (const auto& [u, v] : deferred) {
+            const auto a = find_root(parent, u);
+            const auto b = find_root(parent, v);
             if (a != b && (sizes[a] < min_size || sizes[b] < min_size)) join(a, b);
         }
     }
@@ -194,8 +219,9 @@ void felzenszwalb_costs_into(const double* image, double* costs, Index height,
     }
 }
 
-void felzenszwalb_labels_into(const double* costs, const Index* order, Index* labels,
-                              Index height, Index width, double scale, Index min_size) {
+template<class EdgeIndex>
+static void labels_into(const double* costs, const EdgeIndex* order, Index* labels,
+                        Index height, Index width, double scale, Index min_size) {
     const auto pixels = height * width;
     if (pixels <= std::numeric_limits<std::int32_t>::max()) {
         std::unique_ptr<std::int32_t[]> parent(new std::int32_t[pixels]);
@@ -203,6 +229,17 @@ void felzenszwalb_labels_into(const double* costs, const Index* order, Index* la
     } else {
         label_components(costs, order, labels, height, width, scale, min_size, labels);
     }
+}
+
+void felzenszwalb_labels_into(const double* costs, const Index* order, Index* labels,
+                             Index height, Index width, double scale, Index min_size) {
+    labels_into(costs, order, labels, height, width, scale, min_size);
+}
+
+// Binding-only entry: the radix order has native 32-bit edge indices.
+void felzenszwalb_labels_u32_into(const double* costs, const std::uint32_t* order, Index* labels,
+                                 Index height, Index width, double scale, Index min_size) {
+    labels_into(costs, order, labels, height, width, scale, min_size);
 }
 
 } // namespace slimcv

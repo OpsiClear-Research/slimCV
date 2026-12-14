@@ -530,6 +530,7 @@ IntersectionCounts coloc_intersection_dense(const void* first,const void* second
     // signed zero is valid, and a signaling NaN reaches the staged path unread
     // by any floating-point comparison here.
     const auto one=[](Type type) -> std::uint64_t {
+        if(type==Type::float16)return 0x3c00;
         if(type==Type::float32)return 0x3f800000;
         if(type==Type::float64)return 0x3ff0000000000000ULL;
         return 1;
@@ -549,9 +550,10 @@ IntersectionCounts coloc_intersection_dense(const void* first,const void* second
 #endif
         const auto scan=[&](const auto& load0,const auto& load1) {
             for(auto i=begin;i<end;++i) {
-                const auto v=load0(i)&flags0,w=load1(i)&flags1;
-                const bool hit0=a==Type::boolean ? v!=0:v==one0;
-                const bool hit1=b==Type::boolean ? w!=0:w==one1;
+                const auto raw0=load0(i),raw1=load1(i);
+                const auto v=raw0&flags0,w=raw1&flags1;
+                const bool hit0=a==Type::boolean ? raw0!=0:raw0==one0;
+                const bool hit1=b==Type::boolean ? raw1!=0:raw1==one1;
                 counts[2]|=(a!=Type::boolean && v && !hit0) || (b!=Type::boolean && w && !hit1);
                 counts[0]+=hit0;
                 counts[1]+=hit0 && hit1;
@@ -948,19 +950,11 @@ auto manders_pairwise(std::size_t n,const Leaf& leaf) -> std::array<T,Overlap ? 
     for(std::size_t j=0;j<a.size();++j)a[j]+=b[j];
     return a;
 }
-template<class T,bool Overlap,class Leaf>
-int manders_reduce(std::size_t selected,std::size_t block,const Leaf& leaf,
-                   const unsigned& status,const Capture& capture,Type type,
-                   std::array<ColocScalar,3>& result,bool product_only) {
-    using Sums=std::array<T,Overlap ? 3:2>;
-    Sums sums{};
-    while(selected) {
-        const auto take=std::min(block,selected);
-        const auto partial=manders_pairwise<T,Overlap>(take,leaf);
-        for(std::size_t j=0;j<sums.size();++j)sums[j]+=partial[j];
-        selected-=take;
-    }
-    if((status&1) || capture.flags())return 0;
+template<class T,bool Overlap>
+int manders_finalize(const std::array<T,Overlap ? 3:2>& sums,unsigned status,
+                     unsigned extra_flags,const Capture& capture,Type type,
+                     std::array<ColocScalar,3>& result,bool product_only) {
+    if((status&1) || extra_flags || capture.flags())return 0;
     if(product_only) {
         if(!std::isfinite(sums[1]))return 0;
         result[1]=packed_scalar(type,sums[1]);
@@ -988,23 +982,117 @@ int manders_reduce(std::size_t selected,std::size_t block,const Leaf& leaf,
     return 3;
 }
 
+template<class T,bool Overlap,class Leaf>
+int manders_reduce(std::size_t selected,std::size_t block,const Leaf& leaf,
+                   const unsigned& status,const Capture& capture,Type type,
+                   std::array<ColocScalar,3>& result,bool product_only) {
+    using Sums=std::array<T,Overlap ? 3:2>;
+    Sums sums{};
+    while(selected) {
+        const auto take=std::min(block,selected);
+        const auto partial=manders_pairwise<T,Overlap>(take,leaf);
+        for(std::size_t j=0;j<sums.size();++j)sums[j]+=partial[j];
+        selected-=take;
+    }
+    return manders_finalize<T,Overlap>(sums,status,0u,capture,type,result,product_only);
+}
+
 template<class T,bool Overlap>
 int manders_contiguous(const unsigned char* first,const unsigned char* second,
                        std::size_t n,std::size_t block,Type type,
                        std::array<ColocScalar,3>& result) {
+    using Sums=std::array<T,Overlap ? 3:2>;
     Capture capture;
-    unsigned status=0;
+    unsigned status=0,parallel_flags=0;
     bool avx2=false;
 #ifdef SLIMCV_AVX2
     avx2=has_avx2();
 #endif
-    const auto leaf=[&](std::size_t length) {
-        const auto sums=manders_leaf<T,Overlap>(first,second,length,status,avx2);
-        first+=length*sizeof(T);
-        second+=length*(Overlap ? sizeof(T):1);
-        return sums;
-    };
-    return manders_reduce<T,Overlap>(n,block,leaf,status,capture,type,result,false);
+    const int workers=detail::active_workers(std::min(n,block));
+    if(workers<=1) {
+        const auto leaf=[&](std::size_t length) {
+            const auto sums=manders_leaf<T,Overlap>(first,second,length,status,avx2);
+            first+=length*sizeof(T);
+            second+=length*(Overlap ? sizeof(T):1);
+            return sums;
+        };
+        return manders_reduce<T,Overlap>(n,block,leaf,status,capture,type,result,false);
+    }
+    constexpr std::size_t second_item=Overlap ? sizeof(T):1;
+    Sums sums{};
+    std::size_t offset=0;
+    while(offset<n) {
+        const auto take=std::min(block,n-offset);
+        std::size_t leaves=1;
+        unsigned depth=0;
+        while(leaves<std::size_t(workers) && depth<8 && take>=leaves*2048) {
+            leaves<<=1;
+            ++depth;
+        }
+        if(leaves==1) {
+            const auto* p0=first+offset*sizeof(T);
+            const auto* p1=second+offset*second_item;
+            const auto leaf=[&](std::size_t length) {
+                const auto part=manders_leaf<T,Overlap>(p0,p1,length,status,avx2);
+                p0+=length*sizeof(T);
+                p1+=length*second_item;
+                return part;
+            };
+            const auto partial=manders_pairwise<T,Overlap>(take,leaf);
+            for(std::size_t j=0;j<sums.size();++j)sums[j]+=partial[j];
+        } else {
+            std::vector<std::pair<std::size_t,std::size_t>> spans;
+            spans.reserve(leaves);
+            auto split=[&](auto& self,std::size_t base,std::size_t len,unsigned level) -> void {
+                if(level==depth) {
+                    spans.emplace_back(base,len);
+                    return;
+                }
+                const auto left=(len/2)&~std::size_t(7);
+                self(self,base,left,level+1);
+                self(self,base+left,len-left,level+1);
+            };
+            split(split,offset,take,0);
+            std::vector<Sums> partial(leaves);
+            std::vector<unsigned> statuses(leaves,0),flags(leaves,0);
+            detail::partition(leaves,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+                std::fenv_t saved;
+                const bool held=std::feholdexcept(&saved)==0;
+                const unsigned fp_bad=(!held || !coloc_fp_supported()) ? 1u:0u;
+                for(std::size_t t=begin;t<end;++t) {
+                    const auto [base,len]=spans[t];
+                    const auto* p0=first+base*sizeof(T);
+                    const auto* p1=second+base*second_item;
+                    unsigned local_status=fp_bad;
+                    const auto leaf=[&](std::size_t length) {
+                        const auto part=manders_leaf<T,Overlap>(p0,p1,length,local_status,avx2);
+                        p0+=length*sizeof(T);
+                        p1+=length*second_item;
+                        return part;
+                    };
+                    partial[t]=manders_pairwise<T,Overlap>(len,leaf);
+                    statuses[t]=local_status;
+                }
+                if(held) {
+                    const auto f=std::fetestexcept(FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW|FE_INVALID);
+                    if(f && begin<end)flags[begin]|=1u;
+                    std::fesetenv(&saved);
+                }
+            });
+            for(std::size_t t=0;t<leaves;++t) {
+                status|=statuses[t];
+                parallel_flags|=flags[t];
+            }
+            for(std::size_t step=1;step<leaves;step<<=1) {
+                for(std::size_t t=0;t<leaves;t+=step<<1) {
+                    for(std::size_t j=0;j<sums.size();++j)partial[t][j]+=partial[t+step][j];
+                }
+            }
+            for(std::size_t j=0;j<sums.size();++j)sums[j]+=partial[0][j];
+        }
+        offset+=take;
+    }
+    return manders_finalize<T,Overlap>(sums,status,parallel_flags,capture,type,result,false);
 }
 
 template<class T,bool Overlap>

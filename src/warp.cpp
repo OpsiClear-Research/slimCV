@@ -389,9 +389,24 @@ bool fast(const Input* input, T* output, WarpShape source, WarpShape target,
             if (vectorized)
                 c = affine_row_avx2<decltype(gray)::value>(sampler, matrix, r, target.cols, dest);
 #endif
-            for (dest += c * channels; c < target.cols; ++c, dest += channels) {
-                const auto xy = matrix(T(c), T(r));
-                fast_pixel<Order, decltype(gray)::value>(sampler, xy[0], xy[1], dest);
+            const auto& p = matrix.p;
+            const T row_x = p[1] * T(r);
+            const T row_y = p[4] * T(r);
+            if (!matrix.projective) {
+                for (dest += c * channels; c < target.cols; ++c, dest += channels) {
+                    const T x = (p[0] * T(c) + row_x) + p[2];
+                    const T y = (p[3] * T(c) + row_y) + p[5];
+                    fast_pixel<Order, decltype(gray)::value>(sampler, x, y, dest);
+                }
+            } else {
+                const T row_z = p[7] * T(r);
+                for (dest += c * channels; c < target.cols; ++c, dest += channels) {
+                    const T cx = T(c);
+                    const T a = (p[0] * cx + row_x) + p[2];
+                    const T b = (p[3] * cx + row_y) + p[5];
+                    const T z = (p[6] * cx + row_z) + p[8];
+                    fast_pixel<Order, decltype(gray)::value>(sampler, a / z, b / z, dest);
+                }
             }
         });
     };
@@ -517,7 +532,12 @@ void generic_pixel(const Sample& sampler, double x, double y,
             if constexpr (Order == 0) {
                 const auto* at = sampler.input + (std::size_t(row) * sampler.shape.cols +
                     std::size_t(col)) * sampler.shape.channels;
-                std::copy_n(at, sampler.shape.channels, output);
+                if constexpr (Boolean) {
+                    for (std::size_t k = 0; k < sampler.shape.channels; ++k)
+                        output[k] = Output(at[k] != 0);
+                } else {
+                    std::copy_n(at, sampler.shape.channels, output);
+                }
             } else {
                 const double top = 1. - (y - double(row)), bottom = 1. - top;
                 const double left = 1. - (x - double(col)), right = 1. - left;
@@ -576,9 +596,23 @@ bool mapped_rows(WarpShape target, const WarpMap& map, Render render) {
             }
         }
         rows(target, [&](std::size_t r) {
-            for (std::size_t c = 0; c < target.cols; ++c) {
-                const auto xy = matrix(double(c), double(r));
-                render(r, c, xy[0], xy[1]);
+            const auto& mp = matrix.p;
+            const double row_x = mp[1] * double(r);
+            const double row_y = mp[4] * double(r);
+            if (!matrix.projective) {
+                for (std::size_t c = 0; c < target.cols; ++c) {
+                    const double cx = double(c);
+                    render(r, c, (mp[0] * cx + row_x) + mp[2], (mp[3] * cx + row_y) + mp[5]);
+                }
+            } else {
+                const double row_z = mp[7] * double(r);
+                for (std::size_t c = 0; c < target.cols; ++c) {
+                    const double cx = double(c);
+                    const double a = (mp[0] * cx + row_x) + mp[2];
+                    const double b = (mp[3] * cx + row_y) + mp[5];
+                    const double z = (mp[6] * cx + row_z) + mp[8];
+                    render(r, c, a / z, b / z);
+                }
             }
         });
         return true;
@@ -588,9 +622,10 @@ bool mapped_rows(WarpShape target, const WarpMap& map, Render render) {
                          double(target.cols) >= 1e8) return false;
         rows(target, [&](std::size_t r) {
             const double y = double(r) - p[1];
+            const double y2 = y * y;
             for (std::size_t c = 0; c < target.cols; ++c) {
                 const double x = double(c) - p[0];
-                const double rho = std::sqrt(x*x + y*y);
+                const double rho = std::sqrt(x*x + y2);
                 const double turn = p[2] + p[3] * std::exp(-rho/p[4]);
                 if constexpr (!Nearest) {
                     if (std::abs(turn) <= 32.) {

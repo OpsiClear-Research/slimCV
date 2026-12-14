@@ -326,18 +326,29 @@ void orientations(const ScaleOctave<T>& octave, const SiftOptions& p, double del
     std::fill_n(hist, p.n_bins, T(0));
     const auto& level = octave.levels[key.scale];
     const double gaussian = -2 * width * width;
+    const int cols_box = box.c1 - box.c0 + 1;
+    std::array<double, 256> exp_x_stack;
+    std::vector<double> exp_x_heap;
+    double* exp_x = exp_x_stack.data();
+    if (cols_box > 256) {
+        exp_x_heap.resize(std::size_t(cols_box));
+        exp_x = exp_x_heap.data();
+    }
+    for (int c = box.c0; c <= box.c1; ++c) {
+        const T dx = T(c - x);
+        exp_x[c - box.c0] = std::exp(double(dx * dx) / gaussian);
+    }
     for (int r = box.r0; r <= box.r1; ++r) {
         const T dy = T(r - y);
-        const T dy_squared = dy * dy;
+        const double exp_y = std::exp(double(dy * dy) / gaussian);
         const GradientRow<T> gradients(level, octave.height, octave.width, r);
         for (int c = box.c0; c <= box.c1; ++c) {
-            const T dx = T(c - x);
             const auto [dr, dc] = gradients.at(c);
             T theta = std::atan2(dc, dr);
             if (!std::isfinite(theta)) continue;
             if (theta < T(0)) theta += T(tau);
             const int bin = int(std::floor(theta / T(tau) * T(p.n_bins) + T(0.5))) % p.n_bins;
-            const double weight = std::exp(double(dy_squared + dx * dx) / gaussian);
+            const double weight = exp_y * exp_x[c - box.c0];
             hist[bin] = T(hist[bin] + weight * std::sqrt(dr * dr + dc * dc));
         }
     }
@@ -392,8 +403,22 @@ bool descriptor(const ScaleOctave<T>& octave, const SiftOptions& p, double delta
         spatial[j] = T(j + 1 - (1 + p.n_hist) / 2.0) * spacing;
     const auto& level = octave.levels[key.scale];
     const int row_stride = p.n_hist * p.n_ori;
+    const int cols_box = std::max(0, box.c1 - box.c0);
+    std::array<double, 256> exp_x_stack;
+    std::vector<double> exp_x_heap;
+    double* exp_x = exp_x_stack.data();
+    if (cols_box > 256) {
+        exp_x_heap.resize(std::size_t(cols_box));
+        exp_x = exp_x_heap.data();
+    }
+    const double gauss_d = double(gaussian);
+    for (int c = box.c0; c < box.c1; ++c) {
+        const T dx = T(c) - T(x);
+        exp_x[c - box.c0] = std::exp(double(dx * dx) / gauss_d);
+    }
     for (int r = box.r0; r < box.r1; ++r) {
         const T dy = T(r) - T(y);
+        const double exp_y = std::exp(double(dy * dy) / gauss_d);
         const T rotated_y = cos * dy, rotated_x = -sin * dy;
         const GradientRow<T> gradients(level, octave.height, octave.width, r);
         for (int c = box.c0; c < box.c1; ++c) {
@@ -402,7 +427,7 @@ bool descriptor(const ScaleOctave<T>& octave, const SiftOptions& p, double delta
             if (std::max(std::abs(yr), std::abs(xr)) >= T(radius)) continue;
             const auto [dr, dc] = gradients.at(c);
             const T theta = std::atan2(dc, dr) - T(key.orientation);
-            const T magnitude = std::sqrt(dr * dr + dc * dc) * std::exp((yr * yr + xr * xr) / gaussian);
+            const T magnitude = std::sqrt(dr * dr + dc * dc) * T(exp_y * exp_x[c - box.c0]);
             int bin = 0;
             T nearest = std::numeric_limits<T>::infinity();
             for (int j = 0; j < p.n_ori; ++j) {

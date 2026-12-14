@@ -4,8 +4,7 @@
 
 #include "bind_numpy.hpp"
 #include <nanobind/nanobind.h>
-#include <nanobind/stl/array.h>
-#include <nanobind/stl/unique_ptr.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <array>
@@ -13,12 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <type_traits>
-
-namespace slimcv {
-template<class T>
-bool slic_planar_into(const T*, std::size_t, const std::array<std::size_t, 4>&,
-                      const SlicOptions&, std::ptrdiff_t*, std::size_t);
-}
+#include <vector>
 
 namespace nb = nanobind;
 
@@ -29,7 +23,7 @@ enum class Input { unsupported, u8, f32, f64 };
 Input admissible(const slimcv::bindings::array& image, unsigned spatial_rank) {
     if (!slimcv::bindings::is_exact_ndarray(image) || !(image.flags() & slimcv::bindings::array::c_style) ||
         !image.writeable() || image.size() <= 0 || image.size() > (1 << 26) ||
-        (spatial_rank != 2 && spatial_rank != 3) ||
+        spatial_rank < 1 || spatial_rank > 4 ||
         (image.ndim() != spatial_rank && image.ndim() != spatial_rank + 1) ||
         std::fegetround() != FE_TONEAREST)
         return Input::unsupported;
@@ -60,7 +54,7 @@ Input admissible(const slimcv::bindings::array& image, unsigned spatial_rank) {
 }
 
 template<class T>
-bool call(const slimcv::bindings::array& image, const std::array<std::size_t, 4>& shape,
+bool call(const slimcv::bindings::array& image, std::span<const std::size_t> shape, std::size_t channels,
           const slimcv::SlicOptions& options, slimcv::bindings::array_t<Py_ssize_t>& labels,
           bool prepared, bool planar) {
     const auto* input = static_cast<const T*>(image.data());
@@ -69,12 +63,11 @@ bool call(const slimcv::bindings::array& image, const std::array<std::size_t, 4>
     const auto label_size = static_cast<std::size_t>(labels.size());
     nb::gil_scoped_release release;
     if constexpr (!std::is_same_v<T, std::uint8_t>) {
-        if (planar)
-            return slimcv::slic_planar_into(input, image_size, shape, options, output, label_size);
         if (prepared)
-            return slimcv::slic_prepared_into(input, image_size, shape, options, output, label_size);
+            return slimcv::slic_prepared_into(input, image_size, shape, channels,
+                                              options, output, label_size, planar);
     }
-    return slimcv::slic_into(input, image_size, shape, options, output, label_size);
+    return slimcv::slic_into(input, image_size, shape, channels, options, output, label_size);
 }
 
 }
@@ -85,7 +78,7 @@ void bind_slic(nb::module_& module) {
     }, nb::arg("image").noconvert(), nb::arg("spatial_rank"));
     module.def("slic_grid", [](
         const slimcv::bindings::array& image, unsigned rank, std::size_t count, double compactness,
-        std::size_t iterations, const std::array<double, 3>& spacing, bool connectivity,
+        std::size_t iterations, const std::vector<double>& spacing, bool connectivity,
         double min_size_factor, double max_size_factor, bool zero, Py_ssize_t start_label,
         bool prepared, bool planar) -> nb::object {
         const auto kind = admissible(image, rank);
@@ -94,19 +87,22 @@ void bind_slic(nb::module_& module) {
             return nb::none();
         const auto in_dtype = image.dtype();
         const auto in_ndim = image.ndim();
-        Py_ssize_t in_shape[4]{};
+        Py_ssize_t in_shape[5]{};
         std::copy_n(image.shape(), in_ndim, in_shape);
         const void* in_data = image.data();
-        const slimcv::SlicOptions options{count, compactness, iterations, spacing, connectivity,
-                                            min_size_factor, max_size_factor, zero, start_label};
-        std::array<std::size_t, 4> shape{1, 1, 1, 1};
+        // Earlier 2D callers pass the singleton-depth spacing as well.
+        if (spacing.size() != rank && !(rank == 2 && spacing.size() == 3))
+            throw nb::value_error("spacing must have one value per spatial dimension");
+        slimcv::SlicOptions options{count, compactness, iterations, {}, connectivity,
+                                    min_size_factor, max_size_factor, zero, start_label};
+        std::copy_n(spacing.end() - rank, rank, options.spacing.begin());
         const auto* spatial = in_shape + planar;
-        for (unsigned axis = 0; axis < rank; ++axis)
-            shape[3 - rank + axis] = static_cast<std::size_t>(spatial[axis]);
-        if (in_ndim != rank)
-            shape[3] = static_cast<std::size_t>(in_shape[planar ? 0 : rank]);
+        std::array<std::size_t, 4> extents;
+        std::copy_n(spatial, rank, extents.begin());
+        const std::span<const std::size_t> shape(extents.data(), rank);
+        const auto channels = in_ndim == rank ? 1u : static_cast<std::size_t>(in_shape[planar ? 0 : rank]);
         // Keep the public result as a writable view with independent storage.
-        const auto label_count = static_cast<std::size_t>(image.size()) / shape[3];
+        const auto label_count = static_cast<std::size_t>(image.size()) / channels;
         std::unique_ptr<Py_ssize_t[]> storage(new Py_ssize_t[label_count]);
         nb::capsule owner(storage.get(), [](void* data) noexcept { delete[] static_cast<Py_ssize_t*>(data); });
         auto* const data = storage.release();
@@ -124,13 +120,13 @@ void bind_slic(nb::module_& module) {
         bool success = false;
         switch (kind) {
         case Input::u8:
-            success = call<std::uint8_t>(image, shape, options, labels, prepared, planar);
+            success = call<std::uint8_t>(image, shape, channels, options, labels, prepared, planar);
             break;
         case Input::f32:
-            success = call<float>(image, shape, options, labels, prepared, planar);
+            success = call<float>(image, shape, channels, options, labels, prepared, planar);
             break;
         case Input::f64:
-            success = call<double>(image, shape, options, labels, prepared, planar);
+            success = call<double>(image, shape, channels, options, labels, prepared, planar);
             break;
         case Input::unsupported:
             break;

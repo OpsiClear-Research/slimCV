@@ -209,22 +209,37 @@ void segment(const T* image, const T* noise, Index* labels,
         col_radii[dy] = std::min(search_radius, static_cast<Index>(
             std::sqrt(cutoff_radius * cutoff_radius - y * y)));
     }
+    const double eps_scale = 1.0 + 4.0 * static_cast<double>(std::numeric_limits<T>::epsilon());
     for (Index row = 0; row < height; ++row) {
-        const auto top = std::max(Index{0}, row - search_radius);
-        const auto bottom = std::min(height, row + search_radius + 1);
         for (Index col = 0; col < width; ++col) {
             const auto pixel = row * width + col;
             const auto* values = planes + pixel;
             const auto density = densities[pixel];
             T closest = std::numeric_limits<T>::infinity();
             auto parent = pixel;
-            if constexpr (fixed_channels == 1) {
+            {
                 // All candidates outside the four axial neighbors have
                 // spatial distance squared >= 2. Visit in reference tie order.
                 const auto try_axial = [&](Index other) {
                     if (densities[other] <= density) return;
-                    const T delta = *values - planes[other];
-                    const T d = delta * delta + T{1};
+                    T d = 0;
+                    if constexpr (fixed_channels == 1) {
+                        const T delta = *values - planes[other];
+                        d = delta * delta;
+                    } else if constexpr (fixed_channels == 3) {
+                        const T d0 = values[0] - planes[other];
+                        const T d1 = values[count] - planes[other + count];
+                        const T d2 = values[2 * count] - planes[other + 2 * count];
+                        d = d0 * d0;
+                        d += d1 * d1;
+                        d += d2 * d2;
+                    } else {
+                        for (Index channel = 0; channel < channels; ++channel) {
+                            const T delta = values[channel * count] - planes[other + channel * count];
+                            d += delta * delta;
+                        }
+                    }
+                    d += T{1};
                     if (d < closest) {
                         closest = d;
                         parent = other;
@@ -242,62 +257,94 @@ void segment(const T* image, const T* noise, Index* labels,
                 closest = std::numeric_limits<T>::infinity();
                 parent = pixel;
             }
-            for (auto other_row = top; other_row < bottom; ++other_row) {
-                const auto dy = std::abs(other_row - row);
+            Index best_row = height;
+            const auto scan_row = [&](Index other_row, Index dy) {
                 const auto row_squared = squared[dy];
-                if (row_squared >= closest) continue;
-                const auto col_radius = col_radii[dy];
+                const bool earlier = other_row < best_row;
+                if (earlier ? (row_squared > closest) : (row_squared >= closest)) return;
+                auto col_radius = col_radii[dy];
+                if (std::isfinite(closest)) {
+                    const double rem = static_cast<double>(closest) - static_cast<double>(row_squared);
+                    if (rem < 0.0) return;
+                    const double max_dx = std::sqrt(rem) * eps_scale + 1.0;
+                    if (max_dx < static_cast<double>(col_radius))
+                        col_radius = static_cast<Index>(max_dx);
+                }
                 const auto left = std::max(Index{0}, col - col_radius);
                 const auto right = std::min(width, col + col_radius + 1);
                 const auto other = other_row * width + left;
+                const T limit = (earlier && std::isfinite(closest))
+                    ? std::nextafter(closest, std::numeric_limits<T>::infinity())
+                    : closest;
+                T row_best = limit;
+                Index row_parent = parent;
                 Index i = 0;
 #ifdef SLIMCV_AVX2
                 if constexpr (vectorized) {
                     i = simd::quickshift_parent_row<T, fixed_channels>(values, planes + other,
                         densities.data() + other, density, row_squared, squared + (left - col),
-                        right - left, count, channels, other, closest, parent);
+                        right - left, count, channels, other, row_best, row_parent);
                 }
 #endif
                 for (; i < right - left; ++i) {
                     const auto col_squared = squared[left + i - col];
-                    if (row_squared + col_squared >= closest || densities[other + i] <= density) continue;
+                    if (row_squared + col_squared >= row_best || densities[other + i] <= density) continue;
                     const auto squared_distance = distance<T, fixed_channels>(
                         values, planes + other + i, row_squared,
                         col_squared, count, channels);
-                    if (squared_distance < closest) {
-                        closest = squared_distance;
-                        parent = other + i;
+                    if (squared_distance < row_best) {
+                        row_best = squared_distance;
+                        row_parent = other + i;
                     }
                 }
+                if (row_best < limit) {
+                    closest = row_best;
+                    parent = row_parent;
+                    best_row = other_row;
+                }
+            };
+            scan_row(row, 0);
+            for (Index dy = 1; dy <= search_radius; ++dy) {
+                if (squared[dy] > closest) break;
+                if (row >= dy) scan_row(row - dy, dy);
+                if (row + dy < height) scan_row(row + dy, dy);
             }
             labels[pixel] = static_cast<T>(std::sqrt(static_cast<double>(closest))) <= max_distance
                             ? parent : pixel;
         }
     }
 
+    // Pass 1: path compression while numbering each root in pixel order as
+    // -1 - next++. Nodes whose root precedes them receive the encoded label
+    // directly; nodes with a later root compress to that root index.
+    Index next = 0;
     for (Index pixel = 0; pixel < count; ++pixel) {
-        auto root = pixel;
-        while (labels[root] != root) root = labels[root];
+        const auto first = labels[pixel];
+        if (first < 0) continue;
+        if (first == pixel) {
+            labels[pixel] = -1 - next++;
+            continue;
+        }
+        auto root = first;
+        while (labels[root] >= 0 && labels[root] != root) root = labels[root];
+        const auto target = labels[root] < 0 ? labels[root] : root;
         auto node = pixel;
-        while (labels[node] != root) {
+        while (labels[node] != target) {
             const auto next_node = labels[node];
-            labels[node] = root;
+            labels[node] = target;
             node = next_node;
         }
     }
-    // Encode labels as negative values until all compressed root indices have
-    // been resolved. Numbering the roots in pixel order preserves tie order.
-    Index next = 0;
+    // Pass 2: decode all negative labels and resolve remaining forward roots.
     for (Index pixel = 0; pixel < count; ++pixel) {
-        if (labels[pixel] == pixel)
-            labels[pixel] = -1 - next++;
+        const auto v = labels[pixel];
+        if (v < 0) {
+            labels[pixel] = -1 - v;
+        } else {
+            const auto r = labels[v];
+            labels[pixel] = r < 0 ? -1 - r : r;
+        }
     }
-    for (Index pixel = 0; pixel < count; ++pixel) {
-        if (labels[pixel] >= 0)
-            labels[pixel] = labels[labels[pixel]];
-    }
-    for (Index pixel = 0; pixel < count; ++pixel)
-        labels[pixel] = -1 - labels[pixel];
 }
 
 template<bool vectorized, class T>

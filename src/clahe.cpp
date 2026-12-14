@@ -82,9 +82,25 @@ void clahe_into(const std::uint16_t* input,void* output,bool single,
     const std::size_t bin_width=1+16384/bins;
     const int workers=detail::active_workers(count);
     std::vector<std::uint16_t> quantized(count),mapped(count);
+    std::vector<std::uint16_t> q_lut;
+    if(low!=high && count>std::size_t(high-low)+1) {
+        const auto span=std::size_t(high-low);
+        q_lut.resize(span+1);
+        for(std::size_t d=0;d<=span;++d) {
+            const double value=double(d)/double(span)*16383.;
+            const double floor=std::floor(value),fraction=value-floor;
+            const auto rounded=std::size_t(floor)+(fraction>.5 || (fraction==.5 && (std::size_t(floor)&1)));
+            q_lut[d]=std::uint16_t(rounded/bin_width);
+        }
+    }
     detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
         if(low==high) {
             std::fill(quantized.begin()+begin,quantized.begin()+end,std::uint16_t(std::min(unsigned(low),16383u)/bin_width));
+            return;
+        }
+        if(!q_lut.empty()) {
+            const auto* lut=q_lut.data();
+            for(std::size_t i=begin;i<end;++i)quantized[i]=lut[input[i]-low];
             return;
         }
         std::size_t i=begin;
@@ -130,6 +146,7 @@ void clahe_into(const std::uint16_t* input,void* output,bool single,
     const auto width=shape.back(),rows=count/width,edges=std::size_t(1)<<ndim;
     detail::partition(rows,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
         std::vector<const std::int32_t*> maps(edges);
+        std::vector<std::size_t> row_tiles(edges);
         std::vector<double> fractions(ndim),factors(edges*(ndim-1));
         std::vector<std::size_t> block(ndim);
         for(std::size_t row=begin;row<end;++row) {
@@ -137,23 +154,27 @@ void clahe_into(const std::uint16_t* input,void* output,bool single,
                 const auto padded=(row*width/source_strides[d]%shape[d])+kernel[d]/2;
                 block[d]=padded/kernel[d];fractions[d]=double(padded%kernel[d])/double(kernel[d]);
             }
+            for(std::size_t edge=0;edge<edges;++edge) {
+                std::size_t tile=0;
+                for(std::size_t d=0;d+1<ndim;++d) {
+                    const auto upper=(edge>>(ndim-1-d))&1;
+                    const auto coordinate=block[d]+upper;
+                    tile+=std::min(coordinate ? coordinate-1 : 0,tile_shape[d]-1)*tile_strides[d];
+                }
+                row_tiles[edge]=tile;
+                for(std::size_t k=0;k+1<ndim;++k) {
+                    const auto d=ndim-2-k,upper=(edge>>(k+1))&1;
+                    factors[edge*(ndim-1)+k]=upper ? fractions[d] : 1.-fractions[d];
+                }
+            }
             for(std::size_t x=0;x<width;) {
                 const auto offset=(x+kernel.back()/2)%kernel.back();
                 block.back()=(x+kernel.back()/2)/kernel.back();
                 const auto length=std::min(width-x,kernel.back()-offset);
-                for(std::size_t edge=0;edge<edges;++edge) {
-                    std::size_t tile=0;
-                    for(std::size_t d=0;d<ndim;++d) {
-                        const auto upper=(edge>>(ndim-1-d))&1;
-                        const auto coordinate=block[d]+upper;
-                        tile+=std::min(coordinate ? coordinate-1 : 0,tile_shape[d]-1)*tile_strides[d];
-                    }
-                    maps[edge]=mappings.data()+tile*bins;
-                    for(std::size_t k=0;k+1<ndim;++k) {
-                        const auto d=ndim-2-k,upper=(edge>>(k+1))&1;
-                        factors[edge*(ndim-1)+k]=upper ? fractions[d] : 1.-fractions[d];
-                    }
-                }
+                const auto x_lo=std::min(block.back() ? block.back()-1 : 0,tile_shape.back()-1);
+                const auto x_hi=std::min(block.back(),tile_shape.back()-1);
+                for(std::size_t edge=0;edge<edges;++edge)
+                    maps[edge]=mappings.data()+(row_tiles[edge]+((edge&1) ? x_hi : x_lo))*bins;
                 const auto base=row*width+x;std::size_t done=0;
 #ifdef SLIMCV_AVX2
                 if(has_avx2())done=simd::clahe_line(quantized.data()+base,mapped.data()+base,length,
@@ -176,16 +197,52 @@ void clahe_into(const std::uint16_t* input,void* output,bool single,
     });
     const auto result_bounds=std::minmax_element(mapped.begin(),mapped.end());
     const auto minimum=*result_bounds.first,maximum=*result_bounds.second;
-    detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
-        if(single) {
-            auto* p=static_cast<float*>(output);
-            for(auto i=begin;i<end;++i)p[i]=minimum==maximum ? std::min(float(mapped[i]),1.f) :
-                float(mapped[i]-minimum)/float(maximum-minimum);
+    if(single) {
+        auto* p=static_cast<float*>(output);
+        if(minimum==maximum) {
+            const float constant=std::min(float(minimum),1.f);
+            detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+                std::fill(p+begin,p+end,constant);
+            });
         } else {
-            auto* p=static_cast<double*>(output);
-            for(auto i=begin;i<end;++i)p[i]=minimum==maximum ? std::min(double(mapped[i]),1.) :
-                double(mapped[i]-minimum)/double(maximum-minimum);
+            const auto span=std::size_t(maximum-minimum);
+            std::vector<float> norm_lut;
+            if(count>span+1) {
+                norm_lut.resize(span+1);
+                for(std::size_t d=0;d<=span;++d)norm_lut[d]=float(d)/float(span);
+            }
+            detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+                if(!norm_lut.empty()) {
+                    const auto* lut=norm_lut.data();
+                    for(auto i=begin;i<end;++i)p[i]=lut[mapped[i]-minimum];
+                } else {
+                    for(auto i=begin;i<end;++i)p[i]=float(mapped[i]-minimum)/float(span);
+                }
+            });
         }
-    });
+    } else {
+        auto* p=static_cast<double*>(output);
+        if(minimum==maximum) {
+            const double constant=std::min(double(minimum),1.);
+            detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+                std::fill(p+begin,p+end,constant);
+            });
+        } else {
+            const auto span=std::size_t(maximum-minimum);
+            std::vector<double> norm_lut;
+            if(count>span+1) {
+                norm_lut.resize(span+1);
+                for(std::size_t d=0;d<=span;++d)norm_lut[d]=double(d)/double(span);
+            }
+            detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+                if(!norm_lut.empty()) {
+                    const auto* lut=norm_lut.data();
+                    for(auto i=begin;i<end;++i)p[i]=lut[mapped[i]-minimum];
+                } else {
+                    for(auto i=begin;i<end;++i)p[i]=double(mapped[i]-minimum)/double(span);
+                }
+            });
+        }
+    }
 }
 }

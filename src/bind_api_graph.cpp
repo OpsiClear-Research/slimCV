@@ -6,6 +6,7 @@
 #include <nanobind/stl/vector.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace nb = nanobind;
@@ -267,6 +268,65 @@ struct CSR {
     }
 };
 struct CSRMatrix : CSR {};
+Obj sort_callback_rows(const b::array& offsets, const b::array& columns, b::array values,
+                       std::size_t count, std::size_t max_degree) {
+    // Only the callback result is gathered: it may be strided, read-only,
+    // or retained by the callback. The private column array can be sorted in place.
+    const auto index_type = b::dtype::of<Py_ssize_t>();
+    const auto edges = columns.size();
+    if (values.ndim() != 1 || values.size() != edges)
+        throw nb::value_error("edge_function must return one value per edge");
+    if (!PyTypeNum_ISNUMBER(values.dtype().num()) || values.dtype().num() == NPY_HALF)
+        throw nb::value_error("unsupported sparse graph data dtype");
+    if (!b::is_native_byteorder(values.dtype()))
+        values = b::as_array(values.attr("astype")(values.dtype().attr("newbyteorder")("=")));
+    if (offsets.ndim() != 1 || columns.ndim() != 1 ||
+        static_cast<std::size_t>(offsets.size()) != count + 1)
+        throw nb::value_error("invalid CSR buffers");
+    const b::ValidatedView row_view(offsets, index_type, "invalid CSR offsets");
+    const b::ValidatedView col_view(columns, index_type, "invalid CSR columns", {.writeable = true});
+    const auto dtype = values.dtype();
+    const b::ValidatedView value_view(values, dtype, "invalid edge_function result",
+        {.match_strides = true, .require_c_style = false, .require_aligned = false});
+    auto sorted = b::empty_c_array(dtype, &edges, 1, true);
+    row_view.validate();
+    col_view.validate();
+    value_view.validate();
+    const auto* rows = static_cast<const Py_ssize_t*>(offsets.data());
+    auto* cols = static_cast<Py_ssize_t*>(columns.mutable_data());
+    const auto* src = static_cast<const char*>(values.data());
+    auto* dst = static_cast<char*>(sorted.mutable_data());
+    const auto stride = values.strides(0), bytes = dtype.itemsize();
+    {
+        nb::gil_scoped_release release;
+        std::vector<std::pair<Py_ssize_t, Py_ssize_t>> row;
+        row.reserve(std::min(max_degree, static_cast<std::size_t>(edges)));
+        if (rows[0] != 0 || rows[count] != edges) throw std::invalid_argument("invalid CSR offsets");
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto start = rows[i], stop = rows[i + 1];
+            if (stop < start || stop > edges) throw std::invalid_argument("invalid CSR offsets");
+            if (start == stop) continue;
+            if (std::is_sorted(cols + start, cols + stop)) {
+                if (stride == bytes)
+                    std::memcpy(dst + start * bytes, src + start * stride, (stop - start) * bytes);
+                else for (auto j = start; j < stop; ++j)
+                    std::memcpy(dst + j * bytes, src + j * stride, bytes);
+                continue;
+            }
+            row.clear();
+            for (auto j = start; j < stop; ++j) row.emplace_back(cols[j], j);
+            std::sort(row.begin(), row.end());
+            auto j = start;
+            for (const auto& [col, from] : row) {
+                cols[j] = col;
+                std::memcpy(dst + j * bytes, src + from * stride, bytes);
+                ++j;
+            }
+        }
+    }
+    return sorted;
+}
+
 Obj pixel_graph(Obj image, Obj mask, Obj edge, int connectivity, Obj spacing, const std::string& type) {
     if (type != "array" && type != "matrix")
         throw nb::value_error(("`sparse_type` must be 'array' or 'matrix', got " + type).c_str());
@@ -285,7 +345,12 @@ Obj pixel_graph(Obj image, Obj mask, Obj edge, int connectivity, Obj spacing, co
     Obj order = n.attr("argsort")(lens, "kind"_a = "stable")[nb::slice(nb::int_(1), nb::none(), nb::int_(1))];
     if (edge.is_none())
         order.attr("sort")();
-    auto geometry = grid(dims, moves[order], lens[order], true);
+    Obj move_lengths = lens[order];
+    const auto length_num = b::as_array(move_lengths).dtype().num();
+    const bool direct = length_num == NPY_DOUBLE;
+    // For other spacing dtypes carry exact (small) move indices in a grid,
+    // not lossy double conversions of its lengths.
+    auto geometry = grid(dims, moves[order], direct ? move_lengths : n.attr("arange")(nb::len(order)), true);
     bool binary = b::as_array(image).dtype().num() == NPY_BOOL;
     Obj selected = mask.is_none() && binary ? image : mask;
     Obj flat = image.attr("ravel")();
@@ -293,24 +358,38 @@ Obj pixel_graph(Obj image, Obj mask, Obj edge, int connectivity, Obj spacing, co
         selected = selected.attr("ravel")();
     Obj buffers = nb::none();
     auto pixels = b::as_array(flat);
-    if (edge.is_none() && !binary && b::is_native_byteorder(pixels.dtype()) && b::is_aligned_c(pixels) &&
-        (pixels.dtype().num() == NPY_FLOAT || pixels.dtype().num() == NPY_DOUBLE))
-        buffers = c.attr("graph_paths_pixel")(geometry, selected, flat, sizeof(Py_ssize_t));
+    if (edge.is_none() && !binary) {
+        if (PyTypeNum_ISINTEGER(pixels.dtype().num()) &&
+            (direct || length_num == NPY_LONGDOUBLE || length_num == NPY_CDOUBLE || length_num == NPY_CLONGDOUBLE)) {
+            // A byte-swapped/unaligned image needs at most one image-sized
+            // conversion, never a pair of edge-sized gathers.
+            if (!b::is_native_byteorder(pixels.dtype()) || !b::is_aligned_c(pixels))
+                flat = n.attr("require")(flat, pixels.dtype().attr("newbyteorder")("="), "requirements"_a = "A");
+            buffers = c.attr("graph_paths_pixel")(geometry, selected, flat, sizeof(Py_ssize_t),
+                                                  direct ? nb::none() : move_lengths);
+        } else if (direct && b::is_native_byteorder(pixels.dtype()) && b::is_aligned_c(pixels) &&
+                   (pixels.dtype().num() == NPY_FLOAT || pixels.dtype().num() == NPY_DOUBLE)) {
+            buffers = c.attr("graph_paths_pixel")(geometry, selected, flat, sizeof(Py_ssize_t));
+        }
+    }
     bool weighted = !buffers.is_none();
     if (!weighted)
         buffers = c.attr("graph_paths_pixel")(geometry, selected, nb::none(), sizeof(Py_ssize_t));
     Obj nodes = buffers[0], indptr = buffers[1], indices = buffers[2], data = buffers[3];
+    if (!weighted && !direct) data = move_lengths[data.attr("astype")("intp")];
     size_t count = nb::len(nodes);
     if (!edge.is_none() || (!binary && !weighted)) {
-        auto rows =
-            n.attr("repeat")(n.attr("arange")(count, "dtype"_a = indptr.attr("dtype")), n.attr("diff")(indptr));
-        Obj values = flat[nodes];
-        data = edge.is_none() ? n.attr("abs")(values[rows] - values[indices]) * data
-                              : edge(values[rows], values[indices], data);
-        if (!edge.is_none()) {
-            auto perm = n.attr("lexsort")(nb::make_tuple(indices, rows));
-            indices = indices[perm];
-            data = n.attr("asarray")(data)[perm];
+        Obj values = count == nb::len(flat) ? flat : Obj(flat[nodes]);
+        Obj left = n.attr("repeat")(values, n.attr("diff")(indptr));
+        Obj right = values[indices];
+        if (edge.is_none()) {
+            // NumPy handles other dtypes and replays exceptional arithmetic
+            // under the caller's warning policy.
+            data = n.attr("abs")(left - right) * data;
+        } else {
+            auto returned = b::as_array(n.attr("asarray")(edge(left, right, data)));
+            data = sort_callback_rows(b::as_array(indptr), b::as_array(indices),
+                                      std::move(returned), count, offsets.size() - 1);
         }
     }
     CSR graph{data, indices, indptr, nb::make_tuple(count, count)};

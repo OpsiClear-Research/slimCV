@@ -1,5 +1,6 @@
 #include "slimcv/denoise_bilateral.hpp"
 #include "slimcv/runtime.hpp"
+#include "execution.hpp"
 
 #include <algorithm>
 #include <array>
@@ -92,6 +93,32 @@ void evaluate_gray_block(const T* center, std::size_t width, std::size_t window,
 }
 
 #ifdef SLIMCV_BILATERAL_AVX2
+BILATERAL_AVX_ENTRY void evaluate_gray_avx2_8(
+    const float* center, std::size_t width, std::size_t window, const float* color,
+    const float* spatial, float scale, float last_bin, float* output) {
+    const auto radius = window / 2;
+    const auto* first = center - radius * width - radius;
+    const auto centers = _mm256_loadu_ps(center);
+    const auto scales = _mm256_set1_ps(scale);
+    const auto last = _mm256_set1_ps(last_bin);
+    auto sum = _mm256_setzero_ps();
+    auto total = _mm256_setzero_ps();
+    for (std::size_t kr = 0; kr < window; ++kr) {
+        const auto* line = first + kr * width;
+        for (std::size_t kc = 0; kc < window; ++kc) {
+            const auto neighbor = _mm256_loadu_ps(line + kc);
+            const auto delta = _mm256_sub_ps(centers, neighbor);
+            const auto squared = _mm256_mul_ps(delta, delta);
+            const auto distance = _mm256_sqrt_ps(squared);
+            const auto bins = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_mul_ps(distance, scales), last));
+            const auto weight = _mm256_mul_ps(_mm256_set1_ps(*spatial++), _mm256_i32gather_ps(color, bins, 4));
+            sum = _mm256_add_ps(sum, _mm256_mul_ps(neighbor, weight));
+            total = _mm256_add_ps(total, weight);
+        }
+    }
+    _mm256_storeu_ps(output, _mm256_div_ps(sum, total));
+}
+
 BILATERAL_AVX_ENTRY void evaluate_gray_avx2(
     const float* center, std::size_t width, std::size_t window, const float* color,
     const float* spatial, float scale, float last_bin, float* output) {
@@ -107,10 +134,8 @@ BILATERAL_AVX_ENTRY void evaluate_gray_avx2(
         for (std::size_t kc = 0; kc < window; ++kc) {
             const auto neighbor = _mm_loadu_ps(line + kc);
             const auto delta = _mm_sub_ps(centers, neighbor);
-            const auto squared = _mm_add_ps(_mm_setzero_ps(), _mm_mul_ps(delta, delta));
-            // As in the scalar path, round the squared difference to float,
-            // take the root in double, then narrow before scaling the bin.
-            const auto distance = _mm256_cvtpd_ps(_mm256_sqrt_pd(_mm256_cvtps_pd(squared)));
+            const auto squared = _mm_mul_ps(delta, delta);
+            const auto distance = _mm_sqrt_ps(squared);
             const auto bins = _mm_cvttps_epi32(_mm_min_ps(_mm_mul_ps(distance, scales), last));
             const auto weight = _mm_mul_ps(_mm_set1_ps(*spatial++), _mm_i32gather_ps(color, bins, 4));
             sum = _mm_add_ps(sum, _mm_mul_ps(neighbor, weight));
@@ -135,7 +160,7 @@ BILATERAL_AVX_ENTRY void evaluate_gray_avx2(
         for (std::size_t kc = 0; kc < window; ++kc) {
             const auto neighbor = _mm256_loadu_pd(line + kc);
             const auto delta = _mm256_sub_pd(centers, neighbor);
-            const auto squared = _mm256_add_pd(_mm256_setzero_pd(), _mm256_mul_pd(delta, delta));
+            const auto squared = _mm256_mul_pd(delta, delta);
             const auto distance = _mm256_sqrt_pd(squared);
             const auto bins = _mm256_cvttpd_epi32(_mm256_min_pd(_mm256_mul_pd(distance, scales), last));
             const auto weight = _mm256_mul_pd(_mm256_set1_pd(*spatial++), _mm256_i32gather_pd(color, bins, 8));
@@ -161,35 +186,50 @@ void stencil(const T* image, std::size_t height, std::size_t width,
 #ifdef SLIMCV_BILATERAL_AVX2
     const bool vectorized = Channels == 1 && has_avx2();
 #endif
-    for (std::size_t row = 0; row < height; ++row) {
-        const auto first = row >= radius && row + radius < height && width > 2 * radius
-            ? radius : width;
-        const auto last = first == width ? width : width - radius;
-        const auto border = [&](std::size_t col) {
-            evaluate<T, Channels, false>(image, height, width, row, col, window, cval,
-                color, spatial, scale, last_bin, result + (row * width + col) * Channels);
-        };
-        std::size_t col = 0;
-        for (; col < first; ++col) border(col);
-        if constexpr (Channels == 1) {
-            for (; col + 4 <= last; col += 4) {
-                const auto index = row * width + col;
+    const auto work = height * width * window * window * Channels;
+    const int workers = detail::active_workers(work);
+    detail::partition(height, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+        for (std::size_t row = begin; row < end; ++row) {
+            const auto first = row >= radius && row + radius < height && width > 2 * radius
+                ? radius : width;
+            const auto last = first == width ? width : width - radius;
+            const auto border = [&](std::size_t col) {
+                evaluate<T, Channels, false>(image, height, width, row, col, window, cval,
+                    color, spatial, scale, last_bin, result + (row * width + col) * Channels);
+            };
+            std::size_t col = 0;
+            for (; col < first; ++col) border(col);
+            if constexpr (Channels == 1) {
 #ifdef SLIMCV_BILATERAL_AVX2
-                if (vectorized) {
-                    evaluate_gray_avx2(image + index, width, window, color, spatial, scale,
-                                       last_bin, result + index);
-                    continue;
+                if constexpr (std::is_same_v<T, float>) {
+                    if (vectorized) {
+                        for (; col + 8 <= last; col += 8) {
+                            const auto index = row * width + col;
+                            evaluate_gray_avx2_8(image + index, width, window, color, spatial, scale,
+                                                 last_bin, result + index);
+                        }
+                    }
                 }
 #endif
-                evaluate_gray_block(image + index, width, window, color, spatial, scale,
-                                    last_bin, result + index);
+                for (; col + 4 <= last; col += 4) {
+                    const auto index = row * width + col;
+#ifdef SLIMCV_BILATERAL_AVX2
+                    if (vectorized) {
+                        evaluate_gray_avx2(image + index, width, window, color, spatial, scale,
+                                           last_bin, result + index);
+                        continue;
+                    }
+#endif
+                    evaluate_gray_block(image + index, width, window, color, spatial, scale,
+                                        last_bin, result + index);
+                }
             }
+            for (; col < last; ++col)
+                evaluate<T, Channels, true>(image, height, width, row, col, window, cval,
+                    color, spatial, scale, last_bin, result + (row * width + col) * Channels);
+            for (; col < width; ++col) border(col);
         }
-        for (; col < last; ++col)
-            evaluate<T, Channels, true>(image, height, width, row, col, window, cval,
-                color, spatial, scale, last_bin, result + (row * width + col) * Channels);
-        for (; col < width; ++col) border(col);
-    }
+    });
 }
 
 }  // namespace

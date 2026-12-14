@@ -1,5 +1,6 @@
 #include "approximate_polygon_simd.hpp"
 #include "execution.hpp"
+#include <algorithm>
 #include <atomic>
 #include <cfenv>
 #include <cstring>
@@ -40,6 +41,7 @@ bool approximate_polygon_select(const ApproximatePolygonInput& input,double tole
     while(!stack.empty()) {
         const auto interval=stack.back();stack.pop_back();
         const auto start=interval.first,end=interval.second;
+        if(end-start<2&&(!trig||input.count>=3))continue;
         const auto* first=input.data+std::ptrdiff_t(start)*input.row_stride;
         const auto* last=input.data+std::ptrdiff_t(end)*input.row_stride;
         ApproximatePolygonSegment segment{first[0],first[input.column_stride],last[0],last[input.column_stride],0,0,0,0,0};
@@ -57,24 +59,64 @@ bool approximate_polygon_select(const ApproximatePolygonInput& input,double tole
         if(!finite(segment.offset)||std::fetestexcept(bad_flags))return false;
         if(end-start<2)continue;
         const auto begin=start+1,count=end-start-1;
-        std::atomic<bool> refused{false};
-        partition(count,count>=parallel_min?workers:1,[&](auto low,auto high,auto) {
-            Capture local;if(!local.active()){refused.store(true,std::memory_order_relaxed);return;}
-            auto index=begin+low;const auto stop=begin+high;
+        const int active=count>=parallel_min?workers:1;
+        std::size_t split=begin;
+        double maximum=-1.;
+        if(active<=1) {
+            constexpr std::size_t tile=1024;
+            for(std::size_t tile_begin=begin;tile_begin<end;tile_begin+=tile) {
+                const auto tile_end=std::min(tile_begin+tile,end);
+                auto index=tile_begin;
 #ifdef SLIMCV_AVX2
-            if(vectorized)index+=simd::approximate_polygon_distances(input,index,stop-index,distances,segment);
+                if(vectorized)index+=simd::approximate_polygon_distances(input,index,tile_end-index,distances,segment);
 #endif
-            for(;index<stop;++index)distances[index]=approximate_polygon_distance(input,index,segment);
-            if(std::fetestexcept(bad_flags))refused.store(true,std::memory_order_relaxed);
-        });
-        if(refused.load(std::memory_order_relaxed))return false;
-        auto split=begin;auto maximum=distances[begin];
-        for(auto index=begin;index<end;++index) {
-            const auto value=distances[index];if(!finite(value))return false;
-            if(value>maximum){maximum=value;split=index;}
+                for(;index<tile_end;++index)distances[index]=approximate_polygon_distance(input,index,segment);
+                if(std::fetestexcept(bad_flags))return false;
+                for(auto scan=tile_begin;scan<tile_end;++scan) {
+                    const auto value=distances[scan];
+                    if(!finite(value))return false;
+                    if(value>maximum){maximum=value;split=scan;}
+                }
+            }
+        }else {
+            struct LocalBest {double maximum=-1.;std::size_t split=0;bool valid=false;};
+            std::vector<LocalBest> partials(static_cast<std::size_t>(active));
+            std::atomic<bool> refused{false};
+            partition(count,active,[&](auto low,auto high,auto id) {
+                if(low==high)return;
+                Capture local;if(!local.active()){refused.store(true,std::memory_order_relaxed);return;}
+                const auto chunk_begin=begin+low,chunk_end=begin+high;
+                constexpr std::size_t tile=1024;
+                double local_max=-1.;
+                std::size_t local_split=chunk_begin;
+                for(std::size_t tile_begin=chunk_begin;tile_begin<chunk_end;tile_begin+=tile) {
+                    const auto tile_end=std::min(tile_begin+tile,chunk_end);
+                    auto index=tile_begin;
+#ifdef SLIMCV_AVX2
+                    if(vectorized)index+=simd::approximate_polygon_distances(input,index,tile_end-index,distances,segment);
+#endif
+                    for(;index<tile_end;++index)distances[index]=approximate_polygon_distance(input,index,segment);
+                    if(std::fetestexcept(bad_flags)){refused.store(true,std::memory_order_relaxed);return;}
+                    for(auto scan=tile_begin;scan<tile_end;++scan) {
+                        const auto value=distances[scan];
+                        if(!finite(value)){refused.store(true,std::memory_order_relaxed);return;}
+                        if(value>local_max){local_max=value;local_split=scan;}
+                    }
+                }
+                partials[id]={local_max,local_split,true};
+            });
+            if(refused.load(std::memory_order_relaxed))return false;
+            for(const auto& part:partials) {
+                if(!part.valid)continue;
+                if(part.maximum>maximum||(part.maximum==maximum&&part.split<split)) {
+                    maximum=part.maximum;split=part.split;
+                }
+            }
         }
         if(maximum>tolerance) {
-            keep[split]=1;stack.emplace_back(split,end);stack.emplace_back(start,split);
+            keep[split]=1;
+            if(end-split>=2)stack.emplace_back(split,end);
+            if(split-start>=2)stack.emplace_back(start,split);
         }
     }
     return true;

@@ -23,6 +23,7 @@ bool polynomial_apply(const double* coords, std::size_t count, const double* par
     if (coefficients >= terms(polynomial_max_order + 1)) return false;
     unsigned order = 0;
     while (terms(order + 1) <= coefficients) ++order;
+    if (terms(order) != coefficients) return false;
 
     bool finite = true;
     for (std::size_t i = 0; i < count; ++i) {

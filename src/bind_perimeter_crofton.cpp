@@ -7,22 +7,50 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 namespace nb = nanobind;
 namespace {
 template<class T> using Array = slimcv::bindings::array_t<T, slimcv::bindings::array::c_style | slimcv::bindings::array::forcecast>;
-template<class T> slimcv::bindings::array_t<Py_ssize_t> counts(const slimcv::bindings::array& input, slimcv::PixelType type, int workers) {
-    slimcv::bindings::check_array_storage(input);
-    auto prepared = Array<T>::ensure(input);
-    if (!prepared) throw nb::type_error("unable to prepare Crofton perimeter input");
-    if (!slimcv::bindings::is_aligned(prepared) ||
-        reinterpret_cast<std::uintptr_t>(prepared.data()) % alignof(T)) {
-        prepared = slimcv::bindings::copy_array(prepared);
+}
+namespace slimcv::bindings {
+std::optional<slimcv::detail::PositiveRows> positive_dtype(const dtype&);
+
+bool numeric_crofton_counts(const array& input, std::ptrdiff_t* histogram, int workers) {
+    const auto dt = input.dtype();
+    auto pixels = positive_dtype(dt);
+    if (!pixels || input.ndim() != 2) return false;
+    check_array_storage_with_buffers(input);
+    array prepared = input;
+    if (!(input.flags() & (array::c_style | array::f_style))) {
+        auto* raw = PyArray_FROM_OTF(input.ptr(), dt.num(), NPY_ARRAY_CARRAY_RO | NPY_ARRAY_ENSUREARRAY);
+        if (!raw) throw nb::python_error();
+        prepared = nb::steal<array>(raw);
+        check_array_storage_with_buffers(prepared);
+        pixels = positive_dtype(prepared.dtype());
     }
-    slimcv::bindings::check_array_storage(prepared);
-    std::array<Py_ssize_t, 16> histogram{};
-    const slimcv::detail::CroftonInput view{prepared.data(), type,
-        std::size_t(prepared.shape(0)), std::size_t(prepared.shape(1))};
-    { nb::gil_scoped_release release; slimcv::detail::crofton_counts(view, histogram.data(), workers); }
+    const auto* data = prepared.data();
+    const auto height = static_cast<std::size_t>(prepared.shape(0));
+    const auto width = static_cast<std::size_t>(prepared.shape(1));
+    const bool transpose = !is_c_contiguous(prepared);
+    nb::gil_scoped_release release;
+    slimcv::detail::crofton_counts(data, *pixels, transpose ? width : height, transpose ? height : width,
+                                   histogram, workers);
+    if (transpose) {
+        for (unsigned code = 0; code < 16; ++code) {
+            const auto other = slimcv::detail::reversed_stencil_axes(code, false);
+            if (code < other) std::swap(histogram[code], histogram[other]);
+        }
+    }
+    return true;
+}
+} // namespace slimcv::bindings
+
+namespace {
+slimcv::bindings::array_t<Py_ssize_t> counts(const slimcv::bindings::array& input, int workers) {
+    std::array<std::ptrdiff_t, 16> histogram{};
+    if (!slimcv::bindings::numeric_crofton_counts(input, histogram.data(), workers))
+        throw nb::type_error("Crofton counts require ordinary real storage");
+    static_assert(sizeof(Py_ssize_t) == sizeof(histogram[0]));
     auto output = slimcv::bindings::empty_c_array<Py_ssize_t>({16});
     const Py_ssize_t out_shape[]{16};
     slimcv::bindings::revalidate_array(output, slimcv::bindings::dtype::of<Py_ssize_t>(), out_shape, 1,
@@ -34,20 +62,7 @@ template<class T> slimcv::bindings::array_t<Py_ssize_t> counts(const slimcv::bin
 void bind_perimeter_crofton(nb::module_& module) {
     module.def("crofton_counts", [](const slimcv::bindings::array& input, int workers) -> nb::object {
         if (input.ndim() != 2) throw nb::value_error("Crofton counts require a 2D array");
-        using P = slimcv::PixelType;
-        const auto c = input.dtype().char_();
-        if (c == 'e') return counts<float>(input, P::float32, workers);
-#define TYPE(C,T,PX) if(c==C) return counts<T>(input, P::PX, workers);
-        TYPE('?',bool,boolean) TYPE('b',std::int8_t,int8) TYPE('B',std::uint8_t,uint8)
-        TYPE('h',std::int16_t,int16) TYPE('H',std::uint16_t,uint16)
-        TYPE('i',std::int32_t,int32) TYPE('I',std::uint32_t,uint32)
-        TYPE('q',long long,int64) TYPE('Q',unsigned long long,uint64)
-#undef TYPE
-        if (c == 'l') return counts<long>(input, sizeof(long)==8 ? P::int64 : P::int32, workers);
-        if (c == 'L') return counts<unsigned long>(input, sizeof(long)==8 ? P::uint64 : P::uint32, workers);
-        if (c == 'f') return counts<float>(input, P::float32, workers);
-        if (c == 'd') return counts<double>(input, P::float64, workers);
-        throw nb::type_error("Crofton counts require ordinary real storage");
+        return counts(input, workers);
     }, nb::arg("image").noconvert(), nb::arg("workers"));
     module.def("crofton_perimeter", [](const slimcv::bindings::array& histogram, const slimcv::bindings::array& coefficients, int workers) {
         if (histogram.ndim()!=1 || histogram.size()!=16 || !Array<Py_ssize_t>::check_(histogram)

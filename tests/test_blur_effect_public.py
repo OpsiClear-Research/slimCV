@@ -186,6 +186,41 @@ def test_public_values(spec, workers):
                           compare_public_result, STANDALONE)
 
 
+@pytest.mark.parametrize("dtype,window,buffer", [
+    ("float32", 6, 128), ("float64", 11, 512), ("float64", 1, 64),
+])
+def test_cropped_axis_scores_match_numpy_reduction_order(dtype, window, buffer):
+    import numpy as np
+    from slimcv import measure
+    original = pytest.importorskip("skimage.measure")
+
+    # The 101-column crop straddles iterator blocks. Width one must still
+    # perform the rolling update, which can lose low bits through cancellation.
+    image = np.random.default_rng(482).normal(size=(41, 208)).astype(dtype)[::-1, ::2]
+    if window == 1:
+        image[::3, 0] = 2.**60
+    previous = np.setbufsize(buffer)
+    try:
+        expected = original.blur_effect(image, window, reduce_func=None)
+        actual = measure.blur_effect(image, window, reduce_func=None)
+    finally:
+        np.setbufsize(previous)
+    assert type(actual) is list
+    assert [(type(v), v.tobytes()) for v in actual] == [(type(v), v.tobytes()) for v in expected]
+
+
+def test_finite_blur_reduction_overflow_precedes_reducer():
+    import numpy as np
+    from slimcv import measure
+
+    # The means and each Sobel value are finite; the cropped sum overflows.
+    image = np.full((17, 19), np.finfo(np.float64).max / 16)
+    image[2::4] *= -1
+    image[3::4] *= -1
+    with np.errstate(over="raise"), pytest.raises(FloatingPointError, match="overflow"):
+        measure.blur_effect(image, 3, reduce_func=lambda scores: pytest.fail("reduced after overflow"))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--reference-only', action='store_true')

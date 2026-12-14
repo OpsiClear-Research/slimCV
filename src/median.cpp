@@ -214,6 +214,100 @@ void byte_median(const std::uint8_t* input,void* output,PixelType target,
     std::vector<std::ptrdiff_t> column(cols+width-1);
     for(std::size_t c=0;c<column.size();++c)
         column[c]=detail::map_border_index(std::ptrdiff_t(c)-std::ptrdiff_t(width/2),cols,border);
+    const auto sample=[constant](const std::uint8_t* line,std::ptrdiff_t x) {
+        return line && x>=0 ? line[x] : constant;
+    };
+    if(height>=7 && height<=65535) {
+        // Perreault-Hebert O(1) column histograms with tiled L2-resident columns
+        // and lazy 16-bin fine updates.
+        const std::size_t tile_w=std::min<std::size_t>(cols,256);
+        detail::partition(rows,workers,[&](auto begin,auto end,auto) {
+            if(begin==end)return;
+            std::vector<std::uint16_t> col_coarse,col_fine;
+            for(std::size_t col_start=0;col_start<cols;col_start+=tile_w) {
+                const auto col_end=std::min(cols,col_start+tile_w);
+                const auto tile_cols=col_end-col_start;
+                const auto num_cols=tile_cols+width-1;
+                col_coarse.assign(num_cols*16,0);
+                col_fine.assign(16*num_cols*16,0);
+                for(std::size_t y=0;y<height;++y) {
+                    const auto row=detail::map_border_index(std::ptrdiff_t(begin+y)-std::ptrdiff_t(height/2),rows,border);
+                    const auto* line=row<0 ? nullptr : input+std::size_t(row)*cols;
+                    for(std::size_t k=0;k<num_cols;++k) {
+                        const auto v=sample(line,column[col_start+k]);
+                        ++col_coarse[k*16+(v>>4)];
+                        ++col_fine[(std::size_t(v>>4)*num_cols+k)*16+(v&15)];
+                    }
+                }
+                for(auto r=begin;r<end;++r) {
+                    std::array<std::size_t,16> win_coarse{};
+                    for(std::size_t k=0;k<width;++k) {
+                        const auto* cc=col_coarse.data()+k*16;
+                        for(unsigned g=0;g<16;++g)win_coarse[g]+=cc[g];
+                    }
+                    std::array<std::size_t,256> win_fine{};
+                    std::array<std::ptrdiff_t,16> fine_col;
+                    fine_col.fill(-1);
+                    for(std::size_t j=0;j<tile_cols;++j) {
+                        auto remaining=rank;
+                        unsigned group=0;
+                        while(remaining>=win_coarse[group])remaining-=win_coarse[group++];
+                        auto* wf=win_fine.data()+group*16;
+                        const auto* cf_base=col_fine.data()+std::size_t(group)*num_cols*16;
+                        const auto prev_j=fine_col[group];
+                        if(prev_j>=0 && prev_j+1==std::ptrdiff_t(j)) {
+                            const auto* sub_col=cf_base+(j-1)*16;
+                            const auto* add_col=cf_base+(j+width-1)*16;
+                            for(unsigned b=0;b<16;++b)wf[b]=wf[b]+add_col[b]-sub_col[b];
+                        } else if(prev_j>=0 && std::size_t(std::ptrdiff_t(j)-prev_j)<width/2) {
+                            for(auto s=std::size_t(prev_j);s<j;++s) {
+                                const auto* sub_col=cf_base+s*16;
+                                const auto* add_col=cf_base+(s+width)*16;
+                                for(unsigned b=0;b<16;++b)wf[b]=wf[b]+add_col[b]-sub_col[b];
+                            }
+                        } else {
+                            for(unsigned b=0;b<16;++b)wf[b]=0;
+                            for(std::size_t k=j;k<j+width;++k) {
+                                const auto* col_p=cf_base+k*16;
+                                for(unsigned b=0;b<16;++b)wf[b]+=col_p[b];
+                            }
+                        }
+                        fine_col[group]=std::ptrdiff_t(j);
+                        unsigned b=0;
+                        while(remaining>=wf[b])remaining-=wf[b++];
+                        const unsigned v=(group<<4)|b;
+                        const auto c=col_start+j;
+                        if(target==PixelType::uint8)static_cast<std::uint8_t*>(output)[r*cols+c]=std::uint8_t(v);
+                        else write(output,r*cols+c,double(v),target);
+                        if(j+1<tile_cols) {
+                            const auto* sub_c=col_coarse.data()+j*16;
+                            const auto* add_c=col_coarse.data()+(j+width)*16;
+                            for(unsigned g=0;g<16;++g)win_coarse[g]=win_coarse[g]+add_c[g]-sub_c[g];
+                        }
+                    }
+                    if(r+1<end) {
+                        const auto out_row=detail::map_border_index(std::ptrdiff_t(r)-std::ptrdiff_t(height/2),rows,border);
+                        const auto in_row=detail::map_border_index(std::ptrdiff_t(r+height)-std::ptrdiff_t(height/2),rows,border);
+                        if(out_row!=in_row) {
+                            const auto* out_line=out_row<0 ? nullptr : input+std::size_t(out_row)*cols;
+                            const auto* in_line=in_row<0 ? nullptr : input+std::size_t(in_row)*cols;
+                            for(std::size_t k=0;k<num_cols;++k) {
+                                const auto cx=column[col_start+k];
+                                const auto lv=sample(out_line,cx),ev=sample(in_line,cx);
+                                if(lv!=ev) {
+                                    --col_coarse[k*16+(lv>>4)];
+                                    --col_fine[(std::size_t(lv>>4)*num_cols+k)*16+(lv&15)];
+                                    ++col_coarse[k*16+(ev>>4)];
+                                    ++col_fine[(std::size_t(ev>>4)*num_cols+k)*16+(ev&15)];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        return;
+    }
     detail::partition(rows,workers,[&](auto begin,auto end,auto) {
         std::vector<const std::uint8_t*> lines(height);
         for(auto r=begin;r<end;++r) {
@@ -223,9 +317,6 @@ void byte_median(const std::uint8_t* input,void* output,PixelType target,
             }
             std::array<std::size_t,16> coarse{};
             std::array<std::size_t,256> fine{};
-            const auto sample=[&](const std::uint8_t* line,std::ptrdiff_t x) {
-                return line && x>=0 ? line[x] : constant;
-            };
             for(const auto* line:lines)for(std::size_t c=0;c<width;++c) {
                 const auto v=sample(line,column[c]);
                 ++coarse[v>>4];++fine[v];
@@ -417,7 +508,7 @@ template<class T,class W> MedianInfo run(const T* input,void* output,PixelType t
     if(!input || !output)throw std::invalid_argument("nonnull median buffers required");
     W constant;
     if constexpr(std::is_same_v<W,std::int64_t>)constant=integer_cval;
-    else constant=source_cval ? double(cast<T>(cval)) : cval;
+    else constant=static_cast<W>(source_cval ? double(cast<T>(cval)) : cval);
     const auto pair_axis=median_pair_axis(shape,window,coordinates,nd_rank,source_cval);
     if(pair_axis<shape.size())zero_strides=false;
     bool unordered=false,negative_zero=false;

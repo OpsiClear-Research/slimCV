@@ -3,8 +3,11 @@
 // See third_party/scikit-image-LICENSE.txt.
 // Lewiner et al., Journal of Graphics Tools 8(2), 1-15 (2003).
 #include "slimcv/marching_cubes.hpp"
+#include "execution.hpp"
 
 #include <algorithm>
+#include <optional>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -1746,7 +1749,11 @@ public:
 
     void advance() {
         low_.swap(high_);
-        std::fill(high_.begin(), high_.end(), -1);
+        // Vertex indices are monotone. The incoming low plane may reuse
+        // edges from the preceding slab; the high plane may reuse only
+        // edges created in this slab. No stale slot needs to be cleared.
+        first_low_ = first_high_;
+        first_high_ = static_cast<std::int32_t>(mesh_.vertices.size());
     }
 
     void append(const double* v, Triangulation tiling, std::size_t x, std::size_t y,
@@ -1754,17 +1761,24 @@ public:
         const auto limits = std::minmax_element(v, v + 8);
         const auto range = static_cast<float>(*limits.second - *limits.first);
         double weights[8];
+        unsigned have_weight = 0;
+        const auto weight_of = [&](int i) -> double {
+            const unsigned bit = 1u << i;
+            if (!(have_weight & bit)) {
+                weights[i] = 1 / (epsilon + std::abs(v[i]));
+                have_weight |= bit;
+            }
+            return weights[i];
+        };
+        // Compute the 12 unique cube-edge differences once.
+        const double gx[4] = {v[0] - v[1], v[3] - v[2], v[4] - v[5], v[7] - v[6]};
+        const double gy[4] = {v[0] - v[3], v[1] - v[2], v[4] - v[7], v[5] - v[6]};
+        const double gz[4] = {v[0] - v[4], v[1] - v[5], v[2] - v[6], v[3] - v[7]};
         double gradients[8][3];
         for (int i = 0; i < 8; ++i) {
-            weights[i] = 1 / (epsilon + std::abs(v[i]));
-            // Corner numbering goes clockwise, but the reference looks
-            // up gradients for edge endpoints in binary-coordinate order.
-            const int xlow = i & 2 ? i | 1 : i & ~1;
-            const int ylow = (i & 2) ? (i ^ 3) : i;
-            const int zlow = i & 3;
-            gradients[i][0] = v[xlow] - v[xlow ^ 1];
-            gradients[i][1] = v[ylow] - v[ylow ^ 3];
-            gradients[i][2] = v[zlow] - v[zlow | 4];
+            gradients[i][0] = gx[i >> 1];
+            gradients[i][1] = gy[((i & 4) >> 1) | ((i ^ (i >> 1)) & 1)];
+            gradients[i][2] = gz[i & 3];
         }
         std::array<float, 3> center_gradient{};
         std::int32_t center_index = -1;
@@ -1775,17 +1789,18 @@ public:
             std::array<std::int32_t, 3> face{};
             for (int corner = 0; corner < 3; ++corner) {
                 const int edge = tiling.edges[triangle * 3 + corner];
-                auto& index = edge == 12 ? center_index
-                    : (edge >= 4 && edge < 8 ? high : low)[edge_offsets_[edge]];
+                const bool upper = edge >= 4 && edge < 8;
+                auto& index = edge == 12 ? center_index : (upper ? high : low)[edge_offsets_[edge]];
                 if (edge == 12) {
                     if (index < 0) {
                         std::array<double, 3> sums{}, gradient{};
                         double total = 0;
                         for (int i = 0; i < 8; ++i) {
-                            total += weights[i];
+                            const double w = weight_of(i);
+                            total += w;
                             for (int d = 0; d < 3; ++d) {
-                                sums[d] += corners[i][d] * weights[i];
-                                gradient[d] += gradients[i][d] * weights[i];
+                                sums[d] += corners[i][d] * w;
+                                gradient[d] += gradients[i][d] * w;
                             }
                         }
                         index = add_vertex(origin, sums, total);
@@ -1798,15 +1813,13 @@ public:
                     }
                 } else {
                     const int a = edges[edge][0], b = edges[edge][1];
-                    if (index < 0) {
-                        std::array<double, 3> sums{};
-                        for (int d = 0; d < 3; ++d) {
-                            sums[d] = corners[a][d] * weights[a] + corners[b][d] * weights[b];
-                        }
-                        index = add_vertex(origin, sums, weights[a] + weights[b]);
+                    const double wa = weight_of(a);
+                    const double wb = weight_of(b);
+                    if (index < (upper ? first_high_ : first_low_)) {
+                        index = add_edge_vertex(origin, a, b, wa, wb);
                     }
-                    const auto aw = static_cast<float>(weights[a]);
-                    const auto bw = static_cast<float>(weights[b]);
+                    const auto aw = static_cast<float>(wa);
+                    const auto bw = static_cast<float>(wb);
                     const int ai = a ^ ((a & 2) >> 1), bi = b ^ ((b & 2) >> 1);
                     for (int d = 0; d < 3; ++d) {
                         mesh_.normals[index][d] += static_cast<float>(gradients[ai][d] * aw);
@@ -1821,15 +1834,9 @@ public:
     }
 
 private:
-    std::int32_t add_vertex(const std::array<std::size_t, 3>& origin,
-                            const std::array<double, 3>& sums, double total) {
+    std::int32_t push_vertex(const std::array<float, 3>& point) {
         if (mesh_.vertices.size() >= static_cast<std::size_t>(INT32_MAX)) {
             throw std::overflow_error("marching cubes vertex index exceeds int32");
-        }
-        std::array<float, 3> point{};
-        for (int d = 0; d < 3; ++d) {
-            point[d] = static_cast<float>(static_cast<double>(origin[d])
-                + static_cast<double>(step_) * sums[d] / total);
         }
         const auto index = static_cast<std::int32_t>(mesh_.vertices.size());
         mesh_.vertices.push_back(point);
@@ -1838,10 +1845,48 @@ private:
         return index;
     }
 
+    std::int32_t add_edge_vertex(const std::array<std::size_t, 3>& origin,
+                                 int a, int b, double wa, double wb) {
+        const double total = wa + wb;
+        const bool normal_total = total > 0.0 && std::isfinite(total);
+        std::array<float, 3> point{};
+        for (int d = 0; d < 3; ++d) {
+            const int ca = corners[a][d], cb = corners[b][d];
+            if (ca == 0 && cb == 0) {
+                point[d] = normal_total
+                    ? static_cast<float>(static_cast<double>(origin[d]))
+                    : static_cast<float>(static_cast<double>(origin[d])
+                        + static_cast<double>(step_) * (0.0 * wa + 0.0 * wb) / total);
+            } else if (ca == 1 && cb == 1) {
+                point[d] = (step_ == 1 && normal_total)
+                    ? static_cast<float>(static_cast<double>(origin[d]) + 1.0)
+                    : static_cast<float>(static_cast<double>(origin[d])
+                        + static_cast<double>(step_) * total / total);
+            } else {
+                const double w1 = ca ? wa : wb;
+                point[d] = static_cast<float>(static_cast<double>(origin[d])
+                    + static_cast<double>(step_) * w1 / total);
+            }
+        }
+        return push_vertex(point);
+    }
+
+    std::int32_t add_vertex(const std::array<std::size_t, 3>& origin,
+                            const std::array<double, 3>& sums, double total) {
+        std::array<float, 3> point{};
+        for (int d = 0; d < 3; ++d) {
+            point[d] = (sums[d] == 0.0 && total > 0.0 && std::isfinite(total))
+                ? static_cast<float>(static_cast<double>(origin[d]))
+                : static_cast<float>(static_cast<double>(origin[d])
+                    + static_cast<double>(step_) * sums[d] / total);
+        }
+        return push_vertex(point);
+    }
     std::size_t step_;
     MarchingCubesMesh& mesh_;
     const std::array<std::size_t, 12> edge_offsets_;
     std::vector<std::int32_t> low_, high_;
+    std::int32_t first_low_ = 0, first_high_ = 0;
 };
 
 }  // namespace
@@ -1861,40 +1906,106 @@ MarchingCubesMesh marching_cubes(const float* volume, std::array<std::size_t, 3>
     if (step >= std::min({nx, ny, nz})) return mesh;
     // The edge cache only needs the sampled lattice and three outgoing
     // edges per point. Extra center vertices belong to a single cell.
-    const auto slab_width = (nx - 1) / step + 1;
-    const auto slab_height = (ny - 1) / step + 1;
-    Slab slab(slab_width, slab_height, step, mesh);
+    const auto cells_x = (nx - 1) / step;
+    const auto cells_y = (ny - 1) / step;
+    const auto slab_width = cells_x + 1;
+    const auto slab_height = cells_y + 1;
+    std::optional<Slab> slab; // Uniform or fully masked volumes never need edge storage.
     const auto dy = nx * step, dz = nx * ny * step;
     const std::size_t offsets[]{0, step, dy + step, dy, dz, dz + step, dz + dy + step, dz + dy};
-    for (std::size_t z = 0; z < nz - step; z += step) {
-        if (z) slab.advance();
-        std::size_t slab_row = 0;
-        for (std::size_t y = 0; y < ny - step; y += step, slab_row += 3 * slab_width) {
-            const auto row = (z * ny + y) * nx;
-            auto slab_base = slab_row;
-            for (std::size_t x = 0; x < nx - step; x += step, slab_base += 3) {
-                if (mask && !mask[row + x + offsets[6]]) continue;
-                const auto* cell = volume + row + x;
-                int index = 0;
-                for (int i = 0; i < 8; ++i) {
-                    index |= static_cast<int>(cell[offsets[i]] > level) << i;
+    // Rolling 2D bitmask slabs classify each sampled voxel once and skip up to
+    // 64 uniform cells per bitwise test while visiting active cells in (z,y,x) order.
+    const auto words_x = (slab_width + 63) / 64 + 1;
+    const auto cell_words = (cells_x + 63) / 64;
+    std::vector<std::uint64_t> plane_lo(slab_height * words_x, 0);
+    std::vector<std::uint64_t> plane_hi(slab_height * words_x, 0);
+    const auto classify_plane = [&](std::size_t z, std::vector<std::uint64_t>& bits) {
+        const float* base = volume + z * ny * nx;
+        for (std::size_t iy = 0; iy < slab_height; ++iy) {
+            const float* src = base + iy * dy;
+            std::uint64_t* dst = bits.data() + iy * words_x;
+            std::size_t ix = 0;
+            std::size_t w = 0;
+            for (; ix + 64 <= slab_width; ix += 64, ++w) {
+                std::uint64_t word = 0;
+                const float* p = src + ix * step;
+                for (unsigned b = 0; b < 64; ++b) {
+                    word |= static_cast<std::uint64_t>(p[b * step] > level) << b;
                 }
-                if (index == 0 || index == 255) continue;
-                double v[8];
-                for (int i = 0; i < 8; ++i) v[i] = cell[offsets[i]] - level;
-                const auto triangles = select_tiling(v, index, classic);
-                slab.append(v, triangles, x, y, z, slab_base);
+                dst[w] = word;
+            }
+            if (ix < slab_width) {
+                std::uint64_t word = 0;
+                const float* p = src + ix * step;
+                for (unsigned b = 0; b < slab_width - ix; ++b) {
+                    word |= static_cast<std::uint64_t>(p[b * step] > level) << b;
+                }
+                dst[w] = word;
+            }
+            dst[words_x - 1] = 0;
+        }
+    };
+    classify_plane(0, plane_lo);
+    for (std::size_t z = 0; z < nz - step; z += step) {
+        if (slab) slab->advance();
+        classify_plane(z + step, plane_hi);
+        std::size_t slab_row = 0;
+        for (std::size_t iy = 0; iy < cells_y; ++iy, slab_row += 3 * slab_width) {
+            const auto y = iy * step;
+            const auto row = (z * ny + y) * nx;
+            const auto* r00 = plane_lo.data() + iy * words_x;
+            const auto* r01 = r00 + words_x;
+            const auto* r10 = plane_hi.data() + iy * words_x;
+            const auto* r11 = r10 + words_x;
+            for (std::size_t w = 0; w < cell_words; ++w) {
+                const auto ix_base = w * 64;
+                const std::uint64_t b0 = r00[w];
+                const std::uint64_t b1 = (r00[w] >> 1) | (r00[w + 1] << 63);
+                const std::uint64_t b2 = (r01[w] >> 1) | (r01[w + 1] << 63);
+                const std::uint64_t b3 = r01[w];
+                const std::uint64_t b4 = r10[w];
+                const std::uint64_t b5 = (r10[w] >> 1) | (r10[w + 1] << 63);
+                const std::uint64_t b6 = (r11[w] >> 1) | (r11[w + 1] << 63);
+                const std::uint64_t b7 = r11[w];
+                const auto count_w = std::min<std::size_t>(64, cells_x - ix_base);
+                const std::uint64_t valid = count_w == 64
+                    ? ~std::uint64_t{0} : ((std::uint64_t{1} << count_w) - 1);
+                std::uint64_t active = ((b0 ^ b1) | (b0 ^ b2) | (b0 ^ b3) |
+                                        (b0 ^ b4) | (b0 ^ b5) | (b0 ^ b6) | (b0 ^ b7)) & valid;
+                while (active) {
+                    const auto bit = static_cast<unsigned>(std::countr_zero(active));
+                    active &= active - 1;
+                    const auto ix = ix_base + bit;
+                    const auto x = ix * step;
+                    if (mask && !mask[row + x + offsets[6]]) continue;
+                    const int index = static_cast<int>(
+                        ((b0 >> bit) & 1u) | (((b1 >> bit) & 1u) << 1) |
+                        (((b2 >> bit) & 1u) << 2) | (((b3 >> bit) & 1u) << 3) |
+                        (((b4 >> bit) & 1u) << 4) | (((b5 >> bit) & 1u) << 5) |
+                        (((b6 >> bit) & 1u) << 6) | (((b7 >> bit) & 1u) << 7));
+                    const auto* cell = volume + row + x;
+                    double v[8];
+                    for (int i = 0; i < 8; ++i) v[i] = cell[offsets[i]] - level;
+                    const auto triangles = select_tiling(v, index, classic);
+                    if (!slab) slab.emplace(slab_width, slab_height, step, mesh);
+                    slab->append(v, triangles, x, y, z, slab_row + ix * 3);
+                }
             }
         }
+        plane_lo.swap(plane_hi);
     }
-    for (auto& normal : mesh.normals) {
-        double squared = 0;
-        for (double val : normal) squared += val * val;
-        if (squared > 0) {
-            const double inverse = 1 / std::sqrt(squared);
-            for (auto& val : normal) val = static_cast<float>(val * inverse);
+    const auto count = mesh.normals.size();
+    detail::partition(count, detail::active_workers(count), [&](auto begin, auto end, auto) {
+        for (auto i = begin; i < end; ++i) {
+            auto& normal = mesh.normals[i];
+            double squared = 0;
+            for (double val : normal) squared += val * val;
+            if (squared > 0) {
+                const double inverse = 1 / std::sqrt(squared);
+                for (auto& val : normal) val = static_cast<float>(val * inverse);
+            }
         }
-    }
+    });
     return mesh;
 }
 

@@ -16,6 +16,11 @@ const std::array<double,256>& stain_log_table() {
     return table;
 }
 }
+#ifdef SLIMCV_AVX2
+namespace slimcv::simd {
+std::size_t stain_transform(const void*,float*,std::size_t,PixelType,const detail::StainSpec&,std::ptrdiff_t,std::ptrdiff_t);
+}
+#endif
 namespace slimcv {
 namespace {
 template<class Input,class Output> void execute(const void* source,void* destination,std::size_t n,PixelType type,
@@ -24,7 +29,7 @@ template<class Input,class Output> void execute(const void* source,void* destina
     detail::partition(n,detail::active_workers(n),[&](auto begin,auto end,auto) {
         std::size_t done=0;
 #ifdef SLIMCV_AVX2
-        if constexpr (std::is_same_v<Output,double>) if (has_avx2())
+        if (has_avx2())
             done=simd::stain_transform(input+std::ptrdiff_t(begin)*pixels,output+begin*spec.channels,end-begin,type,spec,pixels,channels);
 #else
         (void)type;

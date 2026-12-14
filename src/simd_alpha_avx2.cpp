@@ -196,9 +196,14 @@ __m128i swapped_bytes(__m128i x,std::size_t width) {
 }
 __m256i swapped_bytes(__m256i x,std::size_t width) {
     if(!width)return x;
-    if(!width)return x;
     const auto mask=swapped_bytes(_mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15),width);
     return _mm256_shuffle_epi8(x,_mm256_broadcastsi128_si256(mask));
+}
+template<class T> __m256i load256_small(const unsigned char* p,std::ptrdiff_t step) {
+    if(step==std::ptrdiff_t(sizeof(T)))return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const auto lo=raw128<T>(p,step);
+    const auto hi=raw128<T>(p+std::ptrdiff_t(16/sizeof(T))*step,step);
+    return _mm256_inserti128_si256(_mm256_castsi128_si256(lo),hi,1);
 }
 }
 namespace {
@@ -291,11 +296,88 @@ std::size_t gray_expand(const unsigned char* input,const unsigned char* alpha,un
     std::size_t bytes,int channels,std::ptrdiff_t source_step,std::ptrdiff_t alpha_step,std::size_t swap_component) {
     std::size_t i=0;
     if(bytes==1 || bytes==2) {
+        const auto lanes256=32/bytes;
+        const auto out_step=std::size_t(channels)*bytes;
+        bool streamed=false;
+        if(count>=lanes256) {
+            bool use_stream=count*out_step>=(std::size_t(1)<<20);
+            if(use_stream && (reinterpret_cast<std::uintptr_t>(output)&31u)!=0) {
+                if(swap_component==0 && (reinterpret_cast<std::uintptr_t>(output)&(bytes-1))==0) {
+                    const auto limit=std::min(count,std::size_t(32));
+                    std::size_t pre=0;
+                    while(pre<limit && (reinterpret_cast<std::uintptr_t>(output+pre*out_step)&31u)!=0) ++pre;
+                    if(pre<limit && count-pre>=lanes256) {
+                        for(;i<pre;++i) {
+                            const auto* src=input+std::ptrdiff_t(i)*source_step;
+                            auto* dst=output+i*out_step;
+                            for(int c=0;c<3;++c)std::memcpy(dst+std::size_t(c)*bytes,src,bytes);
+                            if(channels==4)std::memcpy(dst+3*bytes,alpha+std::ptrdiff_t(i)*alpha_step,bytes);
+                        }
+                    } else use_stream=false;
+                } else use_stream=false;
+            }
+            auto run256=[&](auto store256) {
+                if(channels==3) {
+                    const auto m0=bytes==1
+                        ? _mm256_setr_epi8(0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,5, 5,5,6,6,6,7,7,7,8,8,8,9,9,9,10,10)
+                        : _mm256_setr_epi8(0,1,0,1,0,1,2,3,2,3,2,3,4,5,4,5, 4,5,6,7,6,7,6,7,8,9,8,9,8,9,10,11);
+                    const auto m1=bytes==1
+                        ? _mm256_setr_epi8(10,11,11,11,12,12,12,13,13,13,14,14,14,15,15,15, 0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,5)
+                        : _mm256_setr_epi8(10,11,10,11,12,13,12,13,12,13,14,15,14,15,14,15, 0,1,0,1,0,1,2,3,2,3,2,3,4,5,4,5);
+                    const auto m2=bytes==1
+                        ? _mm256_setr_epi8(5,5,6,6,6,7,7,7,8,8,8,9,9,9,10,10, 10,11,11,11,12,12,12,13,13,13,14,14,14,15,15,15)
+                        : _mm256_setr_epi8(4,5,6,7,6,7,6,7,8,9,8,9,8,9,10,11, 10,11,10,11,12,13,12,13,12,13,14,15,14,15,14,15);
+                    for(;i+lanes256<=count;i+=lanes256) {
+                        const auto* p=input+std::ptrdiff_t(i)*source_step;
+                        const auto g=swapped_bytes(bytes==1 ? load256_small<std::uint8_t>(p,source_step)
+                                                            : load256_small<std::uint16_t>(p,source_step),swap_component);
+                        const auto g_lo=_mm256_permute2x128_si256(g,g,0x00);
+                        const auto g_hi=_mm256_permute2x128_si256(g,g,0x11);
+                        auto* out=output+i*out_step;
+                        store256(out,_mm256_shuffle_epi8(g_lo,m0));
+                        store256(out+32,_mm256_shuffle_epi8(g,m1));
+                        store256(out+64,_mm256_shuffle_epi8(g_hi,m2));
+                    }
+                } else {
+                    for(;i+lanes256<=count;i+=lanes256) {
+                        const auto* p=input+std::ptrdiff_t(i)*source_step;
+                        const auto* a=alpha+std::ptrdiff_t(i)*alpha_step;
+                        const auto g=swapped_bytes(bytes==1 ? load256_small<std::uint8_t>(p,source_step)
+                                                            : load256_small<std::uint16_t>(p,source_step),swap_component);
+                        const auto v=swapped_bytes(bytes==1 ? load256_small<std::uint8_t>(a,alpha_step)
+                                                            : load256_small<std::uint16_t>(a,alpha_step),swap_component);
+                        __m256i p0,p1,p2,p3;
+                        if(bytes==1) {
+                            const auto gg0=_mm256_unpacklo_epi8(g,g),ga0=_mm256_unpacklo_epi8(g,v);
+                            const auto gg1=_mm256_unpackhi_epi8(g,g),ga1=_mm256_unpackhi_epi8(g,v);
+                            p0=_mm256_unpacklo_epi16(gg0,ga0);p1=_mm256_unpackhi_epi16(gg0,ga0);
+                            p2=_mm256_unpacklo_epi16(gg1,ga1);p3=_mm256_unpackhi_epi16(gg1,ga1);
+                        } else {
+                            const auto gg0=_mm256_unpacklo_epi16(g,g),ga0=_mm256_unpacklo_epi16(g,v);
+                            const auto gg1=_mm256_unpackhi_epi16(g,g),ga1=_mm256_unpackhi_epi16(g,v);
+                            p0=_mm256_unpacklo_epi32(gg0,ga0);p1=_mm256_unpackhi_epi32(gg0,ga0);
+                            p2=_mm256_unpacklo_epi32(gg1,ga1);p3=_mm256_unpackhi_epi32(gg1,ga1);
+                        }
+                        auto* out=output+i*out_step;
+                        store256(out,_mm256_permute2x128_si256(p0,p1,0x20));
+                        store256(out+32,_mm256_permute2x128_si256(p2,p3,0x20));
+                        store256(out+64,_mm256_permute2x128_si256(p0,p1,0x31));
+                        store256(out+96,_mm256_permute2x128_si256(p2,p3,0x31));
+                    }
+                }
+            };
+            if(use_stream) {
+                run256([](unsigned char* dst,__m256i v){_mm256_stream_si256(reinterpret_cast<__m256i*>(dst),v);});
+                streamed=true;
+            } else {
+                run256([](unsigned char* dst,__m256i v){_mm256_storeu_si256(reinterpret_cast<__m256i*>(dst),v);});
+            }
+        }
         const auto lanes=16/bytes;
         for(;i+lanes<=count;i+=lanes) {
             const auto* p=input+std::ptrdiff_t(i)*source_step;
             const auto g=swapped_bytes(bytes==1 ? raw128<std::uint8_t>(p,source_step) : raw128<std::uint16_t>(p,source_step),swap_component);
-            auto* out=output+i*std::size_t(channels)*bytes;
+            auto* out=output+i*out_step;
             if(channels==3) {
                 if(bytes==1) {
                     _mm_storeu_si128(reinterpret_cast<__m128i*>(out),_mm_shuffle_epi8(g,_mm_setr_epi8(0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,5)));
@@ -325,6 +407,7 @@ std::size_t gray_expand(const unsigned char* input,const unsigned char* alpha,un
                 }
             }
         }
+        if(streamed)_mm_sfence();
     } else if(bytes==4) {
         for(;i+8<=count;i+=8) {
             const auto g=swapped_bytes(raw256<std::uint32_t>(input+std::ptrdiff_t(i)*source_step,source_step),swap_component);

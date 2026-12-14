@@ -25,7 +25,11 @@ template<class T> void exact(std::size_t n,std::size_t count){
   require(hessian_det_from_fields_into(pointers.data(),out.data(),count,n,sizeof(T)==4));for(auto value:out)require(value==T(-1));}
  for(auto& f:fields)std::fill(f.begin(),f.end(),T(1));
  require(hessian_det_from_fields_into(pointers.data(),out.data(),count,n,sizeof(T)==4));for(auto value:out)require(value==T(0) && !std::signbit(value));
- fields[0][0]=T(NAN);require(!hessian_det_from_fields_into(pointers.data(),out.data(),count,n,sizeof(T)==4));
+ for(std::size_t f=0;f<fields.size();++f)for(std::size_t lane:{std::size_t(0),count>3 ? std::size_t(3) : count-1}){
+  for(auto& field:fields)std::fill(field.begin(),field.end(),T(1));
+  fields[f][lane]=T(NAN);
+  require(!hessian_det_from_fields_into(pointers.data(),out.data(),count,n,sizeof(T)==4));
+ }
 }
 int main(){
  for(std::size_t n=2;n<=5;++n){exact<float>(n,19);exact<double>(n,19);}exact<float>(3,266247);exact<double>(4,266247);

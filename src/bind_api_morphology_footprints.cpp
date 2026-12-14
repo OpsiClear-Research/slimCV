@@ -19,12 +19,23 @@ nb::tuple footprint_sequence(nb::handle value) {
     if (!PySequence_Check(value.ptr()))
         throw nb::type_error("footprint must be either an ndarray or Sequence");
     auto seq = b::snapshot_sequence_tuple(value, "expected a footprint sequence");
-    nb::list pairs;
+    auto pairs = seq;
+    Py_ssize_t i = 0;
     for (auto entry : seq) {
         if (PySequence_Check(entry.ptr()) && nb::len(entry) == 2) {
             auto pair = b::snapshot_sequence_tuple(entry, "expected a footprint/count pair");
-            if (nb::hasattr(pair[0], "__array_interface__") && PyIndex_Check(pair[1].ptr())) {
-                pairs.append(pair);
+            if (pair.size() == 2 && (b::is_exact_ndarray(pair[0]) || nb::hasattr(pair[0], "__array_interface__")) &&
+                PyIndex_Check(pair[1].ptr())) {
+                // Tuple pairs already form a stable snapshot. Only rebuild when
+                // a list or custom sequence had to be frozen during validation.
+                if (pairs.is(seq) && !pair.is(entry)) {
+                    pairs = b::sized_tuple(seq.size());
+                    for (Py_ssize_t j = 0; j < i; ++j)
+                        b::tuple_set_item(pairs, j, seq[j]);
+                }
+                if (!pairs.is(seq))
+                    b::tuple_set_item(pairs, i, pair);
+                ++i;
                 continue;
             }
         }
@@ -32,7 +43,7 @@ nb::tuple footprint_sequence(nb::handle value) {
                               "element of the tuple is an ndarray and the second is an integer "
                               "indicating the number of iterations.");
     }
-    return nb::tuple(pairs);
+    return pairs;
 }
 
 namespace {
@@ -247,26 +258,34 @@ nb::object octagon(nb::module_ np, Py_ssize_t m, Py_ssize_t n, nb::handle dtype,
     return nb::tuple(seq);
 }
 
-nb::object transform_footprint(nb::module_ core, nb::module_ np, nb::handle fp, bool mirror, bool pad_end) {
-    if (!nb::hasattr(fp, "__array_interface__")) {
-        nb::list seq;
-        for (auto pair : footprint_sequence(fp))
-            seq.append(nb::make_tuple(transform_footprint(core, np, pair[0], mirror, pad_end), pair[1]));
-        return nb::tuple(seq);
+template <typename Transform>
+nb::object transform_footprint(const nb::module_& np, nb::handle fp, const Transform& transform) {
+    // Reading ndarray.__array_interface__ constructs a dictionary. Subclasses
+    // and providers still need the protocol check and np.asarray conversion.
+    if (b::is_exact_ndarray(fp))
+        return transform(nb::borrow<b::array>(fp));
+    if (nb::hasattr(fp, "__array_interface__"))
+        return transform(nb::cast<b::array>(np.attr("asarray")(fp)));
+
+    const auto seq = footprint_sequence(fp);
+    auto result = b::sized_tuple(seq.size());
+    Py_ssize_t i = 0;
+    for (auto pair : seq) {
+        auto image = transform_footprint(np, pair[0], transform);
+        b::tuple_set_item(result, i++, nb::make_tuple(image, pair[1]));
     }
-    auto image = nb::cast<b::array>(np.attr("asarray")(fp));
-    if (mirror) {
-        nb::list slices;
-        for (int i = 0; i < image.ndim(); ++i)
-            slices.append(nb::slice(nb::none(), nb::none(), nb::int_(-1)));
-        return image[nb::tuple(slices)];
-    }
-    std::vector<std::pair<int, int>> pad;
-    for (int i = 0; i < image.ndim(); ++i) {
-        const int extra = image.shape(i) % 2 == 0;
-        pad.emplace_back(pad_end ? 0 : extra, pad_end ? extra : 0);
-    }
-    return core.attr("footprint_pad")(image, pad);
+    return result;
+}
+
+nb::object pad_footprint(const nb::module_& core, const nb::module_& np, nb::handle fp, bool pad_end) {
+    return transform_footprint(np, fp, [&](const b::array& image) {
+        std::vector<std::pair<int, int>> pad;
+        for (int i = 0; i < image.ndim(); ++i) {
+            const int extra = image.shape(i) % 2 == 0;
+            pad.emplace_back(pad_end ? 0 : extra, pad_end ? extra : 0);
+        }
+        return core.attr("footprint_pad")(image, pad);
+    });
 }
 
 nb::object from_sequence(nb::module_ core, nb::module_ np, nb::handle value) {
@@ -289,7 +308,7 @@ nb::object from_sequence(nb::module_ core, nb::module_ np, nb::handle value) {
                 throw nb::value_error("invalid combined footprint shape");
             shape[axis] += count * extra;
         }
-        auto padded = transform_footprint(core, np, fp, false, false);
+        auto padded = pad_footprint(core, np, fp, false);
         prepared.emplace_back(b::as_c_array<bool>(padded), count);
     }
     auto image = b::alloc_c_array<bool>(shape);
@@ -410,10 +429,19 @@ void bind_footprints(nb::module_& sub, nb::module_ core, nb::module_ np) {
         "footprints"_a);
     sub.def(
         "mirror_footprint",
-        [core, np](nb::handle fp) { return transform_footprint(core, np, fp, true, false); }, "footprint"_a);
+        [np, reverse = nb::slice(nb::none(), nb::none(), nb::int_(-1))](nb::handle fp) {
+            return transform_footprint(np, fp, [&](const b::array& image) -> nb::object {
+                // Let NumPy construct the view (or extract a scalar for [()]).
+                auto slices = b::sized_tuple(image.ndim());
+                for (Py_ssize_t axis = 0; axis < image.ndim(); ++axis)
+                    b::tuple_set_item(slices, axis, reverse);
+                return image[slices];
+            });
+        },
+        "footprint"_a);
     sub.def(
         "pad_footprint",
-        [core, np](nb::handle fp, bool end) { return transform_footprint(core, np, fp, false, end); },
+        [core, np](nb::handle fp, bool end) { return pad_footprint(core, np, fp, end); },
         "footprint"_a, nb::kw_only(), "pad_end"_a = true);
 }
 } // namespace morphology_api

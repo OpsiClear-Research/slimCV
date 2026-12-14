@@ -72,7 +72,7 @@ template<class F> double minor_sum(std::size_t n,const F& get) {
     return seed+detail::pairwise_sum<double>(n-1,[&](auto i){return get(i+1);});
 }
 
-double xlogx(double value){return value==0.?0.:value*std::log2(value);}
+double xlogx(double value){return value==0.||value==1.?0.:value*std::log2(value);}
 double source_dot_product(double left,double right) {
 #if defined(__GNUC__) && defined(__x86_64__)
     // Retained NumPy/OpenBLAS small contiguous dot loads right, then multiplies
@@ -159,9 +159,10 @@ bool variation_of_information(VariationTableView a,VariationInformation& output,
     std::vector<double> row_entropy(a.rows,0.),column_entropy(a.columns,0.),coefficients(a.columns);
     std::vector<unsigned char> seen(a.columns,0);
     std::vector<std::size_t> order;
+    std::vector<double> terms;
     for(std::size_t r=0;r<a.rows;++r) {
         scaled_row(a,r,ix,true,coefficients,seen,order);
-        std::vector<double> terms;terms.reserve(order.size());
+        terms.clear();
         for(auto c:order){
             if(coefficients[c]!=0.){const double term=xlogx(coefficients[c]);
                 terms.push_back(term);}

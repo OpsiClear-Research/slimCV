@@ -284,25 +284,43 @@ using Tensor = std::array<T, 3>;
 template <typename T>
 std::vector<Tensor<T>> structure_products(const T* image, Grid grid) {
     std::vector<Tensor<T>> products(grid.offset(grid.rows, 0));
-    auto sample = [&](int row, int col) -> double {
-        return row < 0 || col < 0 || row >= grid.rows || col >= grid.columns
-            ? 0.0 : static_cast<double>(image[grid.offset(row, col)]);
-    };
-    auto dr = [&](int row, int col) {
-        return static_cast<T>(sample(row + 1, col) - sample(row - 1, col));
-    };
-    auto dc = [&](int row, int col) {
-        return static_cast<T>(sample(row, col + 1) - sample(row, col - 1));
-    };
-    for (int row = 0; row < grid.rows; ++row) {
-        for (int col = 0; col < grid.columns; ++col) {
-            const auto r = static_cast<T>(2.0 * dr(row, col)
-                + (static_cast<double>(dr(row, col - 1)) + dr(row, col + 1)));
-            const auto c = static_cast<T>(2.0 * dc(row, col)
-                + (static_cast<double>(dc(row - 1, col)) + dc(row + 1, col)));
-            products[grid.offset(row, col)] = {r * r, r * c, c * c};
-        }
-    }
+    const int rows = grid.rows, cols = grid.columns;
+    detail::partition(static_cast<std::size_t>(rows), detail::active_workers(products.size()),
+        [&](std::size_t begin, std::size_t end, std::size_t) {
+            for (auto r_idx = begin; r_idx < end; ++r_idx) {
+                const int row = static_cast<int>(r_idx);
+                const T* above = row > 0 ? image + grid.offset(row - 1, 0) : nullptr;
+                const T* curr = image + grid.offset(row, 0);
+                const T* below = row + 1 < rows ? image + grid.offset(row + 1, 0) : nullptr;
+                auto* out = products.data() + grid.offset(row, 0);
+                auto dr_at = [&](int col) -> T {
+                    const double b = below ? static_cast<double>(below[col]) : 0.0;
+                    const double a = above ? static_cast<double>(above[col]) : 0.0;
+                    return static_cast<T>(b - a);
+                };
+                auto dc_at = [&](const T* ptr, int col) -> T {
+                    if (!ptr) return T{0};
+                    const double right = col + 1 < cols ? static_cast<double>(ptr[col + 1]) : 0.0;
+                    const double left = col > 0 ? static_cast<double>(ptr[col - 1]) : 0.0;
+                    return static_cast<T>(right - left);
+                };
+                T dr_left = T{0};
+                T dr_mid = cols > 0 ? dr_at(0) : T{0};
+                for (int col = 0; col < cols; ++col) {
+                    const T dr_right = col + 1 < cols ? dr_at(col + 1) : T{0};
+                    const auto r = static_cast<T>(2.0 * dr_mid
+                        + (static_cast<double>(dr_left) + dr_right));
+                    dr_left = dr_mid;
+                    dr_mid = dr_right;
+                    const T dc_mid = dc_at(curr, col);
+                    const T dc_up = dc_at(above, col);
+                    const T dc_down = dc_at(below, col);
+                    const auto c = static_cast<T>(2.0 * dc_mid
+                        + (static_cast<double>(dc_up) + dc_down));
+                    out[col] = {r * r, r * c, c * c};
+                }
+            }
+        });
     return products;
 }
 

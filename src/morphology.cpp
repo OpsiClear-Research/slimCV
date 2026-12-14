@@ -107,7 +107,26 @@ void init_plan(const Offset* raw_offsets, std::size_t offset_count, std::int64_t
             if (volume > pts / extent) { volume = 0; break; }
             volume *= extent;
         }
-        p.rectangle = volume == pts;
+        bool rect = (volume == pts);
+        if (rect && pts > 1) {
+            std::uint8_t small_seen[256]{};
+            std::vector<std::uint8_t> heap_seen;
+            std::uint8_t* seen = small_seen;
+            if (pts > sizeof(small_seen)) {
+                heap_seen.assign(pts, 0);
+                seen = heap_seen.data();
+            }
+            for (std::size_t k = 0; k < pts; ++k) {
+                std::size_t flat = 0;
+                for (std::size_t d = 0; d < ndim; ++d) {
+                    const auto extent = std::size_t(hi[d] - lo[d] + 1);
+                    flat = flat * extent + std::size_t(off[k * ndim + d] - lo[d]);
+                }
+                if (seen[flat]) { rect = false; break; }
+                seen[flat] = 1;
+            }
+        }
+        p.rectangle = rect;
     }
 }
 void mirror_plan(const Plan& src, std::size_t ndim, Plan& dst) {
@@ -630,13 +649,28 @@ bool morphology_default_2d_into(const void* input, void* output, PixelType type,
     std::size_t rows, std::size_t cols, bool erode, Mode mode) {
     if (mode != Mode::reflect && mode != Mode::nearest)
         throw std::invalid_argument("morphology_default_2d requires reflect or nearest mode");
-    (void)pixel_size(type);
+    const auto elem_size = pixel_size(type);
     const auto limit = std::size_t(std::numeric_limits<std::ptrdiff_t>::max()) / 8;
     if (rows > limit || cols > limit || (cols && rows > limit / cols))
         throw std::overflow_error("image shape overflows");
     if (!rows || !cols) return true;
     if (!input || !output) throw std::invalid_argument("input and output must be nonnull");
     const std::size_t n = rows * cols;
+    const auto byte_count = n * elem_size;
+    const auto source_address = reinterpret_cast<std::uintptr_t>(input);
+    const auto target_address = reinterpret_cast<std::uintptr_t>(output);
+    const bool overlap = (source_address <= target_address
+                          ? target_address - source_address
+                          : source_address - target_address) < byte_count;
+    std::unique_ptr<std::uint64_t[]> original;
+    if (overlap) {
+        if ((type == PixelType::float32 && has_nan(static_cast<const float*>(input), n, type)) ||
+            (type == PixelType::float64 && has_nan(static_cast<const double*>(input), n, type)))
+            return false;
+        original.reset(new std::uint64_t[(byte_count + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t)]);
+        std::memcpy(original.get(), input, byte_count);
+        input = original.get();
+    }
     const std::size_t shape[2] = {rows, cols};
     static constexpr std::ptrdiff_t cross_offsets[10] = {-1, 0, 0, -1, 0, 0, 0, 1, 1, 0};
     const int workers = detail::active_workers(n);
@@ -645,16 +679,13 @@ bool morphology_default_2d_into(const void* input, void* output, PixelType type,
         using T = decltype(tag);
         const auto* src = static_cast<const T*>(input);
         auto* dst = static_cast<T*>(output);
-        if constexpr (std::is_floating_point_v<T>) {
-            if (static_cast<const void*>(src) == static_cast<const void*>(dst) && has_nan(src, n, type)) return false;
-        }
         auto run_slice = [&](std::size_t b, std::size_t e) {
             return erode ? simd::morphology_cross_2d_avx2<T, true>(src, dst, rows, cols, b, e)
                          : simd::morphology_cross_2d_avx2<T, false>(src, dst, rows, cols, b, e);
         };
         if (workers == 1) return run_slice(0, rows);
         std::atomic<bool> ok{true};
-        detail::partition(rows, workers, [&](std::size_t b, std::size_t e, int) {
+        detail::partition(rows, workers, [&](std::size_t b, std::size_t e, std::size_t) {
             if (!run_slice(b, e)) ok.store(false, std::memory_order_relaxed);
         });
         return ok.load(std::memory_order_relaxed);

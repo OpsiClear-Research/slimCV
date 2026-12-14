@@ -8,7 +8,7 @@ namespace nb = nanobind;
 
 void bind_convex_hull_image(nb::module_& module) {
     module.def("convex_hull_image_binary", [](nb::handle value, bool offset, bool borders) -> nb::object {
-        if (!slimcv::bindings::is_exact_ndarray(value)) return nb::none();
+        if (!PyArray_Check(value.ptr())) return nb::none();
         const auto image = nb::borrow<slimcv::bindings::array>(value);
         if (image.ndim() != 2 || !(image.flags() & slimcv::bindings::array::c_style) || image.itemsize() != 1)
             return nb::none();
@@ -16,24 +16,23 @@ void bind_convex_hull_image(nb::module_& module) {
         if (kind != 'b' && kind != 'u') return nb::none();
         const auto rows = image.shape(0), cols = image.shape(1);
         const auto in_dtype = image.dtype();
-        const auto limit = static_cast<Py_ssize_t>(slimcv::convex_hull_image_max_extent);
-        if (rows <= 0 || cols <= 0 || rows > limit || cols > limit) return nb::none();
+        if (rows <= 0 || cols <= 0) return nb::none();
         try {
-            slimcv::bindings::check_array_storage(image);
+            slimcv::bindings::check_array_storage_with_buffers(image);
         } catch (const nanobind::builtin_exception& ) {
             return nb::none();
         }
         slimcv::bindings::array_t<bool> output(slimcv::bindings::array::ShapeContainer{rows, cols});
         const Py_ssize_t expected_shape[]{rows, cols};
-        slimcv::bindings::revalidate_array(image, in_dtype, expected_shape, 2, true, false, false, false,
+        slimcv::bindings::revalidate_array(image, in_dtype, expected_shape, 2, true, false, false, true,
                                               "convex_hull_image input changed during allocation");
         const auto* input = static_cast<const std::uint8_t*>(image.data());
         auto* result = reinterpret_cast<std::uint8_t*>(output.mutable_data());
         bool supported;
         {
             nb::gil_scoped_release release;
-            supported = slimcv::convex_hull_image_into(input, static_cast<std::size_t>(rows),
-                static_cast<std::size_t>(cols), offset, borders, result);
+            supported = slimcv::detail::hull_image_into(input, static_cast<std::size_t>(rows),
+                static_cast<std::size_t>(cols), offset, borders, kind != 'b', result);
         }
         if (!supported) return nb::none();
         return output;

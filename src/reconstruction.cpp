@@ -1,9 +1,11 @@
 #include "slimcv/reconstruction.hpp"
 #include "checked_math.hpp"
 #include "slimcv/runtime.hpp"
+#include "execution.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cfenv>
 #include <cmath>
 #include <cstring>
@@ -195,19 +197,18 @@ template<class T> std::uint64_t key(T v,bool erosion) {
     if(erosion)u=~u;
     return u;
 }
-unsigned bit_width(std::uint64_t u) {unsigned n=0;if(u>>32){u>>=32;n+=32;}if(u>>16){u>>=16;n+=16;}if(u>>8){u>>=8;n+=8;}if(u>>4){u>>=4;n+=4;}if(u>>2){u>>=2;n+=2;}if(u>>1){u>>=1;++n;}return n+unsigned(u!=0);}
-template<class T> struct Queue {
+template<class T,class Mapping> struct Queue {
     // A bucket head has no predecessor, but is still active.
     static constexpr std::size_t bucket_head=absent-1;
-    T* out;const std::size_t* map;std::size_t* nodes;std::size_t* prev;std::size_t* heads;
+    T* out;Mapping map;std::size_t* nodes;std::size_t* prev;std::size_t* heads;
     std::size_t count,head_count;std::uint64_t last=0;ReconstructionQueue kind;bool erosion;
-    T value(std::size_t n)const{return out[map[n]];}
+    T value(std::size_t n)const{return out[map.padded(n)];}
     std::uint64_t priority(std::size_t n)const{return key(value(n),erosion);}
     std::size_t bucket(std::size_t n)const {
         if(kind==ReconstructionQueue::bucket8 || kind==ReconstructionQueue::bucket16) {
             auto u=std::size_t(value(n));return erosion ? head_count-1-u : u;
         }
-        return bit_width(last^priority(n));
+        return static_cast<std::size_t>(std::bit_width(last^priority(n)));
     }
     bool better(std::size_t a,std::size_t b)const {auto x=priority(a),y=priority(b);return x>y || (x==y && a<b);}
     void exchange(std::size_t a,std::size_t b){std::swap(nodes[a],nodes[b]);prev[nodes[a]]=a;prev[nodes[b]]=b;}
@@ -313,71 +314,164 @@ ReconstructionRequirements reconstruction_requirements(const ReconstructionView&
     switch(requested){case ReconstructionQueue::bucket8:r.bucket_heads=256;break;case ReconstructionQueue::bucket16:r.bucket_heads=65536;break;case ReconstructionQueue::radix32:r.bucket_heads=33;break;case ReconstructionQueue::radix64:r.bucket_heads=65;break;case ReconstructionQueue::indexed_heap:break;default:throw std::invalid_argument("invalid reconstruction queue");}
     r.queue=requested;return r;
 }
+
+namespace detail {
+bool reconstruction_centered_grid(const ReconstructionFootprint& f) {
+    const auto rank=f.values.shape.size;
+    if(rank==0 || rank>3)return false;
+    for(std::size_t d=0;d<rank;++d)
+        if(f.values.shape.data[d]!=3 || f.offset.data[d]!=1)return false;
+    return true;
+}
+}
 namespace {
-// "weaker" orders finite canonical values by propagation priority. With that
-// order, max spreads a value and min clips it to the destination's mask.
-template<class T,class Compare>
-void prepare_eight_neighbors(Queue<T>& queue,const T* bounds,const ReconstructionBuffers& b,
-                             std::size_t rows,std::size_t columns,Compare weaker) {
-    const auto pitch=columns+2;
-    auto* interior=queue.out+pitch+1;
-    T strongest_seed=interior[0],weakest_mask=bounds[0];
-    bool equal=true;
-    for(std::size_t r=0;r<rows;++r) {
-        const T* row=interior+r*pitch;
-        const T* mask=bounds+r*columns;
-        for(std::size_t c=0;c<columns;++c) {
-            equal &= row[c]==mask[c];
-            strongest_seed=std::max(strongest_seed,row[c],weaker);
-            weakest_mask=std::min(weakest_mask,mask[c],weaker);
+struct Grid {
+    std::size_t columns, rows, depth, pitch, plane, first;
+    std::size_t row_start(std::size_t z,std::size_t y) const {
+        return first+z*plane+y*pitch;
+    }
+};
+
+struct ArrayMap {
+    const std::size_t* to;
+    const std::size_t* from;
+    std::size_t padded(std::size_t i) const {return to[i];}
+    std::size_t logical(std::size_t p) const {return from[p];}
+};
+
+struct LineMap {
+    std::size_t columns;
+    std::size_t padded(std::size_t i) const {return i+1;}
+    std::size_t logical(std::size_t p) const {return p && p<=columns ? p-1 : absent;}
+};
+
+template<bool Volume> struct GridMap {
+    Grid grid;
+    std::size_t padded(std::size_t i) const {
+        const auto row=i/grid.columns;
+        const auto z=Volume ? row/grid.rows : 0;
+        return i+2*row+(2*z+1)*grid.pitch+grid.plane+1;
+    }
+    std::size_t logical(std::size_t p) const {
+        const auto row=p/grid.pitch, x=p-row*grid.pitch;
+        if(x==0 || x>grid.columns)return absent;
+        if constexpr(Volume) {
+            const auto z=row/(grid.rows+2), y=row-z*(grid.rows+2);
+            if(z==0 || z>grid.depth || y==0 || y>grid.rows)return absent;
+            return ((z-1)*grid.rows+y-1)*grid.columns+x-1;
+        } else {
+            if(row==0 || row>grid.rows)return absent;
+            return (row-1)*grid.columns+x-1;
         }
     }
-    if(equal)return;
-    if(!weaker(weakest_mask,strongest_seed)) {
-        for(std::size_t r=0;r<rows;++r)std::fill_n(interior+r*pitch,columns,strongest_seed);
-        return;
-    }
+};
 
-    // Each Vincent pass reads only the real neighbors preceding the pixel
-    // in that traversal, including the two diagonals on the preceding row.
-    for(bool reverse:{false,true}) {
-        for(std::size_t i=0;i<rows;++i) {
-            const auto r=reverse ? rows-1-i : i;
-            T* row=interior+r*pitch;
-            const T* preceding=i==0 ? nullptr : (reverse ? row+pitch : row-pitch);
-            const T* mask=bounds+r*columns;
-            for(std::size_t j=0;j<columns;++j) {
-                const auto c=reverse ? columns-1-j : j;
-                T value=row[c];
-                if(j)value=std::max(value,row[reverse ? c+1 : c-1],weaker);
-                if(preceding) {
-                    value=std::max(value,preceding[c],weaker);
-                    if(c)value=std::max(value,preceding[c-1],weaker);
-                    if(c+1<columns)value=std::max(value,preceding[c+1],weaker);
-                }
-                row[c]=std::min(value,mask[c],weaker);
-            }
-        }
-    }
-
-    queue.initialize_sparse(rows*columns,key(strongest_seed,queue.erosion));
-    for(std::size_t node=0;node<rows*columns;++node) {
-        const auto p=std::ptrdiff_t(queue.map[node]);
-        const T current=queue.out[p];
-        for(std::size_t k=0;k<8;++k) {
-            const auto dest=p+b.neighbors.data[k];
-            const auto other=b.from_padded.data[dest];
-            if(other!=absent && weaker(queue.out[dest],current) && weaker(queue.out[dest],bounds[other])) {
-                queue.insert(node);
-                break;
-            }
+template<class F> void grid_rows(const Grid& grid,bool reverse,F visit) {
+    for(std::size_t dz=0;dz<grid.depth;++dz) {
+        const auto z=reverse ? grid.depth-1-dz : dz;
+        for(std::size_t dy=0;dy<grid.rows;++dy) {
+            const auto y=reverse ? grid.rows-1-dy : dy;
+            visit((z*grid.rows+y)*grid.columns,grid.row_start(z,y));
         }
     }
 }
 
-template<class T> ReconstructionInfo execute(const ReconstructionView& seed,const ReconstructionView& mask,const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& b,ReconstructionZero z,const ReconstructionRequirements& r,int limit,bool automatic) {
+// With "weaker" ordering propagation priority, max spreads and min clips.
+template<class T,class Mapping,class Compare>
+void prepare_grid_neighbors(Queue<T,Mapping>& queue,const T* bounds,const Grid& grid,
+                            const std::ptrdiff_t* offsets,std::size_t neighbors,
+                            std::size_t size,Compare weaker) {
+    T strongest_seed=queue.out[grid.row_start(0,0)],weakest_mask=bounds[0];
+    bool equal=true;
+    grid_rows(grid,false,[&](std::size_t first,std::size_t padded) {
+        const auto* row=queue.out+padded;
+        const auto* mask=bounds+first;
+        for(std::size_t x=0;x<grid.columns;++x) {
+            equal &= row[x]==mask[x];
+            strongest_seed=std::max(strongest_seed,row[x],weaker);
+            weakest_mask=std::min(weakest_mask,mask[x],weaker);
+        }
+    });
+    if(equal)return;
+    if(!weaker(weakest_mask,strongest_seed)) {
+        grid_rows(grid,false,[&](std::size_t,std::size_t padded) {
+            std::fill_n(queue.out+padded,grid.columns,strongest_seed);
+        });
+        return;
+    }
+
+    // For a standard symmetric footprint the first half of the offsets
+    // precede the pixel, and the second half follow it. The halo is the
+    // weakest seed value, so reading it cannot strengthen any interior pixel.
+    const auto half=neighbors/2;
+    for(bool reverse:{false,true}) {
+        const auto* moves=offsets+(reverse ? half : 0);
+        grid_rows(grid,reverse,[&](std::size_t first,std::size_t padded) {
+            auto* row=queue.out+padded;
+            const auto* mask=bounds+first;
+            for(std::size_t j=0;j<grid.columns;++j) {
+                const auto x=reverse ? grid.columns-1-j : j;
+                auto* pixel=row+x;
+                T value=*pixel;
+                for(std::size_t k=0;k<half;++k)value=std::max(value,pixel[moves[k]],weaker);
+                *pixel=std::min(value,mask[x],weaker);
+            }
+        });
+    }
+
+    const std::uint64_t highest=(queue.kind==ReconstructionQueue::bucket8 || queue.kind==ReconstructionQueue::bucket16)
+        ? std::uint64_t(queue.erosion ? queue.head_count-1-std::size_t(strongest_seed) : std::size_t(strongest_seed))
+        : key(strongest_seed,queue.erosion);
+    queue.initialize_sparse(size,highest);
+    grid_rows(grid,false,[&](std::size_t first,std::size_t padded) {
+        for(std::size_t x=0;x<grid.columns;++x) {
+            const auto p=std::ptrdiff_t(padded+x);
+            const T current=queue.out[p];
+            for(std::size_t k=0;k<neighbors;++k) {
+                const auto dest=p+offsets[k];
+                if(!weaker(queue.out[dest],current))continue;
+                const auto other=queue.map.logical(std::size_t(dest));
+                if(other!=absent && weaker(queue.out[dest],bounds[other])) {
+                    queue.insert(first+x);
+                    break;
+                }
+            }
+        }
+    });
+}
+
+template<class T,class Mapping>
+void flood(Queue<T,Mapping> queue,const T* bounds,const std::ptrdiff_t* offsets,
+           std::size_t neighbors,std::size_t size,T pad,const Grid* vincent) {
+    const bool erosion=queue.erosion;
+    if(vincent) {
+        if(erosion)prepare_grid_neighbors(queue,bounds,*vincent,offsets,neighbors,size,std::greater<T>{});
+        else prepare_grid_neighbors(queue,bounds,*vincent,offsets,neighbors,size,std::less<T>{});
+    } else {
+        queue.initialize(size);
+    }
+    const auto floor=key(pad,erosion);
+    auto* out=queue.out;
+    while(queue.count) {
+        const auto p=std::ptrdiff_t(queue.map.padded(queue.pop()));
+        const T current=out[p];
+        if(key(current,erosion)==floor)break;
+        for(std::size_t k=0;k<neighbors;++k) {
+            const auto dest=std::size_t(p+offsets[k]);
+            if(erosion ? current>=out[dest] : current<=out[dest])continue;
+            const auto other=queue.map.logical(dest);
+            if(other==absent)continue;
+            const T candidate=erosion ? std::max(current,bounds[other]) : std::min(current,bounds[other]);
+            if(erosion ? candidate<out[dest] : candidate>out[dest])queue.raise(other,dest,candidate);
+        }
+    }
+}
+
+template<class T> ReconstructionInfo execute(const ReconstructionView& seed,const ReconstructionView& mask,const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& b,ReconstructionZero z,const ReconstructionRequirements& r,int limit,bool automatic,bool centered_grid,bool use_maps) {
     Environment environment;environment.check();const bool erosion=method==ReconstructionMethod::erosion;
-    std::array<Range,8> writable={span(b.output,r.output_bytes),span(b.mask,r.mask_bytes),span(b.to_padded,r.samples),span(b.from_padded,r.padded_samples),span(b.queue,r.samples),span(b.position,r.samples),span(b.heads,r.bucket_heads),span(b.neighbors,r.neighbor_capacity)};
+    std::array<Range,8> writable={span(b.output,r.output_bytes),span(b.mask,r.mask_bytes),
+        span(b.to_padded,use_maps ? r.samples : 0),span(b.from_padded,use_maps ? r.padded_samples : 0),
+        span(b.queue,r.samples),span(b.position,r.samples),span(b.heads,r.bucket_heads),span(b.neighbors,r.neighbor_capacity)};
     if(reinterpret_cast<std::uintptr_t>(b.output.data)%alignof(T) || reinterpret_cast<std::uintptr_t>(b.mask.data)%alignof(T))throw std::invalid_argument("unaligned reconstruction floating workspace");
     // Descriptor fields are read again after workspace stores begin.
     std::array<Range,14> readonly={range(&seed,sizeof(seed)),range(&mask,sizeof(mask)),range(&f,sizeof(f)),range(&b,sizeof(b)),extent(seed),extent(mask),extent(f.values),span(seed.shape,seed.shape.size),span(seed.strides,seed.strides.size),span(mask.shape,mask.shape.size),span(mask.strides,mask.strides.size),span(f.values.shape,f.values.shape.size),span(f.values.strides,f.values.strides.size),span(f.offset,f.offset.size)};
@@ -433,21 +527,30 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
     // ALL guards above precede the first numerical/workspace store.
     const auto rank = seed.shape.size;
     auto* out=reinterpret_cast<T*>(b.output.data);auto* bounds=reinterpret_cast<T*>(b.mask.data);
-    std::size_t neighbors=0;
+    std::size_t neighbors=0,max_distance=0;
     for(std::size_t i=0;i<r.neighbor_capacity;++i) {
         if(!bits(f.values,i))continue;
-        auto index=i;std::ptrdiff_t delta=0;std::size_t stride=1;bool center=true;
-        for(std::size_t d=seed.shape.size;d-->0;) {auto c=index%f.values.shape.data[d];index/=f.values.shape.data[d];auto off=std::ptrdiff_t(c)-std::ptrdiff_t(f.offset.data[d]);center&=off==0;delta+=off*std::ptrdiff_t(stride);stride=mul(stride,seed.shape.data[d]+f.values.shape.data[d]-1);}
-        if(!center)b.neighbors.data[neighbors++]=delta;
+        auto index=i;std::ptrdiff_t delta=0;std::size_t stride=1,distance=0;
+        for(std::size_t d=rank;d-->0;) {
+            const auto c=index%f.values.shape.data[d];index/=f.values.shape.data[d];
+            const auto off=std::ptrdiff_t(c)-std::ptrdiff_t(f.offset.data[d]);
+            distance+=off!=0;
+            delta+=off*std::ptrdiff_t(stride);
+            stride=mul(stride,seed.shape.data[d]+f.values.shape.data[d]-1);
+        }
+        if(distance)b.neighbors.data[neighbors++]=delta;
+        max_distance=std::max(max_distance,distance);
     }
-#ifdef _OPENMP
-    int team=1;
-    if(r.padded_samples>=16384)team=std::min(limit,int(std::min<std::size_t>(r.padded_samples,32768)));
-#else
-    (void)limit;
-#endif
+    const int team=r.padded_samples>=16384 ? std::min(limit,int(std::min<std::size_t>(r.padded_samples,32768))) : 1;
     const bool direct_copy=!negative_zero && native_floats;
     const auto columns = rank == 0 ? std::size_t(1) : seed.shape.data[rank - 1];
+    Grid grid{};
+    if(centered_grid) {
+        const auto rows=rank==1 ? 1 : seed.shape.data[rank-2],pitch=columns+2;
+        const auto plane=rank==3 ? (rows+2)*pitch : 0;
+        grid={columns,rows,rank==3 ? seed.shape.data[0] : 1,pitch,plane,
+              rank==1 ? 1 : plane+pitch+1};
+    }
     std::atomic<bool> simd_copy_ran{false};
     auto copy_span = [&](std::size_t first, std::size_t interior, std::size_t len) {
         auto* destination = out + interior;
@@ -473,8 +576,7 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
     };
     int actual = 1;
     if (rank == 0) {
-        b.to_padded.data[0] = 0;
-        b.from_padded.data[0] = 0;
+        if(use_maps)b.to_padded.data[0]=b.from_padded.data[0]=0;
         if (integer_fast || direct_copy) copy_span(0, 0, 1);
     } else {
         const auto left_pad = f.offset.data[rank - 1];
@@ -483,12 +585,12 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
         const auto right_pad = padded_columns - left_pad - columns;
         auto fill_halo = [&](std::size_t pr_base, std::size_t interior) {
             std::fill_n(out + pr_base, left_pad, pad);
-            std::fill_n(b.from_padded.data + pr_base, left_pad, absent);
+            if(use_maps)std::fill_n(b.from_padded.data + pr_base, left_pad, absent);
             std::fill_n(out + interior + columns, right_pad, pad);
-            std::fill_n(b.from_padded.data + interior + columns, right_pad, absent);
+            if(use_maps)std::fill_n(b.from_padded.data + interior + columns, right_pad, absent);
         };
         auto init_span = [&](std::size_t first, std::size_t interior, std::size_t len) {
-            for (std::size_t col = 0; col < len; ++col) {
+            if(use_maps)for (std::size_t col = 0; col < len; ++col) {
                 b.to_padded.data[first + col] = interior + col;
                 b.from_padded.data[interior + col] = first + col;
             }
@@ -505,7 +607,7 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
                 const auto offset = f.offset.data[d];
                 if (pc < offset || pc >= offset + seed.shape.data[d]) {
                     std::fill_n(out + pr_base, padded_columns, pad);
-                    std::fill_n(b.from_padded.data + pr_base, padded_columns, absent);
+                    if(use_maps)std::fill_n(b.from_padded.data + pr_base, padded_columns, absent);
                     return;
                 }
                 lr += (pc - offset) * row_stride;
@@ -517,77 +619,85 @@ template<class T> ReconstructionInfo execute(const ReconstructionView& seed,cons
             fill_halo(pr_base, interior);
             init_span(first, interior, columns);
         };
+        const auto capture_team = [&](std::size_t worker) {
 #ifdef _OPENMP
-        if (team > 1 && padded_rows == 1) {
-            // All preceding axes are singleton in both seed and footprint.
-            fill_halo(0, left_pad);
-#pragma omp parallel num_threads(team)
-            {
-                const auto workers = std::size_t(omp_get_num_threads());
-                const auto worker = std::size_t(omp_get_thread_num());
-#pragma omp single nowait
-                { actual = int(workers); }
-                const auto block = columns / workers;
-                const auto extra = columns % workers;
-                const auto begin = block * worker + std::min(worker, extra);
-                const auto len = block + (worker < extra);
-                if (len) init_span(begin, left_pad + begin, len);
-            }
-        } else if (team > 1) {
-#pragma omp parallel num_threads(team)
-            {
-#pragma omp single
-                { actual = omp_get_num_threads(); }
-#pragma omp for schedule(static)
-                for (std::ptrdiff_t pr = 0; pr < std::ptrdiff_t(padded_rows); ++pr) {
-                    init_row(std::size_t(pr));
-                }
-            }
-        } else
+            if(worker==0)actual=omp_get_num_threads();
+#else
+            (void)worker;
 #endif
-        {
-            for (std::size_t pr = 0; pr < padded_rows; ++pr) init_row(pr);
+        };
+        if(padded_rows==1) {
+            fill_halo(0,left_pad);
+            detail::partition(columns,team,[&](auto begin,auto end,auto worker) {
+                capture_team(worker);
+                if(begin<end)init_span(begin,left_pad+begin,end-begin);
+            });
+        } else {
+            detail::partition(padded_rows,team,[&](auto begin,auto end,auto worker) {
+                capture_team(worker);
+                for(auto pr=begin;pr<end;++pr)init_row(pr);
+            });
         }
     }
     // Potentially rounding conversions stay on the checked caller thread.
     // Worker stages perform only index stores, bit copies, and exact small-
     // unsigned-to-double conversions; stale worker FP modes cannot affect bits.
-    if(!integer_fast && !direct_copy)for(std::size_t i=0;i<r.samples;++i) {
-        const T x=native_floats ? contiguous_value<T>(seed,i) : cast<T>(number(seed,i));
-        const T y=native_floats ? contiguous_value<T>(mask,i) : cast<T>(number(mask,i));
-        out[b.to_padded.data[i]]=canonical(x,z);
-        bounds[i]=canonical(y,z);
+    if(!integer_fast && !direct_copy) {
+        const auto convert_span = [&](std::size_t first,std::size_t interior,std::size_t count) {
+            for(std::size_t x=0;x<count;++x) {
+                const auto i=first+x;
+                const T a=native_floats ? contiguous_value<T>(seed,i) : cast<T>(number(seed,i));
+                const T c=native_floats ? contiguous_value<T>(mask,i) : cast<T>(number(mask,i));
+                out[interior+x]=canonical(a,z);
+                bounds[i]=canonical(c,z);
+            }
+        };
+        if(use_maps)for(std::size_t i=0;i<r.samples;++i)convert_span(i,b.to_padded.data[i],1);
+        else grid_rows(grid,false,[&](auto first,auto padded) {convert_span(first,padded,columns);});
     }
-    Queue<T> q{out,b.to_padded.data,b.queue.data,b.position.data,b.heads.data,0,r.bucket_heads,0,r.queue,erosion};
-    if(automatic && native_floats && rank==2 && neighbors==8 &&
-       f.values.shape.data[0]==3 && f.values.shape.data[1]==3 && f.offset.data[0]==1 && f.offset.data[1]==1) {
-        if(erosion)prepare_eight_neighbors(q,bounds,b,seed.shape.data[0],columns,std::greater<T>{});
-        else prepare_eight_neighbors(q,bounds,b,seed.shape.data[0],columns,std::less<T>{});
-    } else {
-        q.initialize(r.samples);
-    }
-    const auto floor=key(pad,erosion);
-    while(q.count) {
-        const auto node=q.pop();
-        const auto p=std::ptrdiff_t(b.to_padded.data[node]);
-        const T current=out[p];
-        if(key(current,erosion)==floor)break;
-        for(std::size_t k=0;k<neighbors;++k) {
-            const auto dest=std::size_t(p+b.neighbors.data[k]);
-            const auto neighbor=b.from_padded.data[dest];
-            if(neighbor==absent)continue;
-            const T candidate=erosion ? std::max(current,bounds[neighbor]) : std::min(current,bounds[neighbor]);
-            if(erosion ? candidate<out[dest] : candidate>out[dest])q.raise(neighbor,dest,candidate);
-        }
-    }
+    const bool vincent_dtype=native_floats || integer_fast ||
+        (std::is_same_v<T,double> && seed.type==mask.type &&
+         (byte_type(seed.type) || seed.type==ReconstructionType::uint16) &&
+         contiguous(seed) && contiguous(mask));
+    const auto standard_count=rank==1 ? 2u : rank==2 ? (max_distance==2 ? 8u : 4u) :
+        (max_distance==3 ? 26u : max_distance==2 ? 18u : 6u);
+    const auto* vincent=automatic && vincent_dtype && centered_grid && neighbors==standard_count ? &grid : nullptr;
+    const auto run = [&](auto mapping) {
+        Queue<T,decltype(mapping)> q{out,mapping,b.queue.data,b.position.data,b.heads.data,
+                                     0,r.bucket_heads,0,r.queue,erosion};
+        flood(q,bounds,b.neighbors.data,neighbors,r.samples,pad,vincent);
+    };
+    if(use_maps)run(ArrayMap{b.to_padded.data,b.from_padded.data});
+    else if(rank==1)run(LineMap{columns});
+    else if(rank==3)run(GridMap<true>{grid});
+    else run(GridMap<false>{grid});
     const bool simd_used=order_simd || simd_copy_ran.load(std::memory_order_relaxed);
     return {r.queue,actual,simd_used,false};
 }
-}
-ReconstructionInfo reconstruction_into(const ReconstructionView& seed,const ReconstructionView& mask,const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& buffers,ReconstructionZero zero,ReconstructionQueue requested) {
+
+ReconstructionInfo reconstruct(const ReconstructionView& seed,const ReconstructionView& mask,
+    const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& buffers,
+    ReconstructionZero zero,ReconstructionQueue requested,bool binding) {
     if(method!=ReconstructionMethod::dilation && method!=ReconstructionMethod::erosion)throw std::invalid_argument("invalid reconstruction method");
     const int limit=get_num_threads();const auto r=reconstruction_requirements(seed,mask,f,requested);
     const bool automatic=requested==ReconstructionQueue::automatic;
-    return r.output_type==ReconstructionType::float32 ? execute<float>(seed,mask,f,method,buffers,zero,r,limit,automatic) : execute<double>(seed,mask,f,method,buffers,zero,r,limit,automatic);
+    const bool centered=detail::reconstruction_centered_grid(f),use_maps=!binding || !centered;
+    return r.output_type==ReconstructionType::float32
+        ? execute<float>(seed,mask,f,method,buffers,zero,r,limit,automatic,centered,use_maps)
+        : execute<double>(seed,mask,f,method,buffers,zero,r,limit,automatic,centered,use_maps);
 }
+}
+
+ReconstructionInfo reconstruction_into(const ReconstructionView& seed,const ReconstructionView& mask,const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& buffers,ReconstructionZero zero,ReconstructionQueue requested) {
+    return reconstruct(seed,mask,f,method,buffers,zero,requested,false);
+}
+
+// The Python result exposes the padded image, not the SDK's index maps.
+namespace detail {
+ReconstructionInfo reconstruction_binding_into(const ReconstructionView& seed,const ReconstructionView& mask,
+    const ReconstructionFootprint& f,ReconstructionMethod method,const ReconstructionBuffers& buffers,
+    ReconstructionZero zero,ReconstructionQueue requested) {
+    return reconstruct(seed,mask,f,method,buffers,zero,requested,true);
+}
+} // namespace detail
 }

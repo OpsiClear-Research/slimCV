@@ -1,9 +1,16 @@
+# Build & packaging outputs
 build/
 dist/
+cmake-build-*/
+CMakeUserPresets.json
+wasm/dist/
 wasm/node_modules/
 
+# Python environments & caches
 .venv/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 *.egg-info/
 __pycache__/
 *.pyc
@@ -11,3 +18,15 @@ __pycache__/
 *.so
 *.whl
 *.tgz
+
+# Coverage & profiling
+*.gcno
+*.gcda
+*.profraw
+*.profdata
+
+# Editor & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

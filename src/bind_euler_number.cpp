@@ -1,14 +1,30 @@
 #include "euler_number.hpp"
 #include "bind_array_storage.hpp"
+#include "bind_pixel_type.hpp"
 #include "bind_numpy.hpp"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 #include <cstdint>
 #include <vector>
+#include <optional>
 namespace nb = nanobind;
 namespace {
 template<class T> using Array = slimcv::bindings::array_t<T, slimcv::bindings::array::c_style>;
 }
+namespace slimcv::bindings {
+std::optional<slimcv::detail::PositiveRows> positive_dtype(const dtype& dt) {
+    const int num = dt.num();
+    if (num == NPY_HALF) return slimcv::detail::positive_half_rows(!is_native_byteorder(dt));
+    if (num == NPY_BOOL || PyTypeNum_ISINTEGER(num) || num == NPY_FLOAT || num == NPY_DOUBLE)
+        return slimcv::detail::positive_rows(pixel_type(dt, false), !is_native_byteorder(dt));
+    return std::nullopt;
+}
+std::optional<slimcv::detail::PositiveRows> ordinary_positive_rows(const array& image) {
+    if (!is_exact_ndarray(image) || !(image.flags() & (array::c_style | array::f_style))) return std::nullopt;
+    return positive_dtype(image.dtype());
+}
+} // namespace slimcv::bindings
+
 void bind_euler_number(nb::module_& module) {
     module.def("euler_counts", [](const slimcv::bindings::array& input,bool volume,int workers) {
         slimcv::bindings::array_t<std::ptrdiff_t> histogram(volume ? 256 : 16);
@@ -18,7 +34,7 @@ void bind_euler_number(nb::module_& module) {
         // This exposed private entry accepts only binary bytes. Validate and
         // copy in one pass; the kernel's value invariant survives GIL release.
         const auto* source=static_cast<const std::uint8_t*>(input.data());
-        std::vector<std::uint8_t> snapshot(std::size_t(input.size()));
+        std::vector<std::uint8_t> snapshot(static_cast<std::size_t>(input.size()));
         for(std::size_t i=0;i<snapshot.size();++i){
             const auto value=source[i];
             if(value>1)throw nb::value_error("Euler counts require binary byte values");

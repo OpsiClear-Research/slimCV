@@ -1,8 +1,11 @@
 #include "slimcv/regionprops_state.hpp"
 #include "slimcv/runtime.hpp"
 #include "execution.hpp"
+#include "regionprops_nd.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <type_traits>
 #include <cfenv>
 #include <stdexcept>
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
@@ -35,7 +38,8 @@ template<class F> void integer_type(PixelType type,F call) {
 template<class T>T word(const char* pointer) {
     T value;std::memcpy(&value,pointer,sizeof(T));return value;
 }
-std::ptrdiff_t offset(const ComponentsView& view,const std::array<std::size_t,3>& p) {
+template<std::size_t N>
+std::ptrdiff_t offset(const ComponentsView& view,const std::array<std::size_t,N>& p) {
     std::ptrdiff_t result=0;
     for(std::size_t a=0;a<view.shape.size();++a)result+=std::ptrdiff_t(p[a])*view.strides[a];
     return result;
@@ -77,37 +81,38 @@ void coords_scaled_walk(const std::uint8_t* mask,std::size_t ndim,
         }
     }
 }
+
+// Visit complete last-axis runs, including a single run for a line. Only the
+// outer axes advance here, so byte offsets also work for reversed views.
+template<class Visit>
+void region_rows(const ComponentsView& view, const RegionPropsBoundsND& box, Visit visit) {
+    auto p = box.start;
+    const auto last = view.shape.size() - 1;
+    for (;;) {
+        visit(static_cast<const char*>(view.data) + offset(view, p), p, last);
+        for (auto d = last;;) {
+            if (!d) return;
+            --d;
+            if (++p[d] < box.stop[d]) break;
+            p[d] = box.start[d];
+        }
+    }
 }
 
-bool prepare_regionprops_state(const ComponentsView& view,RegionPropsState& state) {
+template<class Bounds>
+void discover_regions(const ComponentsView& view, std::vector<Bounds>& regions) {
     const auto ndim=view.shape.size();
-    if((ndim!=2 && ndim!=3) || ndim!=view.strides.size() || view.half || view.swap || !view.data)return false;
-    std::size_t bytes=0;
-    integer_type(view.type,[&](auto value){bytes=sizeof(value);});
-    if(!bytes)return false;
-    const auto limit=std::size_t(std::numeric_limits<std::ptrdiff_t>::max());
-    std::size_t count=1,positive=0,negative=0;
-    for(std::size_t a=0;a<ndim;++a) {
-        const auto n=view.shape[a];const auto step=view.strides[a];
-        if(!n || n>limit/count || step==std::numeric_limits<std::ptrdiff_t>::min())return false;
-        count*=n;
-        const auto magnitude=std::size_t(step<0?-step:step);
-        auto& span=step<0?negative:positive;
-        if(magnitude && n-1>(limit-span)/magnitude)return false;
-        span+=(n-1)*magnitude;
-    }
-    if(positive>limit-(bytes-1) || count>limit/(ndim*sizeof(std::intptr_t)))return false;
-    RegionPropsState prepared;prepared.labels=view;prepared.workers=get_num_threads();
+    using Point = decltype(Bounds::start);
     constexpr std::size_t kSmallLabels = 256;
     std::array<std::uint16_t, kSmallLabels> small_slot{};
-    std::vector<RegionPropsBounds> small_regions;
+    std::vector<Bounds> small_regions;
     std::size_t min_small = kSmallLabels, max_small = 0;
-    std::map<std::uint64_t,RegionPropsBounds> large_bounds;
+    std::map<std::uint64_t,Bounds> large_bounds;
     integer_type(view.type,[&](auto tag) {
         using T=decltype(tag);
         const auto update_run=[&](std::uint64_t label,std::size_t first,std::size_t stop_x,
-            const std::array<std::size_t,3>& p,std::size_t inner) {
-            RegionPropsBounds* bounds;
+            const Point& p,std::size_t inner) {
+            Bounds* bounds;
             bool inserted;
             if(label<kSmallLabels) {
                 const auto index = std::size_t(label);
@@ -146,13 +151,9 @@ bool prepare_regionprops_state(const ComponentsView& view,RegionPropsState& stat
                 region.stop[a]=std::max(region.stop[a],p[a]+1);
             }
         };
-        std::array<std::ptrdiff_t,3> strides{};
-        for(std::size_t a=0;a<ndim;++a)strides[a]=view.strides[a];
-        const auto axes=locality_order(strides,ndim);
-        const auto outer=axes[0],inner=axes[ndim-1];
-        const auto scan_row=[&](const char* row_base,const std::array<std::size_t,3>& p) {
+        const auto scan_row=[&](const char* row_base,const Point& p,std::size_t inner) {
             const auto len=view.shape[inner];
-            const auto step=strides[inner];
+            const auto step=view.strides[inner];
             const auto scan_runs = [&](auto at) {
                 std::size_t x = 0;
                 auto next_value = at(x);
@@ -167,33 +168,154 @@ bool prepare_regionprops_state(const ComponentsView& view,RegionPropsState& stat
                     if (value > 0) update_run(std::uint64_t(value), first, x, p, inner);
                 }
             };
+            if constexpr (std::is_same_v<Bounds, RegionPropsBoundsND> && sizeof(T) > 1) {
+                if (view.swap) {
+                    scan_runs([&](std::size_t x) {
+                        T v;
+                        const char* src = row_base + std::ptrdiff_t(x) * step;
+                        std::reverse_copy(src, src + sizeof(T), reinterpret_cast<char*>(&v));
+                        return v;
+                    });
+                    return;
+                }
+            }
             if (step == std::ptrdiff_t(sizeof(T))) {
                 scan_runs([&](std::size_t x) { return word<T>(row_base + x * sizeof(T)); });
             } else {
                 scan_runs([&](std::size_t x) { return word<T>(row_base + std::ptrdiff_t(x) * step); });
             }
         };
-        std::array<std::size_t,3> p{};
-        const auto* base=static_cast<const char*>(view.data);
-        for(p[outer]=0;p[outer]<view.shape[outer];++p[outer]) {
-            const auto* plane=base+std::ptrdiff_t(p[outer])*strides[outer];
-            if(ndim==2) {
-                scan_row(plane,p);
-            } else {
-                const auto middle=axes[1];
-                for(p[middle]=0;p[middle]<view.shape[middle];++p[middle]) {
-                    const auto* row=plane+std::ptrdiff_t(p[middle])*strides[middle];
-                    scan_row(row,p);
+        if constexpr (std::is_same_v<Bounds, RegionPropsBoundsND>) {
+            Bounds box;
+            std::copy(view.shape.begin(), view.shape.end(), box.stop.begin());
+            region_rows(view, box, scan_row);
+        } else {
+            std::array<std::ptrdiff_t,3> strides{};
+            for(std::size_t a=0;a<ndim;++a)strides[a]=view.strides[a];
+            const auto axes=locality_order(strides,ndim);
+            const auto outer=axes[0],inner=axes[ndim-1];
+            Point p{};
+            const auto* base=static_cast<const char*>(view.data);
+            for(p[outer]=0;p[outer]<view.shape[outer];++p[outer]) {
+                const auto* plane=base+std::ptrdiff_t(p[outer])*strides[outer];
+                if(ndim==2) {
+                    scan_row(plane,p,inner);
+                } else {
+                    const auto middle=axes[1];
+                    for(p[middle]=0;p[middle]<view.shape[middle];++p[middle]) {
+                        const auto* row=plane+std::ptrdiff_t(p[middle])*strides[middle];
+                        scan_row(row,p,inner);
+                    }
                 }
             }
         }
     });
-    prepared.regions.reserve(small_regions.size() + large_bounds.size());
+    regions.reserve(small_regions.size() + large_bounds.size());
     if (!small_regions.empty()) {
         for (std::size_t l = min_small; l <= max_small; ++l)
-            if (const auto slot = small_slot[l]) prepared.regions.push_back(small_regions[slot - 1]);
+            if (const auto slot = small_slot[l]) regions.push_back(small_regions[slot - 1]);
     }
-    for(const auto& entry:large_bounds)prepared.regions.push_back(entry.second);
+    for(const auto& entry:large_bounds)regions.push_back(entry.second);
+}
+
+// One bit per incident 4-cell. A set axis bit denotes the positive
+// direction from this lattice vertex; missing neighbours are exterior.
+template<unsigned Axis>
+unsigned incident_cells(const std::uint8_t* mask, std::span<const std::size_t> shape,
+                        const std::array<std::size_t, 4>& vertex, std::size_t index) {
+    if constexpr (Axis == 4) {
+        return mask[index] != 0;
+    } else {
+        const auto x = vertex[Axis];
+        index *= shape[Axis];
+        unsigned bits = x ? incident_cells<Axis + 1>(mask, shape, vertex, index + x - 1) : 0;
+        if (x < shape[Axis])
+            bits |= incident_cells<Axis + 1>(mask, shape, vertex, index + x) << (1u << Axis);
+        return bits;
+    }
+}
+} // namespace
+
+std::int64_t regionprops_euler_nd(const std::uint8_t* mask, std::span<const std::size_t> shape) {
+    std::int64_t chi = 0;
+    if (shape.size() == 1) {
+        for (std::size_t i = 0; i < shape[0]; ++i)
+            chi += mask[i] && (!i || !mask[i - 1]);
+        return chi;
+    }
+    if (shape.size() != 4)
+        throw std::invalid_argument("expected a 1D or 4D region mask");
+    std::array<std::size_t, 4> vertex{};
+    for (;;) {
+        // Count each face at its minimum vertex. Every subset of the
+        // positive directions of an incident cell is such a face.
+        unsigned faces = incident_cells<0>(mask, shape, vertex, 0);
+        faces |= (faces & 0xaaaau) >> 1;
+        faces |= (faces & 0xccccu) >> 2;
+        faces |= (faces & 0xf0f0u) >> 4;
+        faces |= (faces & 0xff00u) >> 8;
+        chi += std::popcount(faces & 0x9669u) - std::popcount(faces & 0x6996u);
+        for (std::size_t d = 4;;) {
+            if (!d) return chi;
+            --d;
+            if (++vertex[d] <= shape[d]) break;
+            vertex[d] = 0;
+        }
+    }
+}
+
+std::vector<RegionPropsBoundsND> regionprops_bounds_nd(const ComponentsView& view) {
+    if (view.shape.empty() || view.shape.size() > 4 || view.shape.size() != view.strides.size())
+        throw std::invalid_argument("expected one to four label axes");
+    std::vector<RegionPropsBoundsND> regions;
+    if (std::find(view.shape.begin(), view.shape.end(), 0) == view.shape.end())
+        discover_regions(view, regions);
+    return regions;
+}
+
+void regionprops_extract_nd(const ComponentsView& view, const RegionPropsBoundsND& region,
+                            std::uint8_t* mask, std::int32_t* coords) {
+    integer_type(view.type, [&](auto tag) {
+        using T = decltype(tag);
+        const auto label = static_cast<T>(region.label);
+        region_rows(view, region, [&](const char* row, const auto& p, std::size_t last) {
+            const auto width = region.stop[last] - region.start[last];
+            const auto step = view.strides[last];
+            if (mask) {
+                for (std::size_t x = 0; x < width; ++x)
+                    *mask++ = word<T>(row + std::ptrdiff_t(x) * step) == label;
+            } else {
+                for (std::size_t x = 0; x < width; ++x) {
+                    if (word<T>(row + std::ptrdiff_t(x) * step) != label) continue;
+                    for (std::size_t d = 0; d < last; ++d)
+                        *coords++ = static_cast<std::int32_t>(p[d]);
+                    *coords++ = static_cast<std::int32_t>(p[last] + x);
+                }
+            }
+        });
+    });
+}
+
+bool prepare_regionprops_state(const ComponentsView& view,RegionPropsState& state) {
+    const auto ndim=view.shape.size();
+    if((ndim!=2 && ndim!=3) || ndim!=view.strides.size() || view.half || view.swap || !view.data)return false;
+    std::size_t bytes=0;
+    integer_type(view.type,[&](auto value){bytes=sizeof(value);});
+    if(!bytes)return false;
+    const auto limit=std::size_t(std::numeric_limits<std::ptrdiff_t>::max());
+    std::size_t count=1,positive=0,negative=0;
+    for(std::size_t a=0;a<ndim;++a) {
+        const auto n=view.shape[a];const auto step=view.strides[a];
+        if(!n || n>limit/count || step==std::numeric_limits<std::ptrdiff_t>::min())return false;
+        count*=n;
+        const auto magnitude=std::size_t(step<0?-step:step);
+        auto& span=step<0?negative:positive;
+        if(magnitude && n-1>(limit-span)/magnitude)return false;
+        span+=(n-1)*magnitude;
+    }
+    if(positive>limit-(bytes-1) || count>limit/(ndim*sizeof(std::intptr_t)))return false;
+    RegionPropsState prepared;prepared.labels=view;prepared.workers=get_num_threads();
+    discover_regions(view, prepared.regions);
     state=std::move(prepared);return true;
 }
 

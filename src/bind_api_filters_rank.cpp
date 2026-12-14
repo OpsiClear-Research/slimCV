@@ -59,6 +59,27 @@ array ubyte(const array& image, const nb::module_& core, const nb::module_& np) 
     return b::as_array(converted);
 }
 
+Py_ssize_t histogram_depth(const array& image, const array& target, nb::handle requested, int bins) {
+    if (target && target.ndim() != image.ndim() + 1)
+        throw nb::value_error("rank histogram output needs a final bin axis");
+    Py_ssize_t depth;
+    if (!requested.is_none()) {
+        depth = PyNumber_AsSsize_t(requested.ptr(), PyExc_OverflowError);
+        if (PyErr_Occurred()) throw nb::python_error();
+    } else if (target) {
+        depth = target.shape(image.ndim());
+    } else if (image.itemsize() == 2 && bins > 4) {
+        // rank_bins already reduced the image; its uint16 capacity floor is 4.
+        depth = bins;
+    } else {
+        depth = PyNumber_AsSsize_t(image.attr("max")().ptr(), PyExc_OverflowError);
+        if (PyErr_Occurred()) throw nb::python_error();
+        ++depth;
+    }
+    if (depth <= 0 || depth > bins) throw nb::value_error("invalid rank histogram depth");
+    return depth;
+}
+
 object apply_rank(int op, object source, object footprint, object out, object mask,
                   object sx, object sy, object sz, object lower, object upper, object depth) {
     auto core = nb::module_::import_("slimcv._core");
@@ -66,11 +87,17 @@ object apply_rank(int op, object source, object footprint, object out, object ma
     auto a = image_array(source);
     int n = int(a.ndim());
     if (!a.size()) throw nb::value_error("The parameter `image` cannot be an empty array");
-    if (op >= 16 && op <= 28 && n != 2)
-        throw nb::value_error("The parameter `image` must be a 2-dimensional array");
-    if (n != 2 && n != 3)
-        throw nb::value_error(("`image` must have 2 or 3 dimensions, got " + std::to_string(n) + ".").c_str());
-    if (op == 16 && depth.is_none()) depth = nb::int_(a.attr("max")()) + nb::int_(1);
+    if (n < 1 || n > 4)
+        throw nb::value_error(("`image` must have 1 to 4 dimensions, got " + std::to_string(n) + ".").c_str());
+    const bool nd = n == 1 || n == 4 || (n == 3 && op >= 16 && op <= 28);
+    array supplied, original_image, original_mask;
+    if (nd && !out.is_none()) {
+        if (!PyArray_Check(out.ptr())) throw nb::type_error("out must be a numpy.ndarray");
+        supplied = image_array(out);
+        original_image = a;
+        out = supplied;
+    }
+    if (!nd && op == 16 && depth.is_none()) depth = nb::int_(a.attr("max")()) + nb::int_(1);
     if (n == 2 && a.dtype().num() == NPY_BOOL) throw nb::value_error("dtype cannot be bool.");
     if (a.dtype().num() != NPY_UINT8 && (a.dtype().num() != NPY_UINT16 || !b::is_native_byteorder(a.dtype()))) {
         warn(nb::cast<std::string>(nb::str("Possible precision loss converting image of type {} to uint8 as required "
@@ -83,43 +110,68 @@ object apply_rank(int op, object source, object footprint, object out, object ma
     auto fp = image_array(footprint);
     if (fp.ndim() != a.ndim()) throw nb::value_error("Image dimensions and neighborhood dimensionsdo not match");
     nb::list shifts;
-    shifts.append(sx); shifts.append(sy);
-    if (n == 3) shifts.append(sz);
-    if (op == 14) fp = b::as_array(core.attr("rank_noise_footprint")(fp, shifts));
+    shifts.append(sx);
+    if (n >= 2) shifts.append(sy);
+    if (n >= 3) shifts.append(sz);
+    if (n == 4) shifts.append(nb::int_(0)); // No fourth public shift.
+    if (!nd && op == 14) fp = b::as_array(core.attr("rank_noise_footprint")(fp, shifts));
     auto positive = contiguous(b::as_array(np.attr("greater")(fp, 0)), NPY_UINT8);
     a = contiguous(a, a.dtype().num());
-    if (!mask.is_none()) mask = contiguous(ubyte(image_array(mask), core, np), NPY_UINT8);
+    if (!mask.is_none()) {
+        auto input = image_array(mask);
+        if (supplied) original_mask = input;
+        mask = contiguous(ubyte(input, core, np), NPY_UINT8);
+    }
     if (a.is(out)) {
         PyErr_SetString(PyExc_NotImplementedError, "Cannot perform rank operation in place.");
         throw nb::python_error();
     }
-    auto out_shape = nb::cast<std::vector<Py_ssize_t>>(a.attr("shape"));
+    const auto capacity = [&] { return a.dtype().num() == NPY_UINT8 ? 256 : nb::cast<int>(core.attr("rank_bins")(a)); };
+    int bins = nd ? capacity() : 0;
+    const auto nd_depth = nd && op == 16 ? histogram_depth(a, supplied, depth, bins) : Py_ssize_t{1};
     if (out.is_none()) {
-        out_shape.push_back(op == 16 ? nb::cast<Py_ssize_t>(depth) : 1);
+        auto out_shape = nb::cast<std::vector<Py_ssize_t>>(a.attr("shape"));
+        if (!nd) out_shape.push_back(op == 16 ? nb::cast<Py_ssize_t>(depth) : 1);
+        else if (op == 16) out_shape.push_back(nd_depth);
         out = np.attr("empty")(out_shape, (op == 8 || op == 16) ? b::dtype::of<double>() : a.dtype());
     } else {
         auto target = b::as_array(out);
         if (!PyArray_Check(out.ptr())) throw nb::type_error("out must be a numpy.ndarray");
         b::check_array_storage_with_buffers(target);
-        if (target.ndim() == n) out = out[nb::make_tuple(nb::ellipsis(), nb::none())];
+        if (nd) {
+            // The native kernel checks its prepared buffers. Also reject aliases
+            // hidden by dtype conversion, contiguous copies or footprint binarization.
+            const auto reject_alias = [&](const array& input) {
+                b::check_array_storage_with_buffers(input);
+                if (b::spans_overlap(input, target) && nb::cast<bool>(np.attr("shares_memory")(input, target)))
+                    throw nb::value_error("rank output must not overlap an input");
+            };
+            if (!original_image.is(a)) reject_alias(original_image);
+            if (original_mask && !original_mask.is(mask)) reject_alias(original_mask);
+            reject_alias(fp);
+        }
+        if (!nd && target.ndim() == n) out = out[nb::make_tuple(nb::ellipsis(), nb::none())];
     }
     auto dest = b::as_array(out);
     char kind = dest.dtype().kind();
-    if (dest.ndim() != n + 1 || !((kind == 'u' && dest.itemsize() <= 2) || kind == 'b' ||
-                                  (kind == 'f' && (dest.itemsize() == 4 || dest.itemsize() == 8))))
+    const bool scalar = nd && op != 16 && dest.ndim() == n;
+    if ((!scalar && dest.ndim() != n + 1) || !((kind == 'u' && dest.itemsize() <= 2) || kind == 'b' ||
+                                               (kind == 'f' && (dest.itemsize() == 4 || dest.itemsize() == 8))))
         throw nb::type_error("Function call with ambiguous argument types");
-    int bins = a.dtype().num() == NPY_UINT8 ? 256 : nb::cast<int>(core.attr("rank_bins")(a));
+    if (!nd) bins = capacity();
     if (bins > 1024) {
         char message[160];
         std::snprintf(message, sizeof(message), "Bad rank filter performance is expected due to a large number of bins "
                       "(%d), equivalent to an approximate bitdepth of %.1f.", bins, std::log2(bins));
         warn(message);
     }
-    for (int i = 0; i < n; ++i) {
+    for (int i = 0; i < n && i < 3; ++i) {
         if (PyBool_Check(shifts[i].ptr()) || PyArray_IsScalar(shifts[i].ptr(), Bool))
             warn(std::string(n == 2 ? "Paramter" : "Parameter") + " `shift_" + char('x' + i) +
                  "` is boolean and will be interpreted as int. This is not officially supported, use int instead.");
     }
+    if (nd && (dest.ndim() != (scalar ? n : n + 1) || (!scalar && dest.shape(n) != nd_depth)))
+        throw nb::value_error("rank output depth does not match the requested result");
     if (op < 13) core.attr("rank_run")(a, positive, mask, out, shifts, bins, op);
     else if (op < 16) core.attr("rank_statistics_run")(a, positive, mask, out, shifts, bins, op);
     else if (op == 16) {
@@ -128,6 +180,7 @@ object apply_rank(int op, object source, object footprint, object out, object ma
     } else if (op <= 25) core.attr("rank_percentile_run")(a, positive, mask, out, shifts, bins, op, lower, upper);
     else if (op <= 28) core.attr("rank_bilateral_run")(a, positive, mask, out, shifts, bins, op, lower, upper);
     else core.attr("rank_decisions_run")(a, positive, mask, out, shifts, bins, op);
+    if (scalar) return out;
     return out.attr("squeeze")(-1);
 }
 } // namespace

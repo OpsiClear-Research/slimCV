@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace slimcv {
 inline constexpr const char* max_tree_interface = "max-tree-prepared-v1";
@@ -18,8 +19,16 @@ struct MaxTreeImage {
     const void* data;
     MaxTreeType type;
     std::size_t elements;
-    std::size_t rank; // 2 or 3, dense C; unused shape entries ignored
+    std::size_t rank; // 1..3, dense C; unused shape entries ignored
     std::array<std::size_t,3> shape;
+};
+// Borrowed spatial shape, dense C, rank 1..4. The fixed descriptor above
+// retains its original layout and aggregate initialization.
+struct MaxTreeImageND {
+    const void* data;
+    MaxTreeType type;
+    std::size_t elements;
+    std::span<const std::size_t> shape;
 };
 struct MaxTreeProvided {
     MaxTreeSpan<const std::int64_t> parent, traverser;
@@ -45,12 +54,11 @@ struct MaxTreeResult {
 
 // Counts are ELEMENTS, not bytes. Every active span must describe a real
 // allocation of its declared type, native and naturally aligned. Shape entries
-// are >=3 and <=INT32_MAX; products/byte extents fit ptrdiff_t and signed64.
+// are positive and <=INT32_MAX; products/byte extents fit ptrdiff_t and signed64.
 // Builder's raveled radius-one offsets must also fit source int32 storage.
-// All active input/provided/workspace/output extents must be disjoint. No
-// initial workspace contents are required; inactive buffers are not accessed.
-// Source-proven reference parity presently covers dimensions>=4, not unsafe
-// original tiny/empty shapes. Finite typed input and nearest/gradual FP only.
+// All active input/shape/provided/workspace/output extents must be disjoint.
+// No initial workspace contents are required; inactive buffers are not accessed.
+// Finite typed input and nearest/gradual FP only.
 // No provided tree: parent/traverser/roots/scratch required. Provided tree:
 // all four are inactive; input tree is readonly, exact N words, stable intensity
 // permutation, one self-root, parent-before-child. Closing's supplied tree is
@@ -64,9 +72,12 @@ struct MaxTreeResult {
 const char* max_tree_ineligibility(const MaxTreeImage&, const MaxTreeParameters&,
     const MaxTreeWorkspace&, MaxTreeBuffer output,
     MaxTreeProvided provided = {{nullptr,0},{nullptr,0}}) noexcept;
+const char* max_tree_ineligibility(const MaxTreeImageND&, const MaxTreeParameters&,
+    const MaxTreeWorkspace&, MaxTreeBuffer output,
+    MaxTreeProvided provided = {{nullptr,0},{nullptr,0}}) noexcept;
 
-// Rechecks admission before writes. Stable typed ordering (U8 counting/U16
-// radix, otherwise merge; ties in original flat-index order), descending
+// Rechecks admission before writes. Stable typed ordering (bytewise radix;
+// ties in original flat-index order), descending
 // union/find and ascending canonicalization; reverse
 // F64 attributes and source-ordered maxima labels, then forward direct filter.
 // Root below threshold emits typed zero; comparisons are attribute<threshold.
@@ -75,6 +86,9 @@ const char* max_tree_ineligibility(const MaxTreeImage&, const MaxTreeParameters&
 // Never mutates source/provided trees. No Python provider, error/warning text,
 // arbitrary dtype/layout/protocol, public registration or performance claim.
 MaxTreeResult max_tree_into(const MaxTreeImage&, const MaxTreeParameters&,
+    const MaxTreeWorkspace&, MaxTreeBuffer output,
+    MaxTreeProvided provided = {{nullptr,0},{nullptr,0}});
+MaxTreeResult max_tree_into(const MaxTreeImageND&, const MaxTreeParameters&,
     const MaxTreeWorkspace&, MaxTreeBuffer output,
     MaxTreeProvided provided = {{nullptr,0},{nullptr,0}});
 } // namespace slimcv

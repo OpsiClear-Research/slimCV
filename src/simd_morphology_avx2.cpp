@@ -15,7 +15,7 @@ bool boolean_pack(const std::uint8_t* input,std::uint64_t* output,std::size_t n,
         const auto value=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(input+i));
         const auto is_zero=_mm256_cmpeq_epi8(value,zero),is_one=_mm256_cmpeq_epi8(value,ones);
         if (_mm256_movemask_epi8(_mm256_or_si256(is_zero,is_one))!=-1) return false;
-        const auto bits=std::uint64_t(~std::uint32_t(_mm256_movemask_epi8(is_zero)));
+        const auto bits=std::uint64_t(std::uint32_t(_mm256_movemask_epi8(is_one)));
         const auto position=offset+i,word=position/64,shift=position%64;
         output[word]|=bits<<shift;
         if (shift>32) output[word+1]|=bits>>(64-shift);

@@ -261,7 +261,9 @@ NmiStatistics nmi_statistics(const MetricImageView& a, const MetricImageView& b,
             Sum row_sum;
             for (std::size_t column = 0; column < columns; ++column) {
                 const auto index = row * columns + column;
-                double value = double(result.counts[index]) / widths0[row];
+                const auto count_cell = result.counts[index];
+                if (!count_cell) continue;
+                double value = double(count_cell) / widths0[row];
                 value = value / widths1[column]; value = value / double(included);
                 if constexpr (decltype(compact)::value) {
                     // Zero densities do not affect the joint entropy's sums.

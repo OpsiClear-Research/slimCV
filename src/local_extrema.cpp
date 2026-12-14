@@ -1,6 +1,10 @@
 #include "slimcv/local_extrema.hpp"
+#include "slimcv/convert.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <span>
+#include <type_traits>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -108,6 +112,105 @@ void mark_extrema(const T* image, std::size_t rows, std::size_t columns,
     }
 }
 
+using Index = std::ptrdiff_t;
+struct Site { Index pixel, flag; };
+
+// The horizontal candidate scan is important for unordered values. With a
+// NaN anywhere, NumPy's padding level is NaN too: neither it nor a NaN at
+// either end of a run can seed that run. An equal plateau may nevertheless
+// be reached from a candidate on another row.
+template<class T, bool Minima>
+void standard_plateaus(const T* src, std::span<const Index> shape, int conn, bool borders,
+                       std::uint8_t* flags, Index flag_count) {
+    const auto better = [](T x, T y) { return Minima ? x < y : x > y; };
+    const Index width = shape.back(), pad = borders ? 1 : 0;
+    const auto rank = shape.size();
+    std::vector<Site> strides(rank), neighbors;
+    Site stride{1, 1};
+    for (auto d = rank; d-- > 0;) {
+        strides[d] = stride;
+        stride.pixel *= shape[d];
+        stride.flag *= shape[d] + 2 * pad;
+    }
+    const auto enumerate = [&](const auto& self, std::size_t d, int moved, Site step) -> void {
+        if (d == rank) {
+            if (moved) neighbors.push_back(step);
+            return;
+        }
+        self(self, d + 1, moved, step);
+        if (moved < conn)
+            for (int sign : {-1, 1})
+                self(self, d + 1, moved + 1, {step.pixel + sign * strides[d].pixel,
+                                              step.flag + sign * strides[d].flag});
+    };
+    enumerate(enumerate, 0, 0, {0, 0});
+
+    constexpr std::uint8_t candidate = 2, boundary = 3;
+    std::fill_n(flags, flag_count, boundary);
+    T outside = src[0];
+    if (borders) {
+        for (Index i = 1; i < stride.pixel; ++i) {
+            if constexpr (std::is_floating_point_v<T>)
+                if (std::isnan(src[i])) { outside = src[i]; break; }
+            if (better(outside, src[i])) outside = src[i];
+        }
+    }
+    // Map just the start of each scan line, not every neighbor coordinate.
+    const auto scan = [&](auto visit) {
+        for (Index p = 0; p < stride.pixel; p += width) {
+            Index start = pad, row = p / width;
+            bool edge = false;
+            for (auto d = rank - 1; d-- > 0;) {
+                const auto coordinate = row % shape[d];
+                start += (coordinate + pad) * strides[d].flag;
+                edge |= !borders && (coordinate == 0 || coordinate + 1 == shape[d]);
+                row /= shape[d];
+            }
+            if (!edge) visit(p, start);
+        }
+    };
+    scan([&](Index p, Index q) {
+        const Index begin = borders ? 0 : 1, end = borders ? width : width - 1;
+        std::fill(flags + q + begin, flags + q + end, std::uint8_t{0});
+        for (Index first = begin, last; first < end; first = last) {
+            const auto level = src[p + first];
+            last = first + 1;
+            while (last < end && src[p + last] == level) ++last;
+            if (better(level, first ? src[p + first - 1] : outside) &&
+                better(level, last == width ? outside : src[p + last])) flags[q + first] = candidate;
+        }
+    });
+    std::vector<Site> plateau;
+    scan([&](Index p, Index q) {
+        for (Index x = 0; x < width; ++x) {
+            if (flags[q + x] != candidate) continue;
+            const T level = src[p + x];
+            bool valid = true;
+            flags[q + x] = 1;
+            plateau.assign(1, Site{p + x, q + x});
+            for (std::size_t i = 0; i < plateau.size(); ++i) {
+                const auto site = plateau[i];
+                for (auto step : neighbors) {
+                    auto& flag = flags[site.flag + step.flag];
+                    if (borders && flag == boundary) continue;
+                    const auto pixel = site.pixel + step.pixel;
+                    const T v = src[pixel];
+                    if (v == level) {
+                        if (flag == boundary) valid = false;
+                        else if (flag != 1) {
+                            flag = 1;
+                            plateau.push_back({pixel, site.flag + step.flag});
+                        }
+                    } else if (better(v, level)) valid = false;
+                }
+            }
+            if (!valid)
+                for (auto s : plateau) flags[s.flag] = 0;
+        }
+    });
+    if (!borders) std::replace(flags, flags + flag_count, boundary, std::uint8_t{0});
+}
+
 }  // namespace
 
 template<class T>
@@ -160,5 +263,30 @@ SLIMCV_LOCAL_EXTREMA_INSTANTIATE(std::int32_t);
 SLIMCV_LOCAL_EXTREMA_INSTANTIATE(std::uint64_t);
 SLIMCV_LOCAL_EXTREMA_INSTANTIATE(std::int64_t);
 #undef SLIMCV_LOCAL_EXTREMA_INSTANTIATE
+
+namespace detail {
+void standard_extrema_into(const void* input, PixelType type, std::span<const Index> shape,
+                           int connectivity, bool minima, bool borders, std::uint8_t* flags,
+                           Index flag_count) {
+    const auto run = [&]<class T>() {
+        const auto* src = static_cast<const T*>(input);
+        if (minima) standard_plateaus<T, true>(src, shape, connectivity, borders, flags, flag_count);
+        else standard_plateaus<T, false>(src, shape, connectivity, borders, flags, flag_count);
+    };
+    switch (type) {
+        case PixelType::int8: return run.template operator()<std::int8_t>();
+        case PixelType::uint8: return run.template operator()<std::uint8_t>();
+        case PixelType::int16: return run.template operator()<std::int16_t>();
+        case PixelType::uint16: return run.template operator()<std::uint16_t>();
+        case PixelType::int32: return run.template operator()<std::int32_t>();
+        case PixelType::uint32: return run.template operator()<std::uint32_t>();
+        case PixelType::int64: return run.template operator()<std::int64_t>();
+        case PixelType::uint64: return run.template operator()<std::uint64_t>();
+        case PixelType::float32: return run.template operator()<float>();
+        case PixelType::float64: return run.template operator()<double>();
+        default: throw std::invalid_argument("unsupported local extrema dtype");
+    }
+}
+} // namespace detail
 
 }  // namespace slimcv

@@ -134,9 +134,10 @@ void lbp_rows(const std::uint8_t* image, int rows, int cols, int points, int mar
     });
 }
 
-int fast_extent(int extent) {
+template<class Int>
+Int fast_extent(Int extent) {
     for (;; ++extent) {
-        int remaining = extent;
+        auto remaining = extent;
         for (const int prime : {2, 3, 5}) {
             while (remaining % prime == 0) remaining /= prime;
         }
@@ -190,6 +191,14 @@ float horizontal_difference(const float* row, int cols, int c) {
 
 void local_binary_pattern_into(const std::uint8_t* image, int rows, int cols,
                                int points, double radius, LbpMethod method, double* output) {
+    if (rows < 0 || cols < 0 || points <= 0 || points > 64 ||
+        !std::isfinite(radius) || radius < 0 || radius > 1e6)
+        throw std::invalid_argument("Invalid local_binary_pattern arguments");
+    if ((method == LbpMethod::standard || method == LbpMethod::rotation) && points > 31)
+        throw std::invalid_argument("standard and rotation LBP require at most 31 points");
+    if (rows == 0 || cols == 0) return;
+    if (!image || !output)
+        throw std::invalid_argument("Invalid local_binary_pattern buffer");
     std::vector<double> dy(points), dx(points);
     for (int p = 0; p < points; ++p) {
         const double angle = 2 * pi * p / points;
@@ -229,6 +238,14 @@ int multiblock_lbp(const float* integral, int cols, int row, int col, int width,
 
 template<class Input, class Output>
 void hog_into(const Input* image, const HogOptions& o, Output* features, Output* visualization) {
+    if (o.rows < 0 || o.cols < 0 || o.channels <= 0 ||
+        o.cell_rows <= 0 || o.cell_cols <= 0 ||
+        o.block_rows <= 0 || o.block_cols <= 0 || o.orientations <= 0)
+        throw std::invalid_argument("Invalid HOG options");
+    if (visualization && (o.cell_rows < 2 || o.cell_cols < 2))
+        throw std::invalid_argument("HOG visualization requires cell size at least 2x2");
+    if (o.rows == 0 || o.cols == 0) return;
+    if (!image) throw std::invalid_argument("Invalid HOG image buffer");
     const int cell_rows = o.rows / o.cell_rows, cell_cols = o.cols / o.cell_cols;
     const int block_rows = cell_rows - o.block_rows + 1, block_cols = cell_cols - o.block_cols + 1;
     const std::size_t block_size = std::size_t(o.block_rows) * o.block_cols * o.orientations;
@@ -250,29 +267,50 @@ void hog_into(const Input* image, const HogOptions& o, Output* features, Output*
                     for (int cx = 0; cx < o.cell_cols; ++cx) {
                         const int x = c * o.cell_cols + cx;
                         const bool horizontal_interior = x > 0 && x + 1 < o.cols;
-                        double best_x = 0, best_y = 0, best = -1;
+                        double best_x = 0, best_y = 0, best = -1, best_mag = 0, best_root = 0;
                         for (int ch = 0; ch < o.channels; ++ch) {
                             const Output dy = vertical_interior
                                 ? Output(p[ch + row_stride]) - Output(p[ch - row_stride]) : Output{0};
                             const Output dx = horizontal_interior
                                 ? Output(p[ch + o.channels]) - Output(p[ch - o.channels]) : Output{0};
-                            const auto magnitude = double(dx) * dx + double(dy) * dy;
-                            const double selection = std::is_same_v<Output, float> && o.channels > 1
-                                ? double(static_cast<float>(std::sqrt(magnitude))) : magnitude;
+                            const double magnitude = double(dx) * dx + double(dy) * dy;
+                            double root = 0;
+                            double selection = magnitude;
+                            if constexpr (std::is_same_v<Output, float>) {
+                                if (o.channels > 1) {
+                                    root = std::sqrt(magnitude);
+                                    selection = double(static_cast<float>(root));
+                                }
+                            }
                             if (selection > best) {
                                 best = selection;
+                                best_mag = magnitude;
+                                best_root = root;
                                 best_x = dx;
                                 best_y = dy;
                             }
                         }
-                        double degrees = std::atan2(best_y, best_x) * (180.0 / pi);
-                        if (degrees < 0) degrees += 180;
-                        else if (degrees >= 180) degrees -= 180;
-                        auto bin = std::min(o.orientations - 1, static_cast<int>(degrees / interval));
-                        if (bin > 0 && degrees < bin * interval) --bin;
-                        if (bin + 1 < o.orientations && degrees >= (bin + 1) * interval) ++bin;
-                        if (degrees < (bin + 1) * interval)
-                            totals[bin] = static_cast<float>(totals[bin] + std::hypot(best_x, best_y));
+                        if (best > 0) {
+                            double degrees = std::atan2(best_y, best_x) * (180.0 / pi);
+                            if (degrees < 0) degrees += 180;
+                            else if (degrees >= 180) degrees -= 180;
+                            auto bin = std::min(o.orientations - 1, static_cast<int>(degrees / interval));
+                            if (bin > 0 && degrees < bin * interval) --bin;
+                            if (bin + 1 < o.orientations && degrees >= (bin + 1) * interval) ++bin;
+                            if (degrees < (bin + 1) * interval) {
+                                double mag;
+                                if constexpr (std::is_same_v<Output, float>) {
+                                    mag = o.channels > 1 ? best_root
+                                        : ((std::isfinite(best_mag) && best_mag >= 1e-300)
+                                           ? std::sqrt(best_mag) : std::hypot(best_x, best_y));
+                                } else {
+                                    (void)best_root;
+                                    mag = (std::isfinite(best_mag) && best_mag >= 1e-300)
+                                        ? std::sqrt(best_mag) : std::hypot(best_x, best_y);
+                                }
+                                totals[bin] = static_cast<float>(totals[bin] + mag);
+                            }
+                        }
                         p += o.channels;
                     }
                 }
@@ -312,6 +350,7 @@ void hog_into(const Input* image, const HogOptions& o, Output* features, Output*
         }
     }
 
+    if (block_rows <= 0 || block_cols <= 0) return;
     const bool l1 = o.norm == HogNorm::l1 || o.norm == HogNorm::l1_sqrt;
     detail::partition(std::size_t(block_rows), workers, [&](auto begin, auto end, auto) {
         std::vector<double> values(block_size);
@@ -471,7 +510,7 @@ void daisy_sample_rows(const T* histogram, const DaisyOptions& o, const DaisySca
     });
 }
 
-template<class T> struct DaisyGradient { T magnitude, angle; };
+template<class T> struct DaisyGradient { T magnitude, ux, uy; };
 
 template<class Input, class Output>
 void daisy_gradients(const Input* row, const Input* below, int first, int last, int cols,
@@ -481,7 +520,16 @@ void daisy_gradients(const Input* row, const Input* below, int first, int last, 
         const auto center = Output(row[c]) * scale;
         const auto dx = c + 1 < cols ? Output(row[c + 1]) * scale - center : Output{0};
         const auto dy = below ? Output(below[c]) * scale - center : Output{0};
-        gradients[c - first] = {std::sqrt(dx * dx + dy * dy), std::atan2(dy, dx)};
+        const auto mag = std::sqrt(dx * dx + dy * dy);
+        if (mag > Output{0} && std::isfinite(mag)) {
+            const auto inv = Output{1} / mag;
+            gradients[c - first] = {mag, dx * inv, dy * inv};
+        } else if (mag == Output{0}) {
+            gradients[c - first] = {Output{0}, Output{1}, Output{0}};
+        } else {
+            const auto angle = std::atan2(dy, dx);
+            gradients[c - first] = {mag, std::cos(angle), std::sin(angle)};
+        }
     }
 }
 
@@ -560,36 +608,99 @@ void daisy_into(const Input* image, const DaisyOptions& o, const double* sigmas,
     std::unique_ptr<Output[]> scratch;
     if (max_taps) scratch.reset(new Output[scratch_stride * threads]);
     const bool vectorized = max_taps && has_avx2();
-    for (int first_bin = 0; first_bin < o.orientations; first_bin += batch) {
-        const int count = std::min(batch, o.orientations - first_bin);
-        std::vector<Output> orientations(count);
-        for (int b = 0; b < count; ++b)
-            orientations[b] = Output(2 * (first_bin + b) * pi / o.orientations - pi);
-        detail::partition(o.rows, threads, [&](auto begin, auto end, auto) {
-            std::array<DaisyGradient<Output>, 128> tile;
-            for (auto r = begin; r < end; ++r) {
-                const auto offset = r * o.cols;
-                const auto* row = image + offset;
-                const auto* below = r + 1 < std::size_t(o.rows) ? row + o.cols : nullptr;
-                for (int c = 0; c < o.cols;) {
-                    const int last = c + std::min(o.cols - c, static_cast<int>(tile.size()));
-                    const auto* local = gradients ? gradients.get() + offset + c : tile.data();
-                    if (!gradients) daisy_gradients(row, below, c, last, o.cols, tile.data());
-                    for (int b = 0; b < count; ++b) {
-                        auto* dest = planes.get() + b * size + offset + c;
-                        const auto angle = orientations[b];
-                        for (int i = 0; i < last - c; ++i)
-                            dest[i] = std::exp(kappa * std::cos(local[i].angle - angle)) * local[i].magnitude;
+    if (o.orientations % 2 == 0 && batch >= 2) {
+        const int half = o.orientations / 2;
+        const int pair_batch = batch / 2;
+        for (int first_pair = 0; first_pair < half; first_pair += pair_batch) {
+            const int pairs = std::min(pair_batch, half - first_pair);
+            std::vector<Output> kcos(pairs), ksin(pairs);
+            for (int p = 0; p < pairs; ++p) {
+                const double phi = 2 * (first_pair + p) * pi / o.orientations - pi;
+                kcos[p] = kappa * Output(std::cos(phi));
+                ksin[p] = kappa * Output(std::sin(phi));
+            }
+            detail::partition(o.rows, threads, [&](auto begin, auto end, auto) {
+                std::array<DaisyGradient<Output>, 128> tile;
+                for (auto r = begin; r < end; ++r) {
+                    const auto offset = r * o.cols;
+                    const auto* row = image + offset;
+                    const auto* below = r + 1 < std::size_t(o.rows) ? row + o.cols : nullptr;
+                    for (int c = 0; c < o.cols;) {
+                        const int last = c + std::min(o.cols - c, static_cast<int>(tile.size()));
+                        const auto* local = gradients ? gradients.get() + offset + c : tile.data();
+                        if (!gradients) daisy_gradients(row, below, c, last, o.cols, tile.data());
+                        for (int p = 0; p < pairs; ++p) {
+                            auto* dest0 = planes.get() + std::size_t(2 * p) * size + offset + c;
+                            auto* dest1 = planes.get() + std::size_t(2 * p + 1) * size + offset + c;
+                            const auto kc = kcos[p], ks = ksin[p];
+                            for (int i = 0; i < last - c; ++i) {
+                                const auto mag = local[i].magnitude;
+                                if (mag == Output{0}) {
+                                    dest0[i] = Output{0};
+                                    dest1[i] = Output{0};
+                                } else {
+                                    const auto e = std::exp(local[i].ux * kc + local[i].uy * ks);
+                                    dest0[i] = e * mag;
+                                    dest1[i] = mag / e;
+                                }
+                            }
+                        }
+                        c = last;
                     }
-                    c = last;
+                }
+            });
+            for (int p = 0; p < pairs; ++p) {
+                const auto* h0 = planes.get() + std::size_t(2 * p) * size;
+                const auto* h1 = planes.get() + std::size_t(2 * p + 1) * size;
+                const int bin0 = first_pair + p;
+                const int bin1 = bin0 + half;
+                for (const auto& scale : scales) {
+                    daisy_sample_rows(h0, o, scale, row_sources.data(), scratch.get(), scratch_stride,
+                                      ow, width, output + bin0, threads, vectorized);
+                    daisy_sample_rows(h1, o, scale, row_sources.data(), scratch.get(), scratch_stride,
+                                      ow, width, output + bin1, threads, vectorized);
                 }
             }
-        });
-        for (int b = 0; b < count; ++b) {
-            const auto* histogram = planes.get() + b * size;
-            for (const auto& scale : scales) {
-                daisy_sample_rows(histogram, o, scale, row_sources.data(), scratch.get(), scratch_stride,
-                                  ow, width, output + first_bin + b, threads, vectorized);
+        }
+    } else {
+        for (int first_bin = 0; first_bin < o.orientations; first_bin += batch) {
+            const int count = std::min(batch, o.orientations - first_bin);
+            std::vector<Output> kcos(count), ksin(count);
+            for (int b = 0; b < count; ++b) {
+                const double phi = 2 * (first_bin + b) * pi / o.orientations - pi;
+                kcos[b] = kappa * Output(std::cos(phi));
+                ksin[b] = kappa * Output(std::sin(phi));
+            }
+            detail::partition(o.rows, threads, [&](auto begin, auto end, auto) {
+                std::array<DaisyGradient<Output>, 128> tile;
+                for (auto r = begin; r < end; ++r) {
+                    const auto offset = r * o.cols;
+                    const auto* row = image + offset;
+                    const auto* below = r + 1 < std::size_t(o.rows) ? row + o.cols : nullptr;
+                    for (int c = 0; c < o.cols;) {
+                        const int last = c + std::min(o.cols - c, static_cast<int>(tile.size()));
+                        const auto* local = gradients ? gradients.get() + offset + c : tile.data();
+                        if (!gradients) daisy_gradients(row, below, c, last, o.cols, tile.data());
+                        for (int b = 0; b < count; ++b) {
+                            auto* dest = planes.get() + b * size + offset + c;
+                            const auto kc = kcos[b], ks = ksin[b];
+                            for (int i = 0; i < last - c; ++i) {
+                                const auto mag = local[i].magnitude;
+                                dest[i] = mag == Output{0}
+                                    ? Output{0}
+                                    : std::exp(local[i].ux * kc + local[i].uy * ks) * mag;
+                            }
+                        }
+                        c = last;
+                    }
+                }
+            });
+            for (int b = 0; b < count; ++b) {
+                const auto* histogram = planes.get() + b * size;
+                for (const auto& scale : scales) {
+                    daisy_sample_rows(histogram, o, scale, row_sources.data(), scratch.get(), scratch_stride,
+                                      ow, width, output + first_bin + b, threads, vectorized);
+                }
             }
         }
     }
@@ -707,7 +818,7 @@ bool match_template_into(const T* image, const T* pattern, const TemplateMatchOp
     };
     std::vector<Moments> across(stride);
     const bool use_fft = volume > 96;
-    if (use_fft) correlate(image, pattern, rows, cols, ph, pw, oh, ow, output);
+    if (use_fft) correlate(prefix_input, pattern, rows, cols, ph, pw, oh, ow, output);
     for (int r = 0; r < ph - 1; ++r) advance(std::size_t(r));
     const T template_mean = static_cast<T>(mean);
     const T template_ssd = static_cast<T>(ssd);
@@ -742,7 +853,7 @@ bool match_template_into(const T* image, const T* pattern, const TemplateMatchOp
                 dot = dest;
             } else {
                 for (int pr = 0; pr < ph; ++pr) {
-                    const auto* values = image + std::size_t(r + pr) * cols + c;
+                    const auto* values = prefix_input + std::size_t(r + pr) * cols + c;
                     const auto* weights = pattern + std::size_t(pr) * pw;
                     for (int pc = 0; pc < pw; ++pc) dot += double(values[pc]) * weights[pc];
                 }
@@ -751,6 +862,284 @@ bool match_template_into(const T* image, const T* pattern, const TemplateMatchOp
             dest = numerator / denom;
         }
     }
+    return true;
+}
+
+namespace {
+// Right-align shorter shapes so contiguous rows and slabs use one layout.
+struct MatchGrid {
+    std::array<std::size_t, 4> extent{1, 1, 1, 1}, stride{};
+    std::size_t count = 1;
+
+    explicit MatchGrid(std::span<const std::size_t> shape) {
+        std::copy(shape.begin(), shape.end(), extent.end() - shape.size());
+        for (auto d = extent.size(); d-- > 0;) {
+            stride[d] = count;
+            if (!extent[d] || count > std::size_t(PTRDIFF_MAX) / extent[d])
+                throw std::invalid_argument("match_template requires positive, addressable extents");
+            count *= extent[d];
+        }
+    }
+
+    std::size_t width() const { return extent.back(); }
+    std::size_t rows() const { return count / width(); }
+
+    // Row-major row of this crop, expressed as an element offset in target.
+    std::size_t row_offset(std::size_t row, const MatchGrid& target) const {
+        const auto slab = row / extent[2];
+        return (slab / extent[1]) * target.stride[0] + (slab % extent[1]) * target.stride[1] +
+               (row % extent[2]) * target.stride[2];
+    }
+};
+
+template<class T>
+void pad_match_image(const T* image, const MatchGrid& src, const MatchGrid& patch,
+                     const MatchGrid& dst, TemplatePadding mode, T constant, std::vector<T>& padded) {
+    // Only the halo touched by a returned window is needed. Fill axes in
+    // NumPy order so later statistical pads include the earlier ones.
+    padded.assign(dst.count, mode == TemplatePadding::constant ? constant : T{0});
+    std::size_t start = 0;
+    for (int d = 0; d < 4; ++d) start += (patch.extent[d] / 2) * dst.stride[d];
+    for (std::size_t row = 0; row < src.rows(); ++row)
+        std::copy_n(image + row * src.width(), src.width(), padded.data() + start + src.row_offset(row, dst));
+    if (mode == TemplatePadding::constant) return;
+
+    std::vector<T> values;
+    for (int d = 0; d < 4; ++d) {
+        const auto n = src.extent[d], k = patch.extent[d], step = dst.stride[d];
+        if (k == 1) continue;
+        const auto left = k / 2, length = dst.extent[d];
+        if (mode == TemplatePadding::median) values.resize(n);
+        for (std::size_t block = 0; block < dst.count; block += length * step) {
+            for (std::size_t j = 0; j < step; ++j) {
+                T* line = padded.data() + block + j;
+                const T* inner = line + left * step;
+                T fill = inner[0];
+                if (mode == TemplatePadding::mean) {
+                    double total = 0;
+                    for (std::size_t i = 0; i < n; ++i) total += inner[i * step];
+                    fill = T(total / double(n));
+                } else if (mode == TemplatePadding::minimum || mode == TemplatePadding::maximum) {
+                    for (std::size_t i = 1; i < n; ++i) {
+                        const auto value = inner[i * step];
+                        fill = mode == TemplatePadding::minimum ? std::min(fill, value) : std::max(fill, value);
+                    }
+                } else if (mode == TemplatePadding::median) {
+                    for (std::size_t i = 0; i < n; ++i) values[i] = inner[i * step];
+                    const auto mid = values.begin() + n / 2;
+                    std::nth_element(values.begin(), mid, values.end());
+                    fill = n % 2 ? *mid : T(0.5 * *mid + 0.5 * *std::max_element(values.begin(), mid));
+                }
+                for (std::size_t i = 0; i < k - 1; ++i) {
+                    const auto x = i < left ? i : i + n;
+                    if (mode == TemplatePadding::linear_ramp) {
+                        // The reference ramps to zero over a *full* template
+                        // extent, then crops the unused portion of the ramp.
+                        const auto distance = i < left ? left - i : i - left + 1;
+                        const auto edge = i < left ? inner[0] : inner[(n - 1) * step];
+                        fill = T(double(edge) * double(k - distance) / double(k));
+                    } else if (mode <= TemplatePadding::wrap) {
+                        const auto index = detail::map_border_index(std::ptrdiff_t(x) - std::ptrdiff_t(left), n, mode);
+                        fill = inner[std::size_t(index) * step];
+                    }
+                    line[x * step] = fill;
+                }
+            }
+        }
+    }
+}
+
+template<class T>
+struct CenteredPattern {
+    const T* data;
+    double origin, mean = 0, squares = 0;
+
+    CenteredPattern(const T* values, std::size_t count) : data(values), origin(values[0]) {
+        for (std::size_t i = 0; i < count; ++i) mean += double(data[i]) - origin;
+        mean /= double(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const double v = (*this)[i];
+            squares += v * v;
+        }
+    }
+
+    double operator[](std::size_t i) const { return (double(data[i]) - origin) - mean; }
+};
+
+template<class T>
+T match_window(const T* window, const MatchGrid& src, const CenteredPattern<T>& weights,
+               const MatchGrid& patch) {
+    // Remove the local DC component before forming either second moment.
+    // A flat window then has exactly zero variance even far from zero.
+    const double origin = window[0];
+    double dot = 0, sum = 0, squares = 0;
+    std::size_t index = 0;
+    for (std::size_t a = 0; a < patch.extent[0]; ++a)
+        for (std::size_t b = 0; b < patch.extent[1]; ++b)
+            for (std::size_t c = 0; c < patch.extent[2]; ++c) {
+                const T* row = window + a * src.stride[0] + b * src.stride[1] + c * src.stride[2];
+                for (std::size_t x = 0; x < patch.width(); ++x) {
+                    const double value = double(row[x]) - origin;
+                    sum += value;
+                    squares += value * value;
+                    dot += value * weights[index++];
+                }
+            }
+    const double variance = std::max(0., squares - sum * sum / double(patch.count));
+    const double denom = std::sqrt(variance * weights.squares);
+    return denom > std::numeric_limits<T>::epsilon() ? T(dot / denom) : T{0};
+}
+
+template<class T>
+void match_fft(const T* image, const MatchGrid& src, double origin, const CenteredPattern<T>& weights,
+               const MatchGrid& patch, const MatchGrid& result, std::size_t rank, int workers, T* output) {
+    // Conjugation puts the valid crop at the origin. Wrapped samples affect
+    // only the discarded tail, so no second template-width halo is needed.
+    std::vector<std::size_t> dims(rank), axes(rank);
+    for (std::size_t d = 0; d < rank; ++d) {
+        dims[d] = fast_extent(src.extent[4 - rank + d]);
+        axes[d] = d;
+    }
+    const MatchGrid fft(dims);
+    if (fft.count > std::size_t(PTRDIFF_MAX) / sizeof(std::complex<T>))
+        throw std::overflow_error("match_template FFT shape is too large");
+    std::vector<T> space(fft.count);
+    const auto frequencies = fft.rows() * (fft.width() / 2 + 1);
+    std::vector<std::complex<T>> spectrum(frequencies), kernel(frequencies);
+    for (std::size_t r = 0; r < src.rows(); ++r) {
+        auto* row = space.data() + src.row_offset(r, fft);
+        for (std::size_t x = 0; x < src.width(); ++x)
+            row[x] = T(double(image[r * src.width() + x]) - origin);
+    }
+    detail::fft_r2c(dims, axes, space.data(), spectrum.data(), workers);
+    std::fill(space.begin(), space.end(), T{0});
+    for (std::size_t r = 0; r < patch.rows(); ++r) {
+        auto* row = space.data() + patch.row_offset(r, fft);
+        for (std::size_t x = 0; x < patch.width(); ++x)
+            row[x] = T(weights[r * patch.width() + x]);
+    }
+    detail::fft_r2c(dims, axes, space.data(), kernel.data(), workers);
+    for (std::size_t i = 0; i < frequencies; ++i) spectrum[i] *= std::conj(kernel[i]);
+    detail::fft_c2r(dims, axes, spectrum.data(), space.data(), workers);
+    for (std::size_t r = 0; r < result.rows(); ++r)
+        std::copy_n(space.data() + result.row_offset(r, fft), result.width(), output + r * result.width());
+}
+
+struct WindowMoments {
+    double sum, squares;
+};
+
+// Each pass shortens one axis. Scan from the contiguous axis outwards and
+// compact in place, retiring each sample before overwriting its old slot.
+template<class T>
+std::unique_ptr<WindowMoments[]> match_moments(const T* image, double origin, const MatchGrid& src,
+                                               const MatchGrid& patch, const MatchGrid& result) {
+    std::unique_ptr<WindowMoments[]> values(new WindowMoments[src.rows() * result.width()]);
+    for (int d = 3; d >= 0; --d) {
+        const auto k = patch.extent[d], step = result.stride[d];
+        if (k == 1 && d != 3) continue;
+        const auto blocks = src.count / (src.extent[d] * src.stride[d]);
+        for (std::size_t block = 0; block < blocks; ++block) {
+            for (std::size_t lane = 0; lane < step; ++lane) {
+                const auto read = [&](std::size_t i) {
+                    const auto idx = (block * src.extent[d] + i) * step + lane;
+                    if (d != 3) return values[idx];
+                    const double v = double(image[idx]) - origin;
+                    return WindowMoments{v, v * v};
+                };
+                WindowMoments running{};
+                for (std::size_t i = 0; i < k; ++i) {
+                    const auto sample = read(i);
+                    running.sum += sample.sum;
+                    running.squares += sample.squares;
+                }
+                for (std::size_t i = 0; i < result.extent[d]; ++i) {
+                    const auto old = read(i);
+                    values[(block * result.extent[d] + i) * step + lane] = running;
+                    if (i + 1 == result.extent[d]) break;
+                    const auto next = read(i + k);
+                    running.sum += next.sum - old.sum;
+                    running.squares += next.squares - old.squares;
+                }
+            }
+        }
+    }
+    return values;
+}
+} // namespace
+
+template<class T>
+bool match_template_into(const T* image, const T* pattern, std::span<const std::size_t> shape,
+                         std::span<const std::size_t> pattern_shape, bool pad, TemplatePadding mode,
+                         double constant, T* output) {
+    if (shape.empty() || shape.size() > 4 || shape.size() != pattern_shape.size())
+        throw std::invalid_argument("match_template expects equal ranks from 1 to 4");
+    const MatchGrid input(shape), patch(pattern_shape);
+    std::array<std::size_t, 4> padded_shape, output_shape;
+    for (int d = 0; d < 4; ++d) {
+        if (patch.extent[d] > input.extent[d]) throw std::invalid_argument("Template is larger than image");
+        padded_shape[d] = input.extent[d] + (pad ? patch.extent[d] - 1 : 0);
+        output_shape[d] = padded_shape[d] - patch.extent[d] + 1;
+    }
+    const MatchGrid src(padded_shape), result(output_shape);
+    if (src.count > std::size_t(PTRDIFF_MAX) / sizeof(T))
+        throw std::overflow_error("match_template padded shape is too large");
+    if (mode < TemplatePadding::constant || mode > TemplatePadding::median)
+        throw std::invalid_argument("Unsupported match_template padding mode");
+    const CenteredPattern<T> weights(pattern, patch.count);
+    if (!std::isfinite(weights.squares)) return false;
+    const double origin = image[0];
+    double amplitude = 0;
+    for (std::size_t i = 0; i < input.count; ++i) {
+        if (!std::isfinite(image[i])) return false;
+        amplitude = std::max(amplitude, std::abs(double(image[i]) - origin));
+    }
+    if (pad && mode == TemplatePadding::constant) {
+        if (!std::isfinite(T(constant))) return false;
+        amplitude = std::max(amplitude, std::abs(double(T(constant)) - origin));
+    } else if (pad && mode == TemplatePadding::linear_ramp) {
+        amplitude = std::max(amplitude, std::abs(origin));
+    }
+    if (weights.squares == 0 || amplitude == 0) {
+        std::fill_n(output, result.count, T{0});
+        return true;
+    }
+    std::vector<T> padded;
+    if (pad) {
+        pad_match_image(image, input, patch, src, mode, T(constant), padded);
+        image = padded.data();
+    }
+    const int workers = detail::active_workers(src.count);
+    std::unique_ptr<WindowMoments[]> moments;
+    // A large template with only a few valid placements still favors a dot
+    // product. Avoid both the transforms and the moment buffer in that case.
+    if (double(patch.count) * double(result.count) > 96. * double(src.count)) {
+        match_fft(image, src, origin, weights, patch, result, shape.size(), workers, output);
+        moments = match_moments(image, origin, src, patch, result);
+    }
+    // An earlier window, including one crossing a high-contrast halo, can
+    // leave roundoff even when both local rolling moments should be zero.
+    const double noise = 64 * std::numeric_limits<T>::epsilon() * double(patch.count) * amplitude * amplitude;
+    detail::partition(result.count, workers, [&](auto begin, auto end, auto) {
+        for (std::size_t i = begin; i < end;) {
+            const auto row = i / result.width();
+            const auto offset = result.row_offset(row, src);
+            const auto stop = std::min(end, (row + 1) * result.width());
+            for (; i < stop; ++i) {
+                if (moments) {
+                    const auto m = moments[i];
+                    const double variance = m.squares - m.sum * m.sum / double(patch.count);
+                    if (variance > noise) {
+                        const double denom = std::sqrt(variance * weights.squares);
+                        output[i] = denom > std::numeric_limits<T>::epsilon() ? T(output[i] / denom) : T{0};
+                        continue;
+                    }
+                    // Recenter flat or poorly conditioned windows locally.
+                }
+                output[i] = match_window(image + offset + (i - row * result.width()), src, weights, patch);
+            }
+        }
+    });
     return true;
 }
 
@@ -827,6 +1216,10 @@ template void daisy_into(const float*, const DaisyOptions&, const double*, const
 template void daisy_into(const double*, const DaisyOptions&, const double*, const double*, double*);
 template bool match_template_into(const float*, const float*, const TemplateMatchOptions&, float*);
 template bool match_template_into(const double*, const double*, const TemplateMatchOptions&, double*);
+template bool match_template_into(const float*, const float*, std::span<const std::size_t>,
+                                  std::span<const std::size_t>, bool, TemplatePadding, double, float*);
+template bool match_template_into(const double*, const double*, std::span<const std::size_t>,
+                                  std::span<const std::size_t>, bool, TemplatePadding, double, double*);
 template void multiscale_basic_features_into(const std::uint8_t*, const BasicFeatureOptions&, const double*, int, float*);
 template void multiscale_basic_features_into(const float*, const BasicFeatureOptions&, const double*, int, float*);
 template void multiscale_basic_features_into(const double*, const BasicFeatureOptions&, const double*, int, float*);

@@ -17,6 +17,7 @@ namespace nb = nanobind;
 namespace {
 
 using Norm = slimcv::ObjectDistanceNorm;
+using Shape = std::array<std::size_t, slimcv::object_distance_max_rank>;
 
 bool ordinary_array(const slimcv::bindings::array& array) {
     const auto dtype = array.dtype();
@@ -26,14 +27,14 @@ bool ordinary_array(const slimcv::bindings::array& array) {
 }
 
 template<class T>
-nb::object filter(const slimcv::bindings::array& image, const std::array<std::size_t, 3>& shape,
+nb::object filter(const slimcv::bindings::array& image, const Shape& shape,
                   const std::vector<double>& spacing, double radius, Norm norm,
                   const slimcv::bindings::array* priority) {
     const auto rank = static_cast<std::size_t>(image.ndim());
     const auto count = static_cast<std::size_t>(image.size());
     const auto priority_count = priority ? static_cast<std::size_t>(priority->size()) : 0;
     const auto img_dtype = image.dtype();
-    Py_ssize_t dims[3]{};
+    Py_ssize_t dims[slimcv::object_distance_max_rank]{};
     for (std::size_t i = 0; i < rank; ++i) dims[i] = Py_ssize_t(shape[i]);
     auto output = slimcv::bindings::empty_c_array(img_dtype, dims, int(rank));
     slimcv::bindings::revalidate_array(image, img_dtype, dims, Py_ssize_t(rank), true, true, true, false,
@@ -79,11 +80,11 @@ void bind_remove_objects_by_distance(nb::module_& module) {
                 return nb::none();
 
             const auto image = nb::borrow<slimcv::bindings::array>(labels);
-            if (image.ndim() < 1 || image.ndim() > 3 ||
+            if (image.ndim() < 1 || image.ndim() > Py_ssize_t(slimcv::object_distance_max_rank) ||
                 spacing.size() != static_cast<std::size_t>(image.ndim()) ||
                 !ordinary_array(image))
                 return nb::none();
-            std::array<std::size_t, 3> shape{};
+            Shape shape{};
             std::size_t count = 1;
             for (std::size_t axis = 0; axis < spacing.size(); ++axis) {
                 const double factor = spacing[axis];

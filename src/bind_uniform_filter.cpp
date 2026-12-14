@@ -39,10 +39,10 @@ nb::object apply(const slimcv::bindings::array& image, std::size_t axis,
 void bind_uniform_filter(nb::module_& module) {
     module.def("uniform_filter1d", [](const slimcv::bindings::array& image, std::size_t axis,
                std::size_t window, int workers) -> nb::object {
-        if (image.ndim()<1 || image.ndim()>3 || axis>=std::size_t(image.ndim()) ||
+        if (image.ndim()<1 || image.ndim()>4 || axis>=std::size_t(image.ndim()) ||
             !window || std::any_of(image.shape(), image.shape()+image.ndim(),
                                   [](Py_ssize_t n){return n<=0;}))
-            throw nb::value_error("uniform filtering requires positive rank1..3 shape, axis and window");
+            throw nb::value_error("uniform filtering requires positive rank1..4 shape, axis and window");
         if (Array<float>::check_(image))
             return apply<float>(image,axis,window,workers,slimcv::PixelType::float32);
         if (Array<double>::check_(image))

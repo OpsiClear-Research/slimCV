@@ -218,6 +218,8 @@ struct CubicSegment {
 
 std::vector<CubicSegment> cubic_segments(const std::vector<double>& projections,
                                          int detectors, int angles) {
+    if (detectors < 4 || angles <= 0)
+        throw std::invalid_argument("Cubic interpolation requires at least 4 detectors and positive angles");
     // On a uniform grid, eliminating the not-a-knot end conditions leaves
     // known second derivatives at nodes 1 and n-2 and a tridiagonal interior.
     std::vector<CubicSegment> result(std::size_t(angles) * (detectors - 1));
@@ -262,7 +264,23 @@ void backproject(const std::vector<double>& projections, int detectors, int angl
     constexpr std::size_t strip_height = 16;
     const auto strips = (std::size_t(size) + strip_height - 1) / strip_height;
     const int strip_workers = static_cast<int>(std::min(strips, std::size_t(workers)));
-    const std::unique_ptr<double[]> horizontal(new double[std::size_t(strip_workers) * size]);
+    constexpr std::size_t precompute_limit = 4 * 1024 * 1024;
+    const bool precompute_columns = std::size_t(angles) <= precompute_limit / std::size_t(size);
+    std::vector<double> all_columns;
+    std::unique_ptr<double[]> horizontal;
+    if (precompute_columns) {
+        all_columns.resize(std::size_t(angles) * size);
+        detail::partition(std::size_t(angles), std::min(angles, workers),
+            [&](std::size_t a_begin, std::size_t a_end, std::size_t) {
+                for (auto k = a_begin; k < a_end; ++k) {
+                    auto* cols = all_columns.data() + k * size;
+                    const double cosine = cosines[k];
+                    for (int c = 0; c < size; ++c) cols[c] = double(c - radius) * cosine;
+                }
+            });
+    } else {
+        horizontal.reset(new double[std::size_t(strip_workers) * size]);
+    }
     std::vector<std::pair<int, int>> row_limits(size, {0, size});
     if (circle) {
         for (int r = 0; r < size; ++r) {
@@ -274,7 +292,7 @@ void backproject(const std::vector<double>& projections, int detectors, int angl
         }
     }
     detail::partition(strips, strip_workers, [&](std::size_t begin, std::size_t end, std::size_t worker) {
-        auto* column_coordinates = horizontal.get() + worker * size;
+        double* scratch_columns = precompute_columns ? nullptr : horizontal.get() + worker * size;
         for (auto strip = begin; strip < end; ++strip) {
             const auto first = strip * strip_height;
             const auto last = std::min(first + strip_height, std::size_t(size));
@@ -286,7 +304,13 @@ void backproject(const std::vector<double>& projections, int detectors, int angl
                     segment = segments.data() + std::size_t(k) * (detectors - 1);
                 }
                 const double cosine = cosines[k], sine = sines[k];
-                for (int c = 0; c < size; ++c) column_coordinates[c] = double(c - radius) * cosine;
+                const double* column_coordinates;
+                if (precompute_columns) {
+                    column_coordinates = all_columns.data() + std::size_t(k) * size;
+                } else {
+                    for (int c = 0; c < size; ++c) scratch_columns[c] = double(c - radius) * cosine;
+                    column_coordinates = scratch_columns;
+                }
                 for (auto r = first; r < last; ++r) {
                     const double vertical = (double(r) - radius) * sine;
                     auto* row = image + r * size;
@@ -337,6 +361,7 @@ template<class T> struct RayChord {
 template<class T>
 RayChord<T> ray_chord(T ray_position, T center, T radius) {
     const T t = ray_position - center;
+    if (!(radius > T(0))) return {t, T(0), 0};
     const T length_squared = radius * radius - t * t;
     if (!(length_squared > T(0))) return {t, T(0), 0};
     const T half_length = T(std::sqrt(double(length_squared)));
@@ -642,7 +667,11 @@ template<class T>
 void iradon_into(const T* sinogram, int detectors, int angles, const double* cosines,
                  const double* sines, int size, TomographyFilter filter,
                  TomographyInterpolation interpolation, bool circle, T* image) {
+    if (!sinogram || !cosines || !sines || !image || detectors <= 0 || angles <= 0 || size <= 0)
+        throw std::invalid_argument("Invalid iradon dimensions or buffers");
     const int padded = radon_detector_size(detectors, detectors, !circle);
+    if (interpolation == TomographyInterpolation::cubic && padded < 4)
+        throw std::invalid_argument("Cubic iradon requires at least 4 detectors");
     const int workers = detail::active_workers(std::max(std::size_t(padded), std::size_t(size) * size) * angles);
     const auto projections = filtered_projections(sinogram, detectors, angles, padded, filter, workers);
     switch (interpolation) {
@@ -662,6 +691,9 @@ template<class T>
 void iradon_sart_into(const T* sinogram, int detectors, int angles, const T* theta,
                       const T* shifts, T relaxation, bool weak_scalars, T* image,
                       const T* clip, T* clipped_image) {
+    if (!sinogram || !theta || !shifts || !image || (clip && !clipped_image) ||
+        detectors < 4 || angles <= 0)
+        throw std::invalid_argument("Invalid iradon_sart dimensions or buffers");
     const auto count = std::size_t(detectors) * detectors;
     const ComponentsView view{theta, std::is_same_v<T, float> ? PixelType::float32 : PixelType::float64,
                               false, false, {std::size_t(angles)}, {sizeof(T)}};

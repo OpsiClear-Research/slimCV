@@ -1,13 +1,13 @@
 #include "bind_api_common.hpp"
 #include "bind_pixel_type.hpp"
 #include "border_index.hpp"
+#include "skeletonize_internal.hpp"
+#include "slimcv/components.hpp"
 #include "slimcv/isotropic_morphology.hpp"
 #include "slimcv/morphology.hpp"
 
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
-#include <array>
-#include <bit>
 #include <deque>
 #include <set>
 #include <cmath>
@@ -345,7 +345,9 @@ std::vector<double> sampling(nb::handle spacing, int rank, bool scalar = true) {
 b::array_t<double> euclidean_distance(const b::array& input, const std::vector<double>& spacing,
                                       bool invert) {
     const auto shape = dimensions(input);
+    const b::ValidatedView source(input, b::dtype::of<bool>(), "distance input changed during allocation");
     auto dist = b::alloc_c_array<double>(shape);
+    source.validate();
     auto* values = dist.mutable_data();
     const auto* mask = static_cast<const uint8_t*>(input.data());
     if (!input.size())
@@ -358,13 +360,28 @@ b::array_t<double> euclidean_distance(const b::array& input, const std::vector<d
         any_site |= site;
     }
     if (!any_site) {
+        if (shape.size() == 2) {
+            for (Py_ssize_t y = 0; y < shape[0]; ++y) {
+                const double dy = static_cast<double>(y + 1) * spacing[0], yy = dy * dy;
+                for (Py_ssize_t x = 0; x < shape[1]; ++x) {
+                    const double dx = static_cast<double>(x) * spacing[1];
+                    values[y * shape[1] + x] = std::sqrt(yy + dx * dx);
+                }
+            }
+            return dist;
+        }
+        Shape point(shape.size());
         for (Py_ssize_t i = 0; i < input.size(); ++i) {
-            auto point = coordinates(i, shape);
-            ++point[0]; // The external feature of an EDT without a zero site.
             double squared = 0.;
-            for (size_t d = 0; d < shape.size(); ++d)
-                squared += std::pow(double(point[d]) * spacing[d], 2);
+            for (size_t d = 0; d < shape.size(); ++d) {
+                const double offset = double(point[d] + (d == 0)) * spacing[d];
+                squared += offset * offset;
+            }
             values[i] = std::sqrt(squared);
+            for (size_t d = shape.size(); d-- > 0;) {
+                if (++point[d] < shape[d]) break;
+                point[d] = 0;
+            }
         }
         return dist;
     }
@@ -414,20 +431,24 @@ b::array_t<double> euclidean_distance(const b::array& input, const std::vector<d
 
 nb::object isotropic(nb::handle image, double radius, nb::handle out, nb::handle spacing, int op) {
     auto input = b::as_c_array<bool>(checked(image));
-    auto factors = sampling(spacing, int(input.ndim()));
-    auto shape = dimensions(input);
-    std::vector<size_t> sizes(shape.begin(), shape.end());
-    auto result = b::alloc_c_array<bool>(shape);
+    const auto shape = dimensions(input);
     if (shape.empty())
         throw nb::value_error("isotropic morphology requires a non-scalar image");
-    if (shape.size() <= 3 && input.size() && input.size() <= 64 * 1024 * 1024 &&
+    const auto factors = sampling(spacing, int(shape.size()));
+    auto result = b::alloc_c_array<bool>(shape);
+    b::revalidate_array(input, b::dtype::of<bool>(), shape.data(), shape.size(), true, true, false, true,
+                        "isotropic morphology image changed during setup");
+    if (shape.size() <= 4 && input.size() && input.size() <= 64 * 1024 * 1024 &&
         *std::max_element(shape.begin(), shape.end()) <= 65536 &&
         std::all_of(factors.begin(), factors.end(), [](double x) { return x >= 1. / 65536 && x <= 65536; })) {
+        std::size_t sizes[4];
+        std::copy(shape.begin(), shape.end(), sizes);
+        const auto* src = reinterpret_cast<const uint8_t*>(input.data());
+        auto* dst = reinterpret_cast<uint8_t*>(result.mutable_data());
+        const auto count = static_cast<std::size_t>(input.size());
         nb::gil_scoped_release release;
-        slimcv::isotropic_morphology_into(reinterpret_cast<const uint8_t*>(input.data()), input.size(),
-                                          sizes.size(), sizes.data(), factors.data(), radius,
-                                          static_cast<slimcv::IsotropicOperation>(op),
-                                          reinterpret_cast<uint8_t*>(result.mutable_data()), result.size());
+        slimcv::isotropic_morphology_into(src, count, shape.size(), sizes, factors.data(), radius,
+                                          static_cast<slimcv::IsotropicOperation>(op), dst, count);
     } else {
         for (int pass = 0; pass < (op >= 2 ? 2 : 1); ++pass) {
             bool erode = (op % 2 == 0) != (pass != 0);
@@ -446,8 +467,8 @@ nb::object label(Modules api, nb::handle value, nb::handle background, bool retu
     const auto kind = image.dtype().kind();
     const bool binary = kind == 'b';
     const auto rank = int(image.ndim());
-    if (rank == 0 || (!binary && rank > 3))
-        throw nb::value_error("integer labeling supports dimensions 1 to 3");
+    if (rank == 0 || (!binary && rank > 4))
+        throw nb::value_error("integer labeling supports dimensions 1 to 4");
     const auto connectivity = conn.is_none() ? rank : integer(conn);
     if (connectivity < 1 || connectivity > rank)
         throw nb::value_error("connectivity must be between 1 and image.ndim");
@@ -456,23 +477,10 @@ nb::object label(Modules api, nb::handle value, nb::handle background, bool retu
                              : nb::cast<std::intptr_t>(api.core.attr("components_background")(background));
     auto dt =
         binary && image.size() < INT32_MAX - 1 ? b::dtype::of<int32_t>() : b::dtype::of<std::intptr_t>();
-    std::vector<std::pair<int, int>> swaps;
-    if (!binary) {
-        std::vector<int> ones, larger;
-        for (int d = 0; d < rank; ++d) {
-            if (image.shape(d) == 1)
-                ones.push_back(d);
-            if (image.shape(d) > 1)
-                larger.push_back(d);
-        }
-        for (size_t i = 0; i < std::min(ones.size(), larger.size()); ++i) {
-            int one = ones[ones.size() - 1 - i], large = larger[i];
-            if (one < large)
-                break;
-            image = nb::cast<b::array>(image.attr("swapaxes")(one, large));
-            swaps.emplace_back(one, large);
-        }
-    }
+    // Preserve the legacy (H, W, 1) integer numbering used by measure.label.
+    const bool legacy_order = !binary && rank == 3 && image.shape(2) == 1 && image.shape(0) > 1 && image.shape(1) > 1;
+    if (legacy_order)
+        image = nb::cast<b::array>(image.attr("swapaxes")(0, 2));
     auto result = api.core.attr("components_label_dense")(image, bg, connectivity, dt);
     if (result.is_none()) {
         nb::object keys;
@@ -485,9 +493,37 @@ nb::object label(Modules api, nb::handle value, nb::handle background, bool retu
         result = api.core.attr("components_label")(keys, bg, connectivity, binary, dt);
     }
     nb::object labels = result[0];
-    for (auto it = swaps.rbegin(); it != swaps.rend(); ++it)
-        labels = labels.attr("swapaxes")(it->first, it->second);
+    if (legacy_order)
+        labels = labels.attr("swapaxes")(0, 2);
     return return_num ? nb::make_tuple(labels, result[1]) : labels;
+}
+
+bool distinct_bool_pixels(const b::array& a) {
+    if (a.flags() & (b::array::c_style | b::array::f_style)) return true;
+    const auto magnitude = [](Py_ssize_t s) { return s < 0 ? std::size_t{0} - std::size_t(s) : std::size_t(s); };
+    if (a.ndim() != 2) {
+        // Each step must clear the span of the faster axes. Unusual
+        // interleaved layouts retain the generic assignment path.
+        for (int i = 0; i < a.ndim(); ++i) {
+            if (a.shape(i) <= 1) continue;
+            const auto stride = magnitude(a.strides(i));
+            std::size_t span = 1;
+            for (int j = 0; j < a.ndim(); ++j) {
+                const auto other = magnitude(a.strides(j));
+                if (i != j && other <= stride) span += std::size_t(a.shape(j) - 1) * other;
+            }
+            if (stride < span) return false;
+        }
+        return true;
+    }
+    // In a strided 2D view the smallest colliding displacement is
+    // (col_stride/gcd, row_stride/gcd).
+    const auto sr = magnitude(a.strides(0)), sc = magnitude(a.strides(1));
+    const auto h = std::size_t(a.shape(0)), w = std::size_t(a.shape(1));
+    if ((!sr && h > 1) || (!sc && w > 1)) return false;
+    if (h <= 1 || w <= 1) return true;
+    const auto gcd = std::gcd(sr, sc);
+    return h <= sc / gcd || w <= sr / gcd;
 }
 
 nb::object small_components(Modules api, bool holes, nb::handle source, nb::handle old, int connectivity,
@@ -498,9 +534,10 @@ nb::object small_components(Modules api, bool holes, nb::handle source, nb::hand
         if (!max_size.is(unset))
             throw nb::value_error("both deprecated size and max_size were supplied");
     }
-    const double threshold = !old.is(unset)        ? nb::cast<double>(old)
-                             : !max_size.is(unset) ? nb::cast<double>(max_size)
-                                                   : 64.;
+    const double size = !old.is(unset) ? nb::cast<double>(old)
+                        : !max_size.is(unset) ? nb::cast<double>(max_size) : 64.;
+    // The deprecated parameter removes strictly smaller components.
+    const double threshold = !old.is(unset) && size != 0 ? std::nextafter(size, -INFINITY) : size;
     auto image = checked(source);
     const char kind = image.dtype().kind();
     if (kind != 'b' && kind != 'u' && kind != 'i')
@@ -525,6 +562,24 @@ nb::object small_components(Modules api, bool holes, nb::handle source, nb::hand
                                 : output_buffer(out, dimensions(image));
     if (holes && result.dtype().kind() != 'b')
         throw nb::type_error("out dtype must be bool");
+    if ((holes || kind == 'b') && result.dtype().kind() == 'b' && image.ndim() >= 1 &&
+        image.ndim() <= 4 && image.size() && distinct_bool_pixels(result)) {
+        auto src = b::as_c_array<bool>(image);
+        const auto shape = dimensions(src);
+        const std::vector<std::size_t> sizes(shape.begin(), shape.end());
+        const auto conn = std::clamp(connectivity, 1, int(shape.size()));
+        const b::ValidatedView in(src, src.dtype(), "component input changed during allocation");
+        const bool direct = b::is_aligned_c(result) && (src.is(result) || !b::spans_overlap(src, result));
+        b::array target = direct ? result : b::alloc_c_array<bool>(shape);
+        if (dimensions(target) != shape) throw nb::value_error("component output shape changed");
+        const b::ValidatedView dst(target, b::dtype::of<bool>(), "component output changed during allocation",
+                                   {.writeable = true});
+        b::ValidatedView::with_gil_released<const std::uint8_t, std::uint8_t>(
+            [&](auto from, auto to) {
+                slimcv::components_filter_bool_into(from.data(), to.data(), sizes, holes, threshold, conn);
+            }, in, dst);
+        return direct ? result : write_result(target, result);
+    }
     if (holes)
         api.np.attr("logical_not")(image, result);
     else
@@ -603,6 +658,8 @@ nb::object flood(Modules api, nb::handle value, nb::handle seed, nb::handle foot
     }
     const bool fortran = (image.flags() & NPY_ARRAY_F_CONTIGUOUS) != 0;
     auto bytes = fp.attr("view")(b::dtype::of<uint8_t>());
+    // The native traversal writes directly into this ndarray's storage. Both
+    // flood and flood_fill use its interior view, without a padded-mask copy.
     auto padded = nb::cast<b::array>(
         api.core.attr("flood_mask")(image, normalized, bytes, fortran, !tolerance.is_none(), low, high));
     nb::list inside;
@@ -696,6 +753,16 @@ nb::object h_extrema(Modules api, nb::handle value, nb::handle height, nb::handl
     nb::object shifted;
     if (image.dtype().kind() == 'f') {
         auto coefficient = nb::int_(2) * api.np.attr("finfo")(image.dtype()).attr("resolution");
+        const bool scalar = PyFloat_CheckExact(h.ptr()) || PyLong_CheckExact(h.ptr()) ||
+                            PyArray_IsScalar(h.ptr(), Floating) || PyArray_IsScalar(h.ptr(), Integer);
+        if (scalar && fp.is_none() && image.ndim() >= 1 && image.ndim() <= 3 &&
+            (image.itemsize() == 4 || image.itemsize() == 8) && b::is_aligned_c(image) &&
+            b::is_native_byteorder(image) && b::is_exact_ndarray(image) &&
+            api.np.attr("result_type")(image, h).equal(image.dtype()) &&
+            api.np.attr("result_type")(image, coefficient).equal(image.dtype())) {
+            auto fast = api.core.attr("h_extrema_standard_mask")(image, h, coefficient, minima);
+            if (!fast.is_none()) return fast;
+        }
         auto resolution = coefficient * api.np.attr("abs")(image);
         shifted = minima ? (image + h) + resolution : (image - h) - resolution;
     } else if (integral && PyLong_CheckExact(h.ptr()) && h >= nb::int_(0)) {
@@ -714,6 +781,11 @@ nb::object h_extrema(Modules api, nb::handle value, nb::handle height, nb::handl
     auto recon = reconstruct(api, shifted, image, minima ? "erosion" : "dilation", fp, nb::none());
     if (integral && PyLong_CheckExact(height.ptr())) {
         return api.core.attr("h_extrema_integer_mask")(image, recon, nb::cast<double>(h), int(minima))[0];
+    }
+    if (image.dtype().kind() == 'f' && image.itemsize() <= 8 &&
+        (PyFloat_CheckExact(h.ptr()) || PyLong_CheckExact(h.ptr()) || PyArray_IsScalar(h.ptr(), Generic))) {
+        auto fast = api.core.attr("h_extrema_real_mask")(image, recon, h, int(minima));
+        if (!fast.is_none()) return fast[0];
     }
     auto residue = minima ? recon - image : image - recon;
     return api.np.attr("greater_equal")(residue, h).attr("astype")(b::dtype::of<uint8_t>());
@@ -765,13 +837,17 @@ nb::object local_extrema(Modules api, nb::handle value, nb::handle footprint, nb
     auto image = contiguous(value);
     const auto rank = int(image.ndim());
     const auto shape = dimensions(image);
-    auto mask = b::alloc_c_array<bool>(shape);
-    std::fill_n(mask.mutable_data(), mask.size(), false);
+    const auto zeros = [&] {
+        auto mask = b::alloc_c_array<bool>(shape);
+        std::fill_n(mask.mutable_data(), mask.size(), false);
+        return mask;
+    };
     if (!image.size() ||
         (!borders && std::any_of(shape.begin(), shape.end(), [](auto n) { return n < 3; }))) {
         if (image.size())
             warn(PyExc_UserWarning,
                  "maxima can't exist for an image with any dimension smaller 3 if borders aren't allowed");
+        auto mask = zeros();
         return indices ? mask.attr("nonzero")() : nb::borrow<nb::object>(mask);
     }
     const auto kind = image.dtype().kind();
@@ -781,19 +857,21 @@ nb::object local_extrema(Modules api, nb::handle value, nb::handle footprint, nb
         throw nb::type_error("local extrema require a real-valued image");
     const auto connectivity =
         conn.is_none() ? rank : std::min<Py_ssize_t>(rank, std::max<Py_ssize_t>(1, integer(conn)));
-    auto fp =
-        footprint.is_none() ? neighborhood(rank, int(connectivity)) : b::as_c_array<bool>(checked(footprint));
-    if (image.size() && rank == 2 && shape[0] >= 3 && shape[1] >= 3 && footprint.is_none() &&
-        (kind == 'u' || kind == 'i')) {
-        auto flags = api.core.attr("local_extrema_integer_mask")(
-            image, minima, std::min<Py_ssize_t>(connectivity, 2), borders);
+    if (rank && footprint.is_none() && (kind == 'u' || kind == 'i' ||
+        (kind == 'f' && (image.itemsize() == 4 || image.itemsize() == 8)))) {
+        const bool planar_integer = rank == 2 && shape[0] >= 3 && shape[1] >= 3 && kind != 'f';
+        auto flags = api.core.attr(planar_integer ? "local_extrema_integer_mask" : "local_extrema_standard_mask")(
+            image, minima, connectivity, borders);
         if (borders) {
-            auto crop = nb::slice(1, -1, 1);
-            flags = flags[nb::make_tuple(crop, crop)];
+            nb::list crop;
+            for (int d = 0; d < rank; ++d) crop.append(nb::slice(1, -1, 1));
+            flags = flags[nb::tuple(crop)];
         }
         auto result = flags.attr("view")(b::dtype::of<bool>());
         return indices ? result.attr("nonzero")() : result;
     }
+    auto mask = zeros();
+    auto fp = footprint.is_none() ? neighborhood(rank, int(connectivity)) : b::as_c_array<bool>(checked(footprint));
     if (image.size() && rank) {
         auto offsets = neighbors(shape, fp);
         // Stable ranks retain exact integer order (including uint64 above 2^53).
@@ -883,11 +961,9 @@ nb::object tree_operation(Modules api, int operation, nb::handle value, double t
         throw nb::type_error("max-tree requires a real image");
     const bool provided = !parent_value.is_none() && !traverser_value.is_none();
     const bool binary = dtype.kind() == 'b';
-    if (binary)
-        image = nb::cast<b::array>(image.attr("view")(b::dtype::of<uint8_t>()));
-    if (!image.writeable())
-        image = b::copy_array(image);
-    const bool scalar_conn = conn.is_none() || PyIndex_Check(conn.ptr());
+    const bool scalar_conn = conn.is_none() ||
+        (PyIndex_Check(conn.ptr()) && (!PyArray_Check(conn.ptr()) || nb::borrow<b::array>(conn).ndim() == 0));
+    const bool aggregate = rank <= 4 && (provided || scalar_conn) && dtype.char_() != 'e' && image.itemsize() <= 8;
     auto connectivity =
         provided || conn.is_none() || !scalar_conn ? 1 : std::clamp<Py_ssize_t>(integer(conn), 1, rank);
     b::array parent, order;
@@ -897,29 +973,39 @@ nb::object tree_operation(Modules api, int operation, nb::handle value, double t
             throw nb::value_error("parent and tree_traverser must contain one index per pixel");
         if (p.dtype().kind() != 'i' || s.dtype().kind() != 'i')
             throw nb::type_error("tree indices must be integers");
-        parent = b::copy_array<b::array>(b::as_c_array<int64_t>(p));
-        order = b::copy_array<b::array>(b::as_c_array<int64_t>(s));
+        parent = b::prepare_aligned_typed_c_array<int64_t>(p);
+        order = b::prepare_aligned_typed_c_array<int64_t>(s);
+        if (b::spans_overlap(image, parent))
+            parent = b::copy_array(parent);
+        if (b::spans_overlap(image, order) || b::spans_overlap(parent, order))
+            order = b::copy_array(order);
     } else {
         parent = b::alloc_c_array<int64_t>(shape);
-        order = b::alloc_c_array<int64_t>({image.size()});
+        if (aggregate)
+            order = b::alloc_c_array<int64_t>({image.size()});
     }
-    const auto out_dt = operation == 1 ? b::dtype::of<uint64_t>() : image.dtype();
-    auto output = b::empty_c_array(out_dt, shape.data(), rank);
+    b::array output;
+    if (operation)
+        output = b::empty_c_array(operation == 1 ? b::dtype::of<uint64_t>() : image.dtype(), shape.data(), rank);
     const bool closing = operation == 3 || operation == 5;
-    if ((rank == 2 || rank == 3) && (provided || scalar_conn) && (!binary || !closing) &&
-        image.dtype().char_() != 'e' && *std::min_element(shape.begin(), shape.end()) >= 3) {
+    if (aggregate) {
         try {
             api.core.attr("max_tree_run")(image, operation ? nb::borrow<nb::object>(output) : nb::none(),
                                           parent, order, operation, connectivity, threshold, provided);
             if (!operation)
                 return nb::make_tuple(parent, order);
-            return binary && operation != 1 ? output.attr("view")(dtype) : nb::borrow<nb::object>(output);
+            return output;
         } catch (nb::python_error& error) {
             if (!error.matches(PyExc_NotImplementedError))
                 throw;
             if (provided)
                 throw nb::value_error(error.what());
         }
+    }
+    if (binary) {
+        image = nb::cast<b::array>(image.attr("view")(b::dtype::of<uint8_t>()));
+        if (operation >= 2)
+            output = nb::cast<b::array>(output.attr("view")(b::dtype::of<uint8_t>()));
     }
     const auto invert = [&](const b::array& a) {
         if (binary)
@@ -933,19 +1019,24 @@ nb::object tree_operation(Modules api, int operation, nb::handle value, double t
     // Compare stable intensity ranks to retain exact wide integer ordering.
     auto unique = api.np.attr("unique")(flat, "return_inverse"_a = true);
     auto levels = b::as_c_array<int64_t>(unique[1]);
-    auto* p = static_cast<int64_t*>(parent.mutable_data());
     const auto size = image.size();
     if (!provided) {
+        auto* p = static_cast<int64_t*>(parent.mutable_data());
         order = b::as_c_array<int64_t>(flat.attr("argsort")("kind"_a = "stable"));
         const auto* s = static_cast<const int64_t*>(order.data());
         auto fp = scalar_conn ? neighborhood(rank, int(connectivity)) : b::as_c_array<bool>(checked(conn));
         auto offsets = neighbors(shape, fp);
         std::vector<int64_t> roots(size, -1);
+        Shape pos(rank);
         std::fill_n(p, size, -1);
         for (auto i = size; i-- > 0;) {
             auto k = s[i];
             p[k] = roots[k] = k;
-            auto pos = coordinates(k, shape);
+            auto index = k;
+            for (int d = rank; d-- > 0;) {
+                pos[d] = Py_ssize_t(index % shape[d]);
+                index /= shape[d];
+            }
             for (auto& n : offsets) {
                 if (!inside_neighbor(pos, shape, n.delta))
                     continue;
@@ -968,6 +1059,7 @@ nb::object tree_operation(Modules api, int operation, nb::handle value, double t
     }
     if (!operation)
         return nb::make_tuple(parent, order);
+    const auto* p = static_cast<const int64_t*>(parent.data());
     const auto* s = static_cast<const int64_t*>(order.data());
     if (provided) {
         std::vector<bool> seen(size);
@@ -992,7 +1084,7 @@ nb::object tree_operation(Modules api, int operation, nb::handle value, double t
                     labels[k] = next++;
             }
         }
-        for (auto i = size; i-- > 1;) {
+        for (Py_ssize_t i = 1; i < size; ++i) {
             auto k = s[i];
             if (levels.data()[k] == levels.data()[p[k]])
                 labels[k] = labels[p[k]];
@@ -1001,15 +1093,26 @@ nb::object tree_operation(Modules api, int operation, nb::handle value, double t
     }
     std::vector<double> attr(size, 1);
     if (operation >= 4) {
-        std::vector<Shape> low(size), high(size);
-        for (Py_ssize_t i = 0; i < size; ++i)
-            low[i] = high[i] = coordinates(i, shape);
+        struct Bounds { Py_ssize_t low, high; };
+        if (size > PY_SSIZE_T_MAX / Py_ssize_t(sizeof(Bounds)) / rank)
+            throw nb::value_error("max-tree coordinate workspace size overflow");
+        std::vector<Bounds> boxes(size * rank);
+        for (Py_ssize_t i = 0; i < size; ++i) {
+            auto index = i;
+            for (int d = rank; d-- > 0;) {
+                auto coordinate = index % shape[d];
+                boxes[i * rank + d] = {coordinate, coordinate};
+                index /= shape[d];
+            }
+        }
         for (auto i = size; i-- > 1;) {
             auto k = s[i], q = p[k];
             for (int d = 0; d < rank; ++d) {
-                low[q][d] = std::min(low[q][d], low[k][d]);
-                high[q][d] = std::max(high[q][d], high[k][d]);
-                attr[q] = std::max(attr[q], double(high[q][d] - low[q][d] + 1));
+                auto& into = boxes[q * rank + d];
+                const auto& from = boxes[k * rank + d];
+                into.low = std::min(into.low, from.low);
+                into.high = std::max(into.high, from.high);
+                attr[q] = std::max(attr[q], double(into.high - into.low + 1));
             }
         }
     } else {
@@ -1045,27 +1148,37 @@ nb::object object_distance(Modules api, nb::handle value, double radius, nb::han
     for (auto factor : factors)
         if (!(factor > 0 && std::isfinite(factor)))
             throw nb::value_error("spacing must be positive and finite");
-    auto target = out.is_none() ? b::copy_array(image) : output_buffer(out, shape);
+    auto target = out.is_none() ? image : output_buffer(out, shape);
     if (target.dtype().kind() != 'i' && target.dtype().kind() != 'u')
         throw nb::type_error("out must have integer dtype");
-    if (!b::is_native_byteorder(target) && target.size() &&
+    const bool native_target = b::is_native_byteorder(target);
+    if (!native_target && target.size() &&
         !truth(api.np.attr("all")(api.np.attr("equal")(image, image.attr("item")(0)))))
         throw nb::value_error("non-native byte order is not supported for the output label image");
-    auto prepared = contiguous(image);
-    if (!out.is_none() && !target.dtype().equal(image.dtype()))
-        prepared = contiguous(image.attr("astype")(target.dtype()));
+    auto prepared = !out.is_none() && !target.dtype().equal(image.dtype())
+                        ? contiguous(image.attr("astype")(target.dtype()))
+                        : contiguous(image);
+    const auto finish = [&](const b::array& filtered) -> nb::object {
+        if (!out.is_none())
+            return write_result(filtered, target);
+        // Fresh native results already own their storage. Unfiltered inputs
+        // and constant byte-swapped images still need an independent copy.
+        if (filtered.ptr() == prepared.ptr() || !native_target)
+            return b::copy_array(image);
+        return filtered;
+    };
     nb::object scores = nb::none();
     if (!priority.is_none())
         scores = checked(priority);
     auto result =
         api.core.attr("remove_objects_by_distance_integer")(prepared, radius, norm, factors, scores);
     if (!result.is_none())
-        return write_result(nb::cast<b::array>(result), target);
+        return finish(nb::cast<b::array>(result));
 
     // General Minkowski spacing and sparse label IDs. Only compare sites of
     // different objects, retaining the larger ID on an equal priority.
     if (!prepared.size())
-        return write_result(prepared, target);
+        return finish(prepared);
     if (prepared.dtype().kind() == 'i' && truth(api.np.attr("any")(api.np.attr("less")(prepared, 0))))
         throw nb::value_error("Negative value labels are not supported");
     auto ids = b::as_c_array<uint64_t>(prepared);
@@ -1074,7 +1187,7 @@ nb::object object_distance(Modules api, nb::handle value, double radius, nb::han
         if (ids.data()[i])
             sites[ids.data()[i]].push_back(coordinates(i, shape));
     if (sites.size() < 2)
-        return write_result(prepared, target);
+        return finish(prepared);
     std::vector<uint64_t> sorted;
     for (const auto& entry : sites)
         sorted.push_back(entry.first);
@@ -1091,6 +1204,7 @@ nb::object object_distance(Modules api, nb::handle value, double radius, nb::han
         for (size_t i = 0; i < sorted.size(); ++i)
             sorted[i] = labels[ranks.data()[i]];
     }
+    const double cutoff = std::isinf(norm) ? radius : std::pow(radius, norm);
     const auto close = [&](const Shape& a, const Shape& b) {
         double sum = 0;
         for (size_t d = 0; d < shape.size(); ++d) {
@@ -1100,7 +1214,7 @@ nb::object object_distance(Modules api, nb::handle value, double radius, nb::han
             else
                 sum += std::pow(delta, norm);
         }
-        return std::isinf(norm) ? sum <= radius : sum <= std::pow(radius, norm);
+        return sum <= cutoff;
     };
     std::unordered_map<uint64_t, bool> removed;
     for (size_t i = sorted.size(); i-- > 0;) {
@@ -1125,7 +1239,7 @@ nb::object object_distance(Modules api, nb::handle value, double radius, nb::han
         if (removed[ids.data()[i]])
             std::memset(static_cast<char*>(filtered.mutable_data()) + i * filtered.itemsize(), 0,
                         filtered.itemsize());
-    return write_result(filtered, target);
+    return finish(filtered);
 }
 
 using Point = std::vector<double>;
@@ -1266,6 +1380,12 @@ nb::object convex_image(Modules api, const b::array& image, bool offset, double 
         auto fast = api.core.attr("convex_hull_image_binary")(image, offset, borders);
         if (!fast.is_none())
             return fast;
+        const bool nonempty = image.size() && truth(api.np.attr("any")(image));
+        warn(PyExc_UserWarning, nonempty ? "The foreground is degenerate. Returning empty convex hull image"
+                            : "Input image is entirely zero, no valid convex hull. Returning empty image");
+        auto empty = b::alloc_c_array<bool>(dimensions(image));
+        std::fill_n(empty.mutable_data(), empty.size(), false);
+        return empty;
     }
     auto shape = dimensions(image);
     auto output = b::alloc_c_array<bool>(shape);
@@ -1286,17 +1406,11 @@ nb::object convex_image(Modules api, const b::array& image, bool offset, double 
             std::transform(coords.begin(), coords.end(), point.begin(),
                            [](auto v) { return static_cast<double>(v); });
         }
-        if (!offset || shape.size() > 2)
-            facets = hull_facets(points);
-        if (offset && (shape.size() == 2 || !facets.empty())) {
+        facets = hull_facets(points);
+        if (offset && !facets.empty()) {
             std::set<size_t> vertices;
-            if (shape.size() == 2) {
-                for (size_t i = 0; i < points.size(); ++i)
-                    vertices.insert(i);
-            } else {
-                for (const auto& face : facets)
-                    vertices.insert(face.vertices.begin(), face.vertices.end());
-            }
+            for (const auto& face : facets)
+                vertices.insert(face.vertices.begin(), face.vertices.end());
             std::vector<Point> expanded;
             for (auto i : vertices) {
                 for (size_t d = 0; d < shape.size(); ++d)
@@ -1309,14 +1423,13 @@ nb::object convex_image(Modules api, const b::array& image, bool offset, double 
             facets = hull_facets(expanded);
         }
         auto* dest = output.mutable_data();
-        const double limit = shape.size() == 2 ? (borders ? 1e-10 : -1e-10) : tolerance;
         for (Py_ssize_t i = 0; i < output.size(); ++i) {
             auto pos = coordinates(i, shape);
             Point site(pos.size());
             std::transform(pos.begin(), pos.end(), site.begin(),
                            [](auto v) { return static_cast<double>(v); });
             dest[i] = !facets.empty() && std::all_of(facets.begin(), facets.end(), [&](const auto& face) {
-                return face.distance(site) < limit;
+                return face.distance(site) < tolerance;
             });
         }
     }
@@ -1335,290 +1448,75 @@ nb::object convex_objects(Modules api, nb::handle value, int conn) {
         throw nb::value_error("connectivity must be either 1 or 2");
     if (!image.size())
         return b::copy_array(image);
-    auto fast = api.core.attr("convex_hull_object_binary")(image, conn);
-    if (!fast.is_none())
-        return fast;
-    auto parts = label(api, image, nb::none(), true, nb::int_(conn));
-    auto labels = b::as_c_array<Py_ssize_t>(parts[0]);
-    auto out = b::alloc_c_array<bool>(dimensions(image));
-    std::fill_n(out.mutable_data(), out.size(), false);
-    const auto rows = image.shape(0), cols = image.shape(1);
-    struct Box {
-        Py_ssize_t top, left, bottom, right;
-    };
-    std::vector<Box> boxes(integer(parts[1]) + 1, Box{rows, cols, 0, 0});
-    for (Py_ssize_t i = 0; i < labels.size(); ++i) {
-        auto id = labels.data()[i];
-        if (!id)
-            continue;
-        auto& box = boxes[id];
-        box.top = std::min(box.top, i / cols);
-        box.bottom = std::max(box.bottom, i / cols + 1);
-        box.left = std::min(box.left, i % cols);
-        box.right = std::max(box.right, i % cols + 1);
-    }
-    for (size_t i = 1; i < boxes.size(); ++i) {
-        auto [y, x, end_y, end_x] = boxes[i];
-        auto roi = nb::make_tuple(nb::slice(y, end_y), nb::slice(x, end_x));
-        auto component = b::as_c_array<bool>(api.np.attr("equal")(labels[roi], i));
-        auto hull = convex_image(api, component, true, 1e-10, true);
-        api.np.attr("logical_or")(out[roi], hull, out[roi]);
-    }
-    return out;
-}
-
-// Connectivity of the foreground after deleting the center of a 3x3x3
-// neighborhood. With one z-plane this is also the 2D eight-connectivity test.
-using Block = std::array<uint8_t, 27>;
-
-bool simple_point(Block block) {
-    block[13] = 0;
-    auto first = std::find(block.begin(), block.end(), uint8_t{1});
-    if (first == block.end())
-        return true;
-    std::array<int, 26> queue{};
-    queue[0] = int(first - block.begin());
-    *first = 0;
-    size_t end = 1;
-    for (size_t head = 0; head < end; ++head) {
-        const int p = queue[head], z = p / 9, y = p / 3 % 3, x = p % 3;
-        for (int k = std::max(0, z - 1); k <= std::min(2, z + 1); ++k)
-            for (int j = std::max(0, y - 1); j <= std::min(2, y + 1); ++j)
-                for (int i = std::max(0, x - 1); i <= std::min(2, x + 1); ++i) {
-                    const int q = 9 * k + 3 * j + i;
-                    if (block[q]) {
-                        block[q] = 0;
-                        queue[end++] = q;
-                    }
-                }
-    }
-    return std::none_of(block.begin(), block.end(), [](auto v) { return v != 0; });
-}
-
-// Euler change of removing one closed voxel. Count the faces, edges and
-// vertices that disappear with it because no neighboring voxel shares them.
-bool euler_invariant(const Block& b) {
-    int change = -1;
-    for (int d : {-9, 9, -3, 3, -1, 1})
-        change += !b[13 + d];
-    for (int a : {-1, 1})
-        for (int c : {-1, 1}) {
-            for (auto [u, v] : {std::pair{9 * a, 3 * c}, std::pair{9 * a, c}, std::pair{3 * a, c}})
-                change -= !(b[13 + u] || b[13 + v] || b[13 + u + v]);
-            for (int k : {-9, 9}) {
-                const int j = 3 * a, i = c;
-                change += !(b[13 + k] || b[13 + j] || b[13 + i] || b[13 + k + j] || b[13 + k + i] ||
-                            b[13 + j + i] || b[13 + k + j + i]);
-            }
-        }
-    return change == 0;
+    return api.core.attr("convex_hull_object_binary")(image, conn);
 }
 
 b::array skeletonize_lee(const b::array& image) {
     const auto shape = dimensions(image);
-    const auto planes = image.ndim() == 3 ? shape[0] : 1;
+    const auto planes = shape.size() == 3 ? shape[0] : 1;
     const auto rows = shape[shape.size() - 2], cols = shape.back();
-    auto padded = b::alloc_c_array<uint8_t>({planes + 2, rows + 2, cols + 2});
-    auto out = b::alloc_c_array<bool>(shape);
-    auto* work = padded.mutable_data();
-    const auto* input = static_cast<const uint8_t*>(image.data());
-    const auto pitch = cols + 2, plane = (rows + 2) * pitch;
-    const auto block_at = [&](Py_ssize_t p) {
-        Block block;
-        size_t n = 0;
-        for (int z = -1; z <= 1; ++z)
-            for (int y = -1; y <= 1; ++y)
-                for (int x = -1; x <= 1; ++x)
-                    block[n++] = work[p + z * plane + y * pitch + x];
-        return block;
-    };
-    nb::gil_scoped_release release;
-    std::fill_n(work, padded.size(), 0);
-    for (Py_ssize_t z = 0; z < planes; ++z)
-        for (Py_ssize_t y = 0; y < rows; ++y)
-            for (Py_ssize_t x = 0; x < cols; ++x)
-                work[(z + 1) * plane + (y + 1) * pitch + x + 1] = input[(z * rows + y) * cols + x] != 0;
-    const Py_ssize_t directions[]{-pitch, pitch, 1, -1, plane, -plane};
-    bool changed;
-    std::vector<Py_ssize_t> candidates;
-    do {
-        changed = false;
-        for (int d = 0; d < (planes == 1 ? 4 : 6); ++d) {
-            candidates.clear();
-            for (Py_ssize_t p = plane + pitch + 1; p < padded.size() - plane - pitch - 1; ++p) {
-                if (!work[p] || work[p + directions[d]])
-                    continue;
-                auto block = block_at(p);
-                if (std::count(block.begin(), block.end(), uint8_t{1}) != 2 && euler_invariant(block) &&
-                    simple_point(block))
-                    candidates.push_back(p);
-            }
-            for (auto p : candidates) {
-                if (simple_point(block_at(p))) {
-                    work[p] = 0;
-                    changed = true;
-                }
-            }
-        }
-    } while (changed);
-    for (Py_ssize_t z = 0; z < planes; ++z)
-        for (Py_ssize_t y = 0; y < rows; ++y)
-            std::copy_n(work + (z + 1) * plane + (y + 1) * pitch + 1, cols,
-                        out.mutable_data() + (z * rows + y) * cols);
-    return out;
-}
-
-// Pinned Zhang phase classes from the bounded SDK kernel in skeletonize.cpp,
-// with bits NW,N,NE,E,SE,S,SW,W (scikit-image's BSD-3-Clause table).
-constexpr std::array<uint8_t, 256> zhang_classes{
-    0, 0, 0, 1, 0, 0, 1, 3, 0, 0, 3, 1, 1, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 3, 0, 3, 3,
-    0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 3, 0, 2, 2,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 3, 0, 2, 0,
-    0, 0, 3, 1, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-    3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    2, 3, 1, 3, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    2, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 0, 1, 0, 0, 0, 0, 2, 2, 0, 0, 2, 0, 0, 0};
-
-uint8_t guo_hall_phase(unsigned code) {
-    // Rotate the clockwise Zhang code to Guo-Hall's counterclockwise E origin.
-    const auto bit = [&](int k) { return (code >> ((11 - k) % 8)) & 1u; };
-    unsigned transitions = 0, clockwise = 0, counterclockwise = 0;
-    for (int k = 0; k < 8; k += 2) {
-        transitions += !bit(k) && (bit(k + 1) || bit(k + 2));
-        clockwise += bit(k + 1) || bit(k + 2);
-        counterclockwise += bit(k + 1) || bit(k);
-    }
-    const auto pairs = std::min(clockwise, counterclockwise);
-    if (transitions != 1 || (pairs != 2 && pairs != 3))
-        return 0;
-    const int first = !((bit(1) || bit(2) || !bit(7)) && bit(0));
-    const int second = !((bit(5) || bit(6) || !bit(3)) && bit(4));
-    return first | (second << 1);
-}
-
-unsigned planar_code(const uint8_t* p, Py_ssize_t pitch) {
-    return p[-pitch - 1] | p[-pitch] << 1 | p[1 - pitch] << 2 | p[1] << 3 | p[pitch + 1] << 4 |
-           p[pitch] << 5 | p[pitch - 1] << 6 | p[-1] << 7;
-}
-
-b::array planar_padded(const b::array& image) {
-    auto rows = image.shape(0), cols = image.shape(1);
-    auto pixels = b::alloc_c_array<uint8_t>({rows + 2, cols + 2});
-    auto* p = pixels.mutable_data();
-    const auto* source = static_cast<const uint8_t*>(image.data());
-    std::fill_n(p, pixels.size(), 0);
-    for (Py_ssize_t y = 0; y < rows; ++y)
-        for (Py_ssize_t x = 0; x < cols; ++x)
-            p[(y + 1) * (cols + 2) + x + 1] = source[y * cols + x] != 0;
-    return pixels;
-}
-
-b::array unpad_planar(const b::array& padded) {
-    auto rows = padded.shape(0) - 2, cols = padded.shape(1) - 2;
-    auto out = b::alloc_c_array<bool>({rows, cols});
-    const auto* p = static_cast<const uint8_t*>(padded.data());
-    for (Py_ssize_t y = 0; y < rows; ++y)
-        std::copy_n(p + (y + 1) * (cols + 2) + 1, cols, out.mutable_data() + y * cols);
-    return out;
-}
-
-b::array planar_thin(const b::array& image, bool zhang, Py_ssize_t limit) {
-    static const auto guo_hall = [] {
-        std::array<uint8_t, 256> table{};
-        for (unsigned i = 0; i < 256; ++i)
-            table[i] = guo_hall_phase(i);
-        return table;
-    }();
-    auto padded = planar_padded(image);
-    const auto& table = zhang ? zhang_classes : guo_hall;
-    auto* state = static_cast<uint8_t*>(padded.mutable_data());
-    const auto pitch = padded.shape(1), size = padded.size();
-    {
-        nb::gil_scoped_release release;
-        std::vector<Py_ssize_t> remove;
-        for (Py_ssize_t iter = 0; !limit || iter < limit; ++iter) {
-            bool changed = false;
-            for (unsigned phase : {1u, 2u}) {
-                remove.clear();
-                for (Py_ssize_t i = pitch + 1; i < size - pitch - 1; ++i)
-                    if (state[i] && (table[planar_code(state + i, pitch)] & phase))
-                        remove.push_back(i);
-                for (auto i : remove)
-                    state[i] = 0;
-                changed |= !remove.empty();
-            }
-            if (!changed)
-                break;
+    const b::ValidatedView src(image, b::dtype::of<bool>(), "Lee input changed during allocation");
+    Shape padded = shape;
+    nb::list interior;
+    for (std::size_t d = 0; d < padded.size(); ++d) {
+        if (d == 0 && padded.size() == 3 && planes == 1) {
+            interior.append(nb::slice(0, 1));
+        } else {
+            if (padded[d] > PY_SSIZE_T_MAX - 2) throw nb::value_error("padded Lee extent overflows");
+            padded[d] += 2;
+            interior.append(nb::slice(1, -1, 1));
         }
     }
-    return unpad_planar(padded);
+    auto output = b::alloc_c_array<bool>(padded);
+    const b::ValidatedView dst(output, output.dtype(), "Lee output changed during allocation",
+                               {.writeable = true});
+    b::ValidatedView::with_gil_released<const std::uint8_t, std::uint8_t>([&](auto in, auto out) {
+        slimcv::detail::skeletonize_lee_padded(in.data(), planes, rows, cols, out);
+    }, src, dst);
+    return nb::cast<b::array>(output[nb::tuple(interior)]);
 }
 
-b::array medial_ordered(const b::array& fg, const b::array_t<double>& distance, nb::handle permutation) {
-    const auto priorities = b::as_c_array<int64_t>(permutation);
-    auto padded = planar_padded(fg);
-    auto* p = static_cast<uint8_t*>(padded.mutable_data());
-    const auto pitch = padded.shape(1);
-    struct Site {
-        double distance;
-        int corner;
-        int64_t priority;
-        Py_ssize_t index;
-    };
-    static const auto keep = [] {
-        std::array<bool, 256> table{};
-        constexpr int positions[]{9, 10, 11, 14, 17, 16, 15, 12};
-        for (unsigned code = 0; code < 256; ++code) {
-            Block block{};
-            for (int k = 0; k < 8; ++k)
-                block[positions[k]] = (code >> k) & 1;
-            table[code] = std::popcount(code) < 2 || !simple_point(block);
-        }
-        return table;
-    }();
-    {
-        nb::gil_scoped_release release;
-        std::vector<Site> sites;
-        sites.reserve(priorities.size());
-        for (Py_ssize_t i = 0; i < fg.size(); ++i) {
-            auto index = (i / fg.shape(1) + 1) * pitch + i % fg.shape(1) + 1;
-            if (p[index])
-                sites.push_back({distance.data()[i], 8 - std::popcount(planar_code(p + index, pitch)),
-                                 priorities.data()[sites.size()], index});
-        }
-        std::sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) {
-            return std::tie(a.distance, a.corner, a.priority) < std::tie(b.distance, b.corner, b.priority);
-        });
-        for (const auto& site : sites)
-            p[site.index] = keep[planar_code(p + site.index, pitch)];
+Py_ssize_t thinning_limit(nb::handle limit, Py_ssize_t pixels) {
+    if (limit.is_none()) return 0;
+    if (PyLong_Check(limit.ptr()) || PyArray_IsScalar(limit.ptr(), Integer)) {
+        // With no overflow exception PyNumber_AsSsize_t clips arbitrary Python
+        // integers. A nonempty changing iteration removes at least one pixel.
+        auto n = PyNumber_AsSsize_t(limit.ptr(), nullptr);
+        if (n == -1 && PyErr_Occurred()) throw nb::python_error();
+        return n;
     }
-    return unpad_planar(padded);
+    if (!truth(limit)) return 0;
+    auto n = nb::borrow<nb::object>(limit);
+    if (!(nb::int_(0) < n)) return -1;
+    Py_ssize_t lo = 1, hi = pixels;
+    while (lo < hi) {
+        auto mid = lo + (hi - lo) / 2;
+        if (nb::int_(mid) < n) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
 }
+
 nb::object medial_axis(Modules api, nb::handle value, nb::handle mask, bool return_distance, nb::handle rng) {
     auto image = b::as_c_array<bool>(checked(value));
     if (image.ndim() != 2)
         throw nb::value_error("medial_axis requires a two-dimensional image");
-    auto fg = b::copy_array<b::array>(image);
+    b::array fg = image;
+    nb::object outside = nb::none();
     if (!mask.is_none()) {
-        auto selected = b::as_c_array<bool>(checked(mask));
-        if (!b::shapes_equal(image, selected))
-            throw nb::value_error("mask and image shapes must match");
-        api.np.attr("logical_and")(image, selected, fg);
+        checked(mask);
+        outside = nb::steal<nb::object>(PyNumber_Invert(mask.ptr()));
+        if (!outside) throw nb::python_error();
+        fg = b::copy_array<b::array>(image);
+        fg[outside] = false;
     }
-    const size_t rows = image.shape(0), cols = image.shape(1), count = image.size();
+    const auto count = fg.size();
     auto distance = euclidean_distance(fg, {1., 1.}, false);
-    if (!count)
-        return return_distance ? nb::make_tuple(fg, distance) : nb::borrow<nb::object>(fg);
     auto foreground = nb::cast<size_t>(api.np.attr("count_nonzero")(fg));
-    auto perm = api.np.attr("random").attr("default_rng")(rng).attr("permutation")(foreground);
-    nb::object skeleton = rows <= 192 && cols <= 192
-                              ? api.core.attr("medial_axis_ordered")(fg, distance, perm)
-                              : medial_ordered(fg, distance, perm);
-    if (!mask.is_none()) {
-        auto outside = api.np.attr("logical_not")(mask);
-        skeleton[outside] = image[outside];
-    }
+    auto perm = b::as_c_array<std::int64_t>(api.np.attr("random").attr("default_rng")(rng).attr("permutation")(foreground));
+    nb::object skeleton = count ? api.core.attr("medial_axis_ordered")(fg, distance, perm)
+                                : nb::borrow<nb::object>(b::alloc_c_array<bool>(dimensions(fg)));
+    if (!mask.is_none()) skeleton[outside] = image[outside];
     return return_distance ? nb::make_tuple(skeleton, distance) : skeleton;
 }
 } // namespace
@@ -1752,15 +1650,10 @@ void bind_api_morphology(nb::module_& m) {
             auto image = b::as_c_array<bool>(checked(a));
             if (image.ndim() != 2)
                 throw nb::value_error("thin requires a 2D image");
-            auto count = n.is_none() ? 0 : integer(n);
-            if (count < 0 || !image.size())
-                return b::copy_array(image);
-            if (count <= 512) {
-                auto result = api.core.attr("thin_binary")(image, count);
-                if (!result.is_none())
-                    return result;
-            }
-            return planar_thin(image, false, count);
+            if (!image.size()) throw nb::value_error("The parameter `image` cannot be an empty array");
+            auto count = thinning_limit(n, image.size());
+            if (count < 0) return b::copy_array(image);
+            return api.core.attr("thin_binary")(image, count, true);
         },
         "image"_a, "max_num_iter"_a = nb::none());
     sub.def(
@@ -1777,8 +1670,7 @@ void bind_api_morphology(nb::module_& m) {
                 return b::copy_array(image);
             if (algorithm == "lee")
                 return skeletonize_lee(image);
-            auto result = api.core.attr("skeletonize_zhang")(image, method);
-            return result.is_none() ? planar_thin(image, true, 0) : result;
+            return api.core.attr("skeletonize_zhang")(image, method);
         },
         "image"_a, nb::kw_only(), "method"_a = nb::none());
     sub.def(

@@ -2,6 +2,7 @@
 #include "border_index.hpp"
 #include "slimcv/runtime.hpp"
 #include "execution.hpp"
+#include "numpy_pairwise.hpp"
 #include "separable_stencil.hpp"
 #include "simd.hpp"
 #include "uniform_filter.hpp"
@@ -11,8 +12,11 @@
 #include <xmmintrin.h>
 #endif
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 
@@ -45,9 +49,9 @@ public:
     ~MeanCapture(){if constexpr(Enabled)if(active_){if(std::fetestexcept(FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW))refused_->store(true);std::fesetenv(&saved_);}}
 };
 
-template<class T,bool Guard=false> void mean_axis(const T* input,T* output,std::size_t count,const std::vector<std::size_t>& shape,
+template<class T,bool Guard=false> void mean_axis(const T* input,T* output,std::size_t count,std::span<const std::size_t> shape,
     std::size_t axis,std::size_t window,GaussianBorder border,double cval,int workers,std::atomic<bool>* refused=nullptr) {
-    const auto pitch=strides(shape);const auto length=shape[axis],step=pitch[axis];
+    const auto [length,step]=detail::axis_layout(shape.data(),shape.size(),axis);
     if(window>std::size_t(std::numeric_limits<std::ptrdiff_t>::max())-length)throw std::overflow_error("adaptive window overflow");
     const auto padded=length+window-1,lines=count/length,groups=(lines+3)/4;
     std::vector<std::ptrdiff_t> mapping(padded);
@@ -200,17 +204,134 @@ template<class T> bool uniform_input(const T* input,std::size_t count) {
     return true;
 }
 template<class T> bool uniform(const void* input,void* output,std::size_t count,
-    const std::vector<std::size_t>& shape,std::size_t axis,std::size_t window,int workers) {
+    std::span<const std::size_t> shape,std::size_t axis,std::size_t window,int workers) {
     if(!uniform_environment()||!uniform_input(static_cast<const T*>(input),count))return false;
     std::atomic<bool> refused{false};
     mean_axis<T,true>(static_cast<const T*>(input),static_cast<T*>(output),count,shape,axis,window,
                       GaussianBorder::reflect,0.,count>=parallel_min?workers:1,&refused);
     return !refused.load();
 }
+
+// scikit-image 0.26.0 measure.blur_effect: convolve accumulates the six
+// nonzero taps in C order in double, then rounds to the image dtype *before*
+// the maximum with a NumPy float64 epsilon. A separable Sobel changes words.
+template<bool Vertical, class Sum, class T>
+inline Sum blur_edge(const T* top, std::size_t pitch) {
+    const auto* bottom = top + 2 * pitch;
+    double value = -.25 * top[0];
+    if constexpr (Vertical) {
+        value -= .5 * top[1];
+        value -= .25 * top[2];
+        value += .25 * bottom[0];
+        value += .5 * bottom[1];
+    } else {
+        const auto* middle = top + pitch;
+        value += .25 * top[2];
+        value -= .5 * middle[0];
+        value += .5 * middle[2];
+        value -= .25 * bottom[0];
+    }
+    value += .25 * bottom[2];
+    return std::max(Sum(std::numeric_limits<double>::epsilon()), Sum(std::abs(T(value))));
 }
+
+template<bool Vertical, class T, class Sum>
+std::array<Sum, 2> blur_block(const T* input, const T* filtered, std::size_t cols,
+                              std::size_t first, std::size_t count, Sum* terms) {
+    const auto width = cols - 3;
+    auto* delta = terms + count;
+    // The first stencil of the crop starts at (1, 1); no reflected Sobel
+    // samples or discarded border gradients are needed.
+    auto row = (first / width + 1) * cols + 1;
+    auto x = first % width;
+    for (std::size_t i = 0; i < count; row += cols, x = 0) {
+        const auto run = std::min(width - x, count - i);
+        const auto* src = input + row + x;
+        const auto* mean = filtered + row + x;
+        for (std::size_t j = 0; j < run; ++j) {
+            const Sum sharp = blur_edge<Vertical, Sum>(src + j, cols);
+            const Sum smooth = blur_edge<Vertical, Sum>(mean + j, cols);
+            terms[i + j] = sharp;
+            delta[i + j] = std::max(Sum(0), sharp - smooth);
+        }
+        i += run;
+    }
+    return {pairwise_sum<Sum>(count, [terms](auto i) { return terms[i]; }),
+            pairwise_sum<Sum>(count, [delta](auto i) { return delta[i]; })};
+}
+}
+
+template<class T, class Sum>
+bool blur_effect_2d(const T* input, std::size_t rows, std::size_t cols, std::size_t window,
+                    std::size_t block, Sum* scores) {
+    const auto count = checked_product(rows, cols);
+    if (window > 100000 || !uniform_environment() || !uniform_input(input, count)) return false;
+    const std::size_t shape[]{rows, cols};
+    const auto crop = (rows - 3) * (cols - 3);
+    const auto blocks = 1 + (crop - 1) / block;
+    const int workers = active_workers(count);
+    const int team = int(std::min(blocks, std::size_t(workers)));
+    // Reuse one typed mean plane for both axes. Only the current NumPy span
+    // of sharp and delta terms is live per worker, not two gradient images.
+    auto filtered = std::make_unique_for_overwrite<T[]>(count);
+    auto scratch = std::make_unique_for_overwrite<Sum[]>(2 * block * team);
+    auto partial = team > 1 ? std::make_unique_for_overwrite<std::array<Sum, 2>[]>(blocks) : nullptr;
+    std::atomic<bool> refused{false};
+    {
+        MeanCapture<true> caller(&refused);
+        if (!caller.ready()) return false;
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            mean_axis<T, true>(input, filtered.get(), count, shape, axis, window,
+                               GaussianBorder::reflect, 0., workers, &refused);
+            if (refused.load()) return false;
+            Sum m1 = 0, m2 = 0;
+            partition(blocks, team, [&](auto begin, auto end, auto worker) {
+                MeanCapture<true> capture(&refused);
+                if (!capture.ready()) return;
+                auto* terms = scratch.get() + worker * 2 * block;
+                for (auto k = begin; k < end; ++k) {
+                    const auto first = k * block, n = std::min(block, crop - first);
+                    const auto sums = axis == 0
+                        ? blur_block<true>(input, filtered.get(), cols, first, n, terms)
+                        : blur_block<false>(input, filtered.get(), cols, first, n, terms);
+                    if (team > 1) partial[k] = sums;
+                    else { m1 += sums[0]; m2 += sums[1]; }
+                }
+            });
+            if (refused.load()) return false;
+            // Keep the provider's order even if the team size changes.
+            if (team > 1) {
+                for (std::size_t k = 0; k < blocks; ++k) {
+                    m1 += partial[k][0];
+                    m2 += partial[k][1];
+                }
+            }
+            scores[axis] = std::abs(m1 - m2) / m1;
+        }
+    }
+    return !refused.load();
+}
+template bool blur_effect_2d(const float*, std::size_t, std::size_t, std::size_t, std::size_t, float*);
+template bool blur_effect_2d(const float*, std::size_t, std::size_t, std::size_t, std::size_t, double*);
+template bool blur_effect_2d(const double*, std::size_t, std::size_t, std::size_t, std::size_t, double*);
+
+template<class T>
+bool uniform_filter_axes_into(const T* input, T* output, T* scratch, std::size_t count,
+                              std::span<const std::size_t> shape, std::size_t window, int workers) {
+    if (window > 100000) return false;
+    return run_pass_chain(input, output, scratch, shape.size(),
+        [&](std::size_t axis, const T* src, T* dst) {
+            return uniform<T>(src, dst, count, shape, axis, window, workers);
+        });
+}
+template bool uniform_filter_axes_into(const float*, float*, float*, std::size_t,
+                                       std::span<const std::size_t>, std::size_t, int);
+template bool uniform_filter_axes_into(const double*, double*, double*, std::size_t,
+                                       std::span<const std::size_t>, std::size_t, int);
+
 bool uniform_filter1d_into(const void* input,void* output,PixelType type,
     const std::vector<std::size_t>& shape,std::size_t axis,std::size_t window,int workers) {
-    if(shape.empty()||shape.size()>3||axis>=shape.size()||!window)throw std::invalid_argument("uniform filter shape, axis or window invalid");
+    if(shape.empty()||shape.size()>4||axis>=shape.size()||!window)throw std::invalid_argument("uniform filter shape, axis or window invalid");
     if(workers<1||workers>1024)throw std::invalid_argument("uniform worker snapshot outside [1,1024]");
 #ifndef _OPENMP
     if(workers!=1)throw std::invalid_argument("this build has no OpenMP support");

@@ -19,6 +19,13 @@
 #include <span>
 #include <vector>
 
+namespace slimcv::graph_paths::detail {
+bool pixel_fill_integer(const Grid&, const Shape&, const void* indptr, std::ptrdiff_t* nodes,
+                        void* indices, void* data, const void* image, bool wide_indices,
+                        unsigned bytes, bool signed_values, const void* lengths,
+                        bool complex_lengths, bool long_precision);
+}
+
 namespace nb = nanobind;
 namespace graph = slimcv::graph_paths;
 namespace bindings = slimcv::bindings;
@@ -423,7 +430,7 @@ nb::object shortest(const slimcv::bindings::array& costs, nb::handle shape_obj, 
 }
 
 nb::object pixel(const graph::Grid& grid, const nb::object& mask, const nb::object& image,
-                 int index_bytes) {
+                 int index_bytes, const nb::object& lengths) {
     if (index_bytes != 4 && index_bytes != 8) {
         throw nb::value_error("invalid CSR index width");
     }
@@ -453,7 +460,17 @@ nb::object pixel(const graph::Grid& grid, const nb::object& mask, const nb::obje
     const Py_ssize_t indptr_len = node_len + 1;
     const auto idx_dtype = i64 ? bindings::dtype::of<std::int64_t>() : bindings::dtype::of<graph::Index>();
     const auto node_dtype = bindings::dtype::of<std::ptrdiff_t>();
-    const auto weight_dtype = bindings::dtype::of<double>();
+    auto weight_dtype = bindings::dtype::of<double>();
+    std::optional<bindings::ValidatedView> length_view;
+    if (!lengths.is_none()) {
+        if (!bindings::array::check_(lengths)) throw nb::value_error("expected typed move lengths");
+        const auto array = nb::borrow<bindings::array>(lengths);
+        check_flat_size(array, static_cast<Py_ssize_t>(grid.offsets().size()));
+        weight_dtype = array.dtype();
+        if (weight_dtype.num() != NPY_LONGDOUBLE && weight_dtype.num() != NPY_CDOUBLE &&
+            weight_dtype.num() != NPY_CLONGDOUBLE) throw nb::value_error("unsupported move lengths dtype");
+        length_view.emplace(array, weight_dtype, "invalid move length buffer");
+    }
     auto nodes = bindings::empty_c_array(node_dtype, &node_len, 1);
     auto indptr = bindings::empty_c_array(idx_dtype, &indptr_len, 1);
     check_flat_size(indptr, indptr_len);
@@ -478,17 +495,39 @@ nb::object pixel(const graph::Grid& grid, const nb::object& mask, const nb::obje
     const bindings::ValidatedView data_view(data, weight_dtype, flat_buffer_error, {.writeable = true});
 
     // NumPy allocation hooks can call Python, so inspect the image after allocating outputs.
-    const auto fill = [&]<class IndexT>(const bindings::ValidatedView* image_view, bool is_f32) {
+    const auto fill = [&]<class IndexT>(const bindings::ValidatedView* image_view) {
         const auto write = [&](auto nodes_out, auto offsets, auto cols, auto weights, auto... pixels) {
             return graph::pixel_fill(grid, ids, offsets.data(), nodes_out.data(),
                                      cols.data(), weights.data(), pixels.data()...);
         };
         if (!image_view) {
+            if (length_view) throw nb::value_error("typed move lengths require an integer image");
             bindings::ValidatedView::with_gil_released<std::ptrdiff_t, const IndexT, IndexT, double>(
                 write, nodes_view, indptr_view, indices_view, data_view);
             return true;
         }
-        if (is_f32) {
+        const auto dtype = image_view->dtype();
+        if (PyTypeNum_ISINTEGER(dtype.num())) {
+            const auto bytes = static_cast<unsigned>(dtype.itemsize());
+            const bool is_signed = dtype.kind() == 'i';
+            const bool complex_lengths = weight_dtype.kind() == 'c';
+            const bool long_precision = weight_dtype.num() != NPY_CDOUBLE;
+            const auto emit = [&](auto nodes_out, auto offsets, auto cols, auto weights, auto pixels, auto... lens) {
+                const void* move_lengths = nullptr;
+                ((move_lengths = lens.data()), ...);
+                return graph::detail::pixel_fill_integer(grid, ids, offsets.data(), nodes_out.data(),
+                    cols.data(), weights.data(), pixels.data(), i64, bytes, is_signed, move_lengths,
+                    complex_lengths, long_precision);
+            };
+            if (length_view)
+                return bindings::ValidatedView::with_gil_released<std::ptrdiff_t, const IndexT, IndexT,
+                    std::byte, const std::byte, const std::byte>(
+                        emit, nodes_view, indptr_view, indices_view, data_view, *image_view, *length_view);
+            return bindings::ValidatedView::with_gil_released<std::ptrdiff_t, const IndexT, IndexT, double, const std::byte>(
+                emit, nodes_view, indptr_view, indices_view, data_view, *image_view);
+        }
+        if (length_view) throw nb::value_error("typed move lengths require an integer image");
+        if (dtype.num() == NPY_FLOAT) {
             return bindings::ValidatedView::with_gil_released<std::ptrdiff_t, const IndexT, IndexT, double, const float>(
                 write, nodes_view, indptr_view, indices_view, data_view, *image_view);
         }
@@ -497,22 +536,22 @@ nb::object pixel(const graph::Grid& grid, const nb::object& mask, const nb::obje
     };
     bool supported;
     if (image.is_none()) {
-        supported = i64 ? fill.template operator()<std::int64_t>(nullptr, false)
-                         : fill.template operator()<graph::Index>(nullptr, false);
+        supported = i64 ? fill.template operator()<std::int64_t>(nullptr)
+                        : fill.template operator()<graph::Index>(nullptr);
     } else {
-        constexpr auto image_error = "expected contiguous float32 or float64 pixel values";
+        constexpr auto image_error = "expected contiguous integer, float32 or float64 pixel values";
         if (!bindings::array::check_(image)) throw nb::value_error(image_error);
         const auto values = nb::borrow<bindings::array>(image);
         const auto dtype = values.dtype();
-        const bool is_f32 = dtype.num() == bindings::dtype::of<float>().num();
-        if (!bindings::is_c_contiguous(values) || (!is_f32 && dtype.num() != weight_dtype.num())) {
+        if (!bindings::is_c_contiguous(values) ||
+            (!PyTypeNum_ISINTEGER(dtype.num()) && dtype.num() != NPY_FLOAT && dtype.num() != NPY_DOUBLE)) {
             throw nb::value_error(image_error);
         }
         check_flat_size(values, grid.size());
-        if (bindings::has_metadata(dtype)) return nb::none();
+        if (!PyTypeNum_ISINTEGER(dtype.num()) && bindings::has_metadata(dtype)) return nb::none();
         const bindings::ValidatedView image_view(values, dtype, flat_buffer_error);
-        supported = i64 ? fill.template operator()<std::int64_t>(&image_view, is_f32)
-                         : fill.template operator()<graph::Index>(&image_view, is_f32);
+        supported = i64 ? fill.template operator()<std::int64_t>(&image_view)
+                        : fill.template operator()<graph::Index>(&image_view);
     }
     if (!supported) return nb::none();
     return nb::make_tuple(std::move(nodes), std::move(indptr), std::move(indices), std::move(data));
@@ -554,7 +593,7 @@ void bind_graph_paths(nb::module_& module) {
                nb::arg("row_major") = false, nb::arg("scan_costs") = true);
     module.def("graph_paths_pixel", &pixel, nb::arg("grid"), nb::arg("mask"),
                nb::arg("image") = nb::none(),
-               nb::arg("index_bytes") = static_cast<int>(sizeof(graph::Index)));
+               nb::arg("index_bytes") = static_cast<int>(sizeof(graph::Index)), nb::arg("lengths") = nb::none());
 }
 
 #ifdef SLIMCV_GRAPH_PATHS_PRIVATE_MODULE

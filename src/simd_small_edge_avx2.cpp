@@ -1,5 +1,6 @@
 #include "simd.hpp"
 #include "simd_small_edge_avx2.hpp"
+#include "slimcv/image.hpp"
 #include <algorithm>
 #include <immintrin.h>
 #include <cmath>
@@ -199,28 +200,70 @@ inline Output sobel_scalar_pixel(const Input* top, const Input* mid, const Input
     }
 }
 
-inline void sobel_f32_vec(const float* top, const float* mid, const float* bot,
-                          float* dst, std::size_t x,
-                          __m256 q, __m256 half, __m256 divisor) {
-    const auto tl = _mm256_loadu_ps(top + x - 1);
-    const auto tc = _mm256_loadu_ps(top + x);
-    const auto tr = _mm256_loadu_ps(top + x + 1);
-    const auto ml = _mm256_loadu_ps(mid + x - 1);
-    const auto mr = _mm256_loadu_ps(mid + x + 1);
-    const auto bl = _mm256_loadu_ps(bot + x - 1);
-    const auto bc = _mm256_loadu_ps(bot + x);
-    const auto br = _mm256_loadu_ps(bot + x + 1);
+struct GradientRow { __m256 l, c, r; };
+struct GradientWeights { __m256 outer, center, divisor; };
 
+inline __m256 gradient_f32(const GradientRow& t, const GradientRow& m, const GradientRow& b,
+                           const GradientWeights& k) {
     const auto dx = _mm256_add_ps(
-        _mm256_add_ps(_mm256_mul_ps(_mm256_sub_ps(tr, tl), q),
-                      _mm256_mul_ps(_mm256_sub_ps(mr, ml), half)),
-        _mm256_mul_ps(_mm256_sub_ps(br, bl), q));
+        _mm256_add_ps(_mm256_mul_ps(_mm256_sub_ps(t.r, t.l), k.outer),
+                      _mm256_mul_ps(_mm256_sub_ps(m.r, m.l), k.center)),
+        _mm256_mul_ps(_mm256_sub_ps(b.r, b.l), k.outer));
     const auto dy = _mm256_add_ps(
-        _mm256_add_ps(_mm256_mul_ps(_mm256_sub_ps(bl, tl), q),
-                      _mm256_mul_ps(_mm256_sub_ps(bc, tc), half)),
-        _mm256_mul_ps(_mm256_sub_ps(br, tr), q));
+        _mm256_add_ps(_mm256_mul_ps(_mm256_sub_ps(b.l, t.l), k.outer),
+                      _mm256_mul_ps(_mm256_sub_ps(b.c, t.c), k.center)),
+        _mm256_mul_ps(_mm256_sub_ps(b.r, t.r), k.outer));
     const auto mag2 = _mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy));
-    _mm256_storeu_ps(dst + x, _mm256_div_ps(_mm256_sqrt_ps(mag2), divisor));
+    return _mm256_div_ps(_mm256_sqrt_ps(mag2), k.divisor);
+}
+
+inline GradientRow interior_row(const float* p) {
+    return {_mm256_loadu_ps(p - 1), _mm256_loadu_ps(p), _mm256_loadu_ps(p + 1)};
+}
+
+inline void sobel_f32_vec(const float* top, const float* mid, const float* bot,
+                          float* dst, std::size_t x, __m256 q, __m256 half, __m256 divisor) {
+    _mm256_storeu_ps(dst + x, gradient_f32(interior_row(top + x), interior_row(mid + x),
+                                          interior_row(bot + x), {q, half, divisor}));
+}
+
+// Slide down eight columns so each row's reflected neighbors are formed just once.
+enum class Strip { first, interior, last, whole, partial };
+
+template<Strip strip>
+__m256 gradient_strip(const float* src, float* dst, std::size_t h, std::size_t w,
+                      const GradientWeights& k) {
+    constexpr bool partial = strip == Strip::partial;
+    constexpr bool first = strip == Strip::first || strip == Strip::whole || partial;
+    constexpr bool last = strip == Strip::last || strip == Strip::whole || partial;
+    auto left = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
+    auto right = _mm256_setr_epi32(1, 2, 3, 4, 5, 6, 7, 7);
+    const auto lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const auto active = _mm256_cmpgt_epi32(_mm256_set1_epi32(int(w)), lanes);
+    if constexpr (partial) {
+        // Clamp the last active neighbor and keep all three inactive taps zero.
+        left = _mm256_blendv_epi8(lanes, left, active);
+        right = _mm256_blendv_epi8(lanes, right, _mm256_cmpgt_epi32(_mm256_set1_epi32(int(w)-1), lanes));
+    }
+    const auto sample = [&](const float* p) -> GradientRow {
+        if constexpr (strip == Strip::interior) return interior_row(p);
+        const auto c = partial ? _mm256_maskload_ps(p, active) : _mm256_loadu_ps(p);
+        return {first ? _mm256_permutevar8x32_ps(c, left) : _mm256_loadu_ps(p - 1), c,
+                last ? _mm256_permutevar8x32_ps(c, right) : _mm256_loadu_ps(p + 1)};
+    };
+
+    auto mid = sample(src), top = mid;
+    auto unordered = _mm256_setzero_ps();
+    for (std::size_t y = 0; y < h; ++y) {
+        const auto bot = y + 1 < h ? sample(src + (y + 1) * w) : mid;
+        unordered = _mm256_or_ps(unordered, _mm256_cmp_ps(mid.c, mid.c, _CMP_UNORD_Q));
+        const auto value = gradient_f32(top, mid, bot, k);
+        if constexpr (partial) _mm256_maskstore_ps(dst + y * w, active, value);
+        else _mm256_storeu_ps(dst + y * w, value);
+        top = mid;
+        mid = bot;
+    }
+    return unordered;
 }
 
 inline void sobel_f64_vec(const double* top, const double* mid, const double* bot,
@@ -352,4 +395,36 @@ void sobel_2d_avx2(const std::uint8_t* image, double* output,
         }
     }
 }
+} // namespace slimcv::simd
+
+namespace slimcv::detail {
+bool dense_gradient_2d(const float* src, float* result, std::size_t h, std::size_t w, EdgeFilter filter) {
+    if (!h || !w) return false;
+    float outer, center;
+    switch (filter) {
+        case EdgeFilter::sobel: outer = 0.25f; center = 0.5f; break;
+        case EdgeFilter::prewitt: outer = center = float(1.0 / 3.0); break;
+        case EdgeFilter::scharr: outer = 3.0f / 16.0f; center = 10.0f / 16.0f; break;
+        default: return false;
+    }
+    const simd::GradientWeights k{_mm256_set1_ps(outer), _mm256_set1_ps(center),
+                                  _mm256_set1_ps(float(std::sqrt(2.0)))};
+    using simd::Strip;
+    using simd::gradient_strip;
+    __m256 unordered;
+    if (w == 8) unordered = gradient_strip<Strip::whole>(src, result, h, w, k);
+    else if (w < 8) unordered = gradient_strip<Strip::partial>(src, result, h, w, k);
+    else {
+        unordered = gradient_strip<Strip::first>(src, result, h, w, k);
+        for (std::size_t x = 8; x < w - 8; x += 8)
+            unordered = _mm256_or_ps(unordered, gradient_strip<Strip::interior>(src + x, result + x, h, w, k));
+        // Overlap the previous strip rather than read past the right edge.
+        const auto x = w - 8;
+        unordered = _mm256_or_ps(unordered, gradient_strip<Strip::last>(src + x, result + x, h, w, k));
+    }
+    // Scalar borders and vector interiors can select different NaN payloads.
+    // Check the samples already in registers, not a separate scan of the plane.
+    if (_mm256_movemask_ps(unordered)) gradient_into(src, result, h, w, filter);
+    return true;
 }
+} // namespace slimcv::detail

@@ -208,8 +208,8 @@ void guard_controls() {
     for(int fault=0;fault<24;++fault) {
         Arena<float> a(std::vector<float>(20,.25f),MaxTreeType::f32,MaxTreeOperation::area_opening,2,{{4,5,1}});
         auto image=a.input;auto params=a.params;auto w=a.workspace();auto out=a.output();auto provided=a.supplied(false);
-        if(fault==0)image.rank=1;
-        if(fault==1)image.shape[0]=2;
+        if(fault==0)image.rank=0;
+        if(fault==1)image.shape[0]=0;
         if(fault==2)image.shape[0]=std::size_t(std::numeric_limits<std::int32_t>::max())+1;
         if(fault==3)--image.elements;
         if(fault==4)image.type=MaxTreeType(99);
@@ -278,6 +278,30 @@ void guard_controls() {
     require(max_tree_ineligibility(a.input,a.params,a.workspace(),a.output())!=nullptr,"FTZ/DAZ accepted");
     require(_mm_getcsr()==(csr|(1u<<15)|(1u<<6)),"guard altered MXCSR");_mm_setcsr(csr);
 #endif
+}
+void spatial_tree_controls() {
+    context="spatial-shape-overloads";
+    std::vector<std::uint8_t> pixels{0,4,4,1,3,0};
+    Arena<std::uint8_t> line(pixels,MaxTreeType::u8,MaxTreeOperation::diameter_opening,1,{{6,0,0}},1,2);
+    max_tree_into(line.input,line.params,line.workspace(),line.output());
+    require(line.parent==std::vector<std::int64_t>{0,3,1,0,3,0},"1D canonical parents");
+    require(line.out==std::vector<std::uint8_t>{0,4,4,1,1,0},"1D diameter across plateau");
+    const std::array<std::size_t,4> shape{{2,2,2,2}};
+    pixels.assign(16,0);pixels[0]=pixels[15]=9;
+    Arena<std::uint8_t> grid(pixels,MaxTreeType::u8,MaxTreeOperation::diameter_opening,4,{},4,2);
+    MaxTreeImageND image{grid.image.data(),MaxTreeType::u8,pixels.size(),shape};
+    max_tree_into(image,grid.params,grid.workspace(),grid.output());
+    require(grid.out==pixels && grid.parent[15]==0 && grid.parent[0]==1,"4D diagonal connection");
+    grid.params.connectivity=3;
+    max_tree_into(image,grid.params,grid.workspace(),grid.output());
+    require(grid.out==std::vector<std::uint8_t>(16,0) && grid.parent[15]==1,"4D disconnected corners");
+    auto work=grid.workspace();
+    --work.maximum_coordinates.elements;
+    require(max_tree_ineligibility(image,grid.params,work,grid.output())!=nullptr,"4D coordinate span length");
+    const std::array<std::size_t,4> huge{{2,2,50000,50000}};
+    image.shape=huge;image.elements=std::size_t(4)*50000*50000;
+    require(max_tree_ineligibility(image,grid.params,grid.workspace(),grid.output())!=nullptr,"4D stride overflow");
+    require(max_tree_ineligibility(grid.input,grid.params,grid.workspace(),grid.output())!=nullptr,"fixed descriptor rank overflow");
 }
 void large_team(int workers) {
     context="large-independent-team";
@@ -451,7 +475,7 @@ int main(int argc,char** argv) {
             exact_key_controls<std::int64_t>(MaxTreeType::i64,false);
             exact_key_controls<std::int64_t>(MaxTreeType::i64,true);
             exact_float_keys<float>(MaxTreeType::f32);exact_float_keys<double>(MaxTreeType::f64);
-            guard_controls();large_team(workers);
+            guard_controls();spatial_tree_controls();large_team(workers);
             integer_sort_controls<std::uint8_t>(MaxTreeType::u8,workers);
             integer_sort_controls<std::uint16_t>(MaxTreeType::u16,workers);
         }

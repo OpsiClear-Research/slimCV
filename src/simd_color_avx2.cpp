@@ -92,7 +92,7 @@ void pack(double* p, __m256d r, __m256d g, __m256d b) {
         _mm256_permute4x64_pd(r,_MM_SHUFFLE(0,0,3,0)),2),_mm256_permute4x64_pd(g,_MM_SHUFFLE(0,3,0,0)),4));
 }
 __m256d power(__m256d x, double exponent) {
-    return math::exp4(_mm256_mul_pd(math::log2_4(x),_mm256_set1_pd(exponent*0.69314718055994530942)));
+    return math::exp2_4(_mm256_mul_pd(math::log2_4(x),_mm256_set1_pd(exponent)));
 }
 __m256 power(__m256 x, float exponent) {
     const auto low = _mm256_cvtpd_ps(power(_mm256_cvtps_pd(_mm256_castps256_ps128(x)),double(exponent)));
@@ -102,8 +102,11 @@ __m256 power(__m256 x, float exponent) {
 template<class T> typename Vector<T>::R decode(typename Vector<T>::R x) {
     using V = Vector<T>;
     const auto mask = V::gt(x,V::set(T(0.04045)));
+    const int bits = V::bits(mask);
+    constexpr int all_lanes = (1 << int(V::lanes)) - 1;
+    if (bits == all_lanes) return power(V::div(V::add(x,V::set(T(0.055))),V::set(T(1.055))),T(2.4));
     const auto linear=V::div(x,V::set(T(12.92)));
-    if (!V::bits(mask)) return linear;
+    if (!bits) return linear;
     const auto adjusted = V::choose(V::set(1),V::div(V::add(x,V::set(T(0.055))),V::set(T(1.055))),mask);
     return V::choose(linear,power(adjusted,T(2.4)),mask);
 }
@@ -202,9 +205,9 @@ template<class Input> std::size_t run(const Input* p, detail::ColorOutput<Input>
             double converted[12];
             for (int j = 0; j < 12; ++j) {
                 if constexpr (std::is_same_v<Input,bool>) converted[j] = reinterpret_cast<const unsigned char*>(p+3*i)[j] != 0;
+                else if constexpr (std::is_same_v<Input,std::uint8_t>)
+                    converted[j] = lookup ? lookup[p[3*i+j]] : detail::color_value(p[3*i+j],j%3,spec.input_offset);
                 else converted[j] = detail::color_value(p[3*i+j],j%3,spec.input_offset);
-                if constexpr (std::is_same_v<Input,std::uint8_t>)
-                    if (lookup) converted[j] = lookup[p[3*i+j]];
             }
             unpack(converted,r,g,b);
         }
@@ -243,14 +246,16 @@ bool all_finite(__m256d x) { return _mm256_movemask_pd(_mm256_cmp_pd(Vector<doub
 int mask_bits(__m256 x) { return _mm256_movemask_ps(x); }
 int mask_bits(__m256d x) { return _mm256_movemask_pd(x); }
 __m256 bytes_mod6(__m256 x) {
-    auto ints = _mm256_and_si256(_mm256_cvttps_epi32(x),_mm256_set1_epi32(255));
-    const auto bytes = _mm256_cvtepi32_ps(ints);
-    return _mm256_sub_ps(bytes,_mm256_mul_ps(_mm256_floor_ps(_mm256_div_ps(bytes,_mm256_set1_ps(6))),_mm256_set1_ps(6)));
+    const auto u = _mm256_and_si256(_mm256_cvttps_epi32(x),_mm256_set1_epi32(255));
+    const auto q = _mm256_srli_epi16(_mm256_mullo_epi16(u,_mm256_set1_epi32(171)),10);
+    const auto q6 = _mm256_add_epi32(_mm256_slli_epi32(q,2),_mm256_slli_epi32(q,1));
+    return _mm256_cvtepi32_ps(_mm256_sub_epi32(u,q6));
 }
 __m256d bytes_mod6(__m256d x) {
-    const auto ints = _mm_and_si128(_mm256_cvttpd_epi32(x),_mm_set1_epi32(255));
-    const auto bytes = _mm256_cvtepi32_pd(ints);
-    return _mm256_sub_pd(bytes,_mm256_mul_pd(_mm256_floor_pd(_mm256_div_pd(bytes,_mm256_set1_pd(6))),_mm256_set1_pd(6)));
+    const auto u = _mm_and_si128(_mm256_cvttpd_epi32(x),_mm_set1_epi32(255));
+    const auto q = _mm_srli_epi16(_mm_mullo_epi16(u,_mm_set1_epi32(171)),10);
+    const auto q6 = _mm_add_epi32(_mm_slli_epi32(q,2),_mm_slli_epi32(q,1));
+    return _mm256_cvtepi32_pd(_mm_sub_epi32(u,q6));
 }
 __m256d cube_root(__m256d x) {
     if (mask_bits(_mm256_cmp_pd(x,_mm256_set1_pd(1e8),_CMP_GT_OQ))) {
@@ -314,7 +319,8 @@ void sincos4(__m256d h, __m256d& sine, __m256d& cosine) {
     const auto k = _mm256_round_pd(V::mul(h,V::set(2/detail::pi)),_MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
     auto r = V::sub(h,V::mul(k,V::set(1.57079632673412561417)));
     r = V::sub(r,V::mul(k,V::set(6.07710050650619224932e-11)));
-    if (!all_finite(h) || mask_bits(V::gt(V::absolute(h),V::set(1e6))) || mask_bits(V::gt(V::set(1e-8),V::absolute(r)))) {
+    const auto cancel = _mm256_andnot_pd(V::eq(k,V::set(0)),V::gt(V::set(1e-8),V::absolute(r)));
+    if (!all_finite(h) || mask_bits(V::gt(V::absolute(h),V::set(1e6))) || mask_bits(cancel)) {
         double v[4], s[4], c[4]; _mm256_storeu_pd(v,h);
         for (int j = 0; j < 4; ++j) { s[j] = std::sin(v[j]); c[j] = std::cos(v[j]); }
         sine = _mm256_loadu_pd(s); cosine = _mm256_loadu_pd(c); return;
@@ -422,8 +428,9 @@ template<class Input> std::size_t run_perceptual(const Input* p, detail::ColorOu
             for (int j=0;j<12;++j) {
                 const auto offset=std::ptrdiff_t(j/3)*pixels+std::ptrdiff_t(j%3)*channels;
                 if constexpr (std::is_same_v<Input,bool>) block[j]=reinterpret_cast<const unsigned char*>(start)[offset] != 0;
+                else if constexpr (std::is_same_v<Input,std::uint8_t>)
+                    block[j]=lut ? lut[start[offset]] : detail::color_value(start[offset],0,false);
                 else block[j]=detail::color_value(start[offset],0,false);
-                if constexpr (std::is_same_v<Input,std::uint8_t>) if (lut) block[j]=lut[start[offset]];
             }
             unpack(block,x,y,z);
         }
@@ -487,9 +494,10 @@ template<class Input> std::size_t run_perceptual(const Input* p, detail::ColorOu
             luminance=V::mul(luminance,V::set(T(spec.white[1])));
             const auto denominator=V::add(V::mul(V::set(13),light),V::set(std::numeric_limits<T>::epsilon()));
             const auto a=V::add(V::set(T(spec.uv[0])),V::div(y,denominator)),b=V::add(V::set(T(spec.uv[1])),V::div(z,denominator));
-            const auto c=V::mul(V::mul(V::set(3),luminance),V::sub(V::mul(V::set(5),b),V::set(3)));
-            z=V::div(V::sub(V::mul(V::sub(a,V::set(4)),c),V::mul(V::mul(V::mul(V::set(15),a),b),luminance)),V::mul(V::set(12),b));
-            x=V::negate(V::add(V::div(c,b),V::mul(V::set(3),z))); y=luminance;
+            const auto s=V::div(V::mul(V::set(T(0.25)),luminance),b);
+            x=V::mul(V::mul(V::set(9),a),s);
+            z=V::mul(V::sub(V::sub(V::set(12),V::mul(V::set(3),a)),V::mul(V::set(20),b)),s);
+            y=luminance;
             if (op==Op::luv2rgb) {
                 const auto a0=x,b0=y,c0=z;
                 x=encode<T>(V::add(V::add(V::mul(a0,weights[0]),V::mul(b0,weights[1])),V::mul(c0,weights[2])));
@@ -626,8 +634,7 @@ template<class T,class Input> void distance_load_other(const void* source,std::p
             else values[c]=_mm256_cvtepi32_pd(ints);
         }
         return;
-    }
-    if constexpr(std::is_same_v<T,double> && std::is_same_v<Input,float>) {
+    } else if constexpr(std::is_same_v<T,double> && std::is_same_v<Input,float>) {
         const auto* p=static_cast<const float*>(source);
         const int s=static_cast<int>(pixels);
         for(int c=0;c<3;++c) {
@@ -637,12 +644,13 @@ template<class T,class Input> void distance_load_other(const void* source,std::p
             values[c]=_mm256_cvtps_pd(lanes);
         }
         return;
-    }
-    for(int c=0;c<3;++c) {
-        T lanes[V::lanes];
-        for(std::size_t j=0;j<V::lanes;++j)
-            lanes[j]=detail::distance_read<T,Input>(source,std::ptrdiff_t(j)*pixels+c*channels);
-        values[c]=V::load(lanes);
+    } else {
+        for(int c=0;c<3;++c) {
+            T lanes[V::lanes];
+            for(std::size_t j=0;j<V::lanes;++j)
+                lanes[j]=detail::distance_read<T,Input>(source,std::ptrdiff_t(j)*pixels+c*channels);
+            values[c]=V::load(lanes);
+        }
     }
 }
 template<class T> void distance_load(const void* source,PixelType type,std::ptrdiff_t pixels,std::ptrdiff_t channels,
@@ -726,38 +734,24 @@ bool distance_fma_available() {
     }();
     return available;
 }
-template<class T,bool Svml=false> struct VectorDistanceMath {
+template<class T,bool Svml=false> struct VectorDistanceMath;
+template<bool Svml> struct VectorDistanceMath<double,Svml> {
     using R=__m256d;
     using Wide=VectorDistanceMath<double,Svml>;
-    static R round(R x){if constexpr(std::is_same_v<T,float>) return _mm256_cvtps_pd(_mm256_cvtpd_ps(x));else return x;}
-    static R c(double x){return _mm256_set1_pd(T(x));}
-    static R add(R a,R b){
-        if constexpr(std::is_same_v<T,float>) return _mm256_cvtps_pd(_mm_add_ps(_mm256_cvtpd_ps(a),_mm256_cvtpd_ps(b)));
-        else return _mm256_add_pd(a,b);
-    }
-    static R sub(R a,R b){
-        if constexpr(std::is_same_v<T,float>) return _mm256_cvtps_pd(_mm_sub_ps(_mm256_cvtpd_ps(a),_mm256_cvtpd_ps(b)));
-        else return _mm256_sub_pd(a,b);
-    }
-    static R mul(R a,R b){
-        if constexpr(std::is_same_v<T,float>) return _mm256_cvtps_pd(_mm_mul_ps(_mm256_cvtpd_ps(a),_mm256_cvtpd_ps(b)));
-        else return _mm256_mul_pd(a,b);
-    }
-    static R div(R a,R b){
-        if constexpr(std::is_same_v<T,float>) return _mm256_cvtps_pd(_mm_div_ps(_mm256_cvtpd_ps(a),_mm256_cvtpd_ps(b)));
-        else return _mm256_div_pd(a,b);
-    }
+    static R round(R x){return x;}
+    static R c(double x){return _mm256_set1_pd(x);}
+    static R add(R a,R b){return _mm256_add_pd(a,b);}
+    static R sub(R a,R b){return _mm256_sub_pd(a,b);}
+    static R mul(R a,R b){return _mm256_mul_pd(a,b);}
+    static R div(R a,R b){return _mm256_div_pd(a,b);}
     static R square(R x){return mul(x,x);}
-    static R sqrt(R x){
-        if constexpr(std::is_same_v<T,float>) return _mm256_cvtps_pd(_mm_sqrt_ps(_mm256_cvtpd_ps(x)));
-        else return _mm256_sqrt_pd(x);
-    }
+    static R sqrt(R x){return _mm256_sqrt_pd(x);}
     static R power(R x,int n){
         const auto x2=_mm256_mul_pd(x,x),x4=_mm256_mul_pd(x2,x2);
-        return round(n==4 ? x4 : _mm256_mul_pd(_mm256_mul_pd(x4,x2),x));
+        return n==4 ? x4 : _mm256_mul_pd(_mm256_mul_pd(x4,x2),x);
     }
     static R abs(R x){return _mm256_andnot_pd(_mm256_set1_pd(-0.),x);}
-    static R degrees(R x){return mul(x,c(T(180)/T(detail::distance_pi)));}
+    static R degrees(R x){return mul(x,c(180.0/detail::distance_pi));}
     static R lt(R a,R b){return _mm256_cmp_pd(a,b,_CMP_LT_OQ);}
     static R gt(R a,R b){return _mm256_cmp_pd(a,b,_CMP_GT_OQ);}
     static R eq(R a,R b){return _mm256_cmp_pd(a,b,_CMP_EQ_OQ);}
@@ -771,39 +765,148 @@ template<class T,bool Svml=false> struct VectorDistanceMath {
         if(!all_finite(a) || !all_finite(b) || mask_bits(gt(high,_mm256_set1_pd(1e150))) ||
            mask_bits(both(gt(high,c(0)),lt(high,_mm256_set1_pd(1e-150))))) {
             double x[4],y[4]; _mm256_storeu_pd(x,a); _mm256_storeu_pd(y,b);
-            for(int j=0;j<4;++j) x[j]=std::hypot(T(x[j]),T(y[j]));
+            for(int j=0;j<4;++j) x[j]=std::hypot(x[j],y[j]);
             return _mm256_loadu_pd(x);
         }
         const auto ratio=_mm256_div_pd(low,choose(high,_mm256_set1_pd(1),eq(high,_mm256_setzero_pd())));
-        return round(_mm256_mul_pd(high,_mm256_sqrt_pd(_mm256_add_pd(_mm256_set1_pd(1),_mm256_mul_pd(ratio,ratio)))));
+        return _mm256_mul_pd(high,_mm256_sqrt_pd(_mm256_add_pd(_mm256_set1_pd(1),_mm256_mul_pd(ratio,ratio))));
     }
     static R angle(R a,R b,bool =false){
-        // Preserve the float atan2 rounding before the double 2*pi in-place add.
         double x[4],y[4]; _mm256_storeu_pd(x,a); _mm256_storeu_pd(y,b);
-        if constexpr(Svml && std::is_same_v<T,double>) {
+        if constexpr(Svml) {
             if(distance_fma_available())distance_svml_angles(x,y,x);
             else for(int j=0;j<4;++j){const auto h=detail::svml_atan2(y[j],x[j]);x[j]=h+(h<0?2*detail::distance_pi:0);}
-        } else for(int j=0;j<4;++j) {const auto h=std::atan2(T(y[j]),T(x[j]));x[j]=T(double(h)+(h<0?2*detail::distance_pi:0));}
+        } else for(int j=0;j<4;++j) {const auto h=std::atan2(y[j],x[j]);x[j]=h+(h<0?2*detail::distance_pi:0);}
         return _mm256_loadu_pd(x);
     }
-    static R sin(R x){R s,c; sincos4(x,s,c);return round(s);}
-    static R cos(R x){R s,c; sincos4(x,s,c);return round(c);}
-    static R exp(R x){return round(math::exp4(x));}
+    static R sin(R x){R s,c; sincos4(x,s,c);return s;}
+    static R cos(R x){R s,c; sincos4(x,s,c);return c;}
+    static void sincos(R x,R& s,R& c){sincos4(x,s,c);}
+    static R exp(R x){return math::exp4(x);}
     static R hue_squared(R a,R b,R x,R y){
-        // This cancellation-sensitive stage deliberately uses libm hypot in
-        // double, as the upstream implementation does, even for float32 Lab.
         double aa[4],bb[4],xx[4],yy[4],ca[4],cb[4];
         _mm256_storeu_pd(aa,a);_mm256_storeu_pd(bb,b);_mm256_storeu_pd(xx,x);_mm256_storeu_pd(yy,y);
         for(int j=0;j<4;++j){ca[j]=std::hypot(aa[j],bb[j]);cb[j]=std::hypot(xx[j],yy[j]);}
-        return round(_mm256_mul_pd(_mm256_set1_pd(2),_mm256_sub_pd(_mm256_mul_pd(_mm256_loadu_pd(ca),_mm256_loadu_pd(cb)),
-            _mm256_add_pd(_mm256_mul_pd(a,x),_mm256_mul_pd(b,y)))));
+        return _mm256_mul_pd(_mm256_set1_pd(2),_mm256_sub_pd(_mm256_mul_pd(_mm256_loadu_pd(ca),_mm256_loadu_pd(cb)),
+            _mm256_add_pd(_mm256_mul_pd(a,x),_mm256_mul_pd(b,y))));
     }
     static R hue_squared_prepared(R a,R b,R x,R y,R second_chroma){
         double aa[4],bb[4],ca[4];
         _mm256_storeu_pd(aa,a);_mm256_storeu_pd(bb,b);
         for(int j=0;j<4;++j)ca[j]=std::hypot(aa[j],bb[j]);
-        return round(_mm256_mul_pd(_mm256_set1_pd(2),_mm256_sub_pd(_mm256_mul_pd(_mm256_loadu_pd(ca),second_chroma),
-            _mm256_add_pd(_mm256_mul_pd(a,x),_mm256_mul_pd(b,y)))));
+        return _mm256_mul_pd(_mm256_set1_pd(2),_mm256_sub_pd(_mm256_mul_pd(_mm256_loadu_pd(ca),second_chroma),
+            _mm256_add_pd(_mm256_mul_pd(a,x),_mm256_mul_pd(b,y))));
+    }
+};
+struct DoublePair {
+    __m256d lo,hi;
+    DoublePair()=default;
+    DoublePair(__m256d l,__m256d h):lo(l),hi(h){}
+    DoublePair(__m256 f):lo(_mm256_cvtps_pd(_mm256_castps256_ps128(f))),
+                         hi(_mm256_cvtps_pd(_mm256_extractf128_ps(f,1))){}
+};
+template<bool Svml> struct WideFloatMath {
+    using D=VectorDistanceMath<double,Svml>;
+    using R=DoublePair;
+    using Wide=WideFloatMath<Svml>;
+    static R round(R x){return x;}
+    static R c(double x){return {D::c(x),D::c(x)};}
+    static R add(R a,R b){return {D::add(a.lo,b.lo),D::add(a.hi,b.hi)};}
+    static R sub(R a,R b){return {D::sub(a.lo,b.lo),D::sub(a.hi,b.hi)};}
+    static R mul(R a,R b){return {D::mul(a.lo,b.lo),D::mul(a.hi,b.hi)};}
+    static R div(R a,R b){return {D::div(a.lo,b.lo),D::div(a.hi,b.hi)};}
+    static R square(R x){return {D::square(x.lo),D::square(x.hi)};}
+    static R sqrt(R x){return {D::sqrt(x.lo),D::sqrt(x.hi)};}
+    static R power(R x,int n){return {D::power(x.lo,n),D::power(x.hi,n)};}
+    static R abs(R x){return {D::abs(x.lo),D::abs(x.hi)};}
+    static R degrees(R x){return {D::degrees(x.lo),D::degrees(x.hi)};}
+    static R lt(R a,R b){return {D::lt(a.lo,b.lo),D::lt(a.hi,b.hi)};}
+    static R gt(R a,R b){return {D::gt(a.lo,b.lo),D::gt(a.hi,b.hi)};}
+    static R eq(R a,R b){return {D::eq(a.lo,b.lo),D::eq(a.hi,b.hi)};}
+    static R le(R a,R b){return {D::le(a.lo,b.lo),D::le(a.hi,b.hi)};}
+    static R ge(R a,R b){return {D::ge(a.lo,b.lo),D::ge(a.hi,b.hi)};}
+    static R both(R a,R b){return {D::both(a.lo,b.lo),D::both(a.hi,b.hi)};}
+    static R choose(R no,R yes,R mask){return {D::choose(no.lo,yes.lo,mask.lo),D::choose(no.hi,yes.hi,mask.hi)};}
+    static R choose(R no,R yes,__m256 mask){
+        const auto m=_mm256_castps_si256(mask);
+        const auto lo=_mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_castsi256_si128(m)));
+        const auto hi=_mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(m,1)));
+        return {D::choose(no.lo,yes.lo,lo),D::choose(no.hi,yes.hi,hi)};
+    }
+    static R nonnegative(R x){return {D::nonnegative(x.lo),D::nonnegative(x.hi)};}
+    static R hypot(R a,R b){return {D::hypot(a.lo,b.lo),D::hypot(a.hi,b.hi)};}
+    static R angle(R a,R b,bool second=false){return {D::angle(a.lo,b.lo,second),D::angle(a.hi,b.hi,second)};}
+    static R sin(R x){return {D::sin(x.lo),D::sin(x.hi)};}
+    static R cos(R x){return {D::cos(x.lo),D::cos(x.hi)};}
+    static void sincos(R x,R& s,R& c){D::sincos(x.lo,s.lo,c.lo);D::sincos(x.hi,s.hi,c.hi);}
+    static R exp(R x){return {D::exp(x.lo),D::exp(x.hi)};}
+};
+template<bool Svml> struct VectorDistanceMath<float,Svml> {
+    using R=__m256;
+    using Wide=WideFloatMath<Svml>;
+    static R round(__m256 x){return x;}
+    static R round(DoublePair x){
+        return _mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(x.lo)),_mm256_cvtpd_ps(x.hi),1);
+    }
+    static R c(double x){return _mm256_set1_ps(float(x));}
+    static R add(R a,R b){return _mm256_add_ps(a,b);}
+    static R sub(R a,R b){return _mm256_sub_ps(a,b);}
+    static R mul(R a,R b){return _mm256_mul_ps(a,b);}
+    static R div(R a,R b){return _mm256_div_ps(a,b);}
+    static R square(R x){return mul(x,x);}
+    static R sqrt(R x){return _mm256_sqrt_ps(x);}
+    static R power(R x,int n){
+        const DoublePair d(x);
+        return round(Wide::power(d,n));
+    }
+    static R abs(R x){return _mm256_andnot_ps(_mm256_set1_ps(-0.f),x);}
+    static R degrees(R x){return mul(x,c(float(180)/float(detail::distance_pi)));}
+    static R lt(R a,R b){return _mm256_cmp_ps(a,b,_CMP_LT_OQ);}
+    static R gt(R a,R b){return _mm256_cmp_ps(a,b,_CMP_GT_OQ);}
+    static R eq(R a,R b){return _mm256_cmp_ps(a,b,_CMP_EQ_OQ);}
+    static R le(R a,R b){return _mm256_cmp_ps(a,b,_CMP_LE_OQ);}
+    static R ge(R a,R b){return _mm256_cmp_ps(a,b,_CMP_GE_OQ);}
+    static R both(R a,R b){return _mm256_and_ps(a,b);}
+    static R choose(R no,R yes,R mask){return _mm256_blendv_ps(no,yes,mask);}
+    static R nonnegative(R x){return choose(x,c(0),le(x,c(0)));}
+    static R hypot(R a,R b){
+        if(!all_finite(a) || !all_finite(b)) {
+            float x[8],y[8]; _mm256_storeu_ps(x,a); _mm256_storeu_ps(y,b);
+            for(int j=0;j<8;++j) x[j]=std::hypot(x[j],y[j]);
+            return _mm256_loadu_ps(x);
+        }
+        // Every finite float squares exactly in double. Round only the norm
+        // to float: a one-ulp chroma error can dominate dC or 1 + k*C.
+        const DoublePair x(a),y(b);
+        return round(Wide::sqrt(Wide::add(Wide::square(x),Wide::square(y))));
+    }
+    static R angle(R a,R b,bool =false){
+        // Preserve the float atan2 rounding before the double 2*pi in-place add.
+        float x[8],y[8]; _mm256_storeu_ps(x,a); _mm256_storeu_ps(y,b);
+        for(int j=0;j<8;++j){const auto h=std::atan2(y[j],x[j]);x[j]=float(double(h)+(h<0?2*detail::distance_pi:0));}
+        return _mm256_loadu_ps(x);
+    }
+    static R sin(R x){R s,c; sincos(x,s,c);return s;}
+    static R cos(R x){R s,c; sincos(x,s,c);return c;}
+    static void sincos(R x,R& s,R& c){
+        __m256d s0,c0,s1,c1;
+        sincos4(_mm256_cvtps_pd(_mm256_castps256_ps128(x)),s0,c0);
+        sincos4(_mm256_cvtps_pd(_mm256_extractf128_ps(x,1)),s1,c1);
+        s=_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(s0)),_mm256_cvtpd_ps(s1),1);
+        c=_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(c0)),_mm256_cvtpd_ps(c1),1);
+    }
+    static R exp(R x){return math::exp8(x);}
+    static R hue_squared(R a,R b,R x,R y){
+        const DoublePair da(a),db(b),dx(x),dy(y);
+        using D=VectorDistanceMath<double,Svml>;
+        return round(DoublePair{D::hue_squared(da.lo,db.lo,dx.lo,dy.lo),
+                                D::hue_squared(da.hi,db.hi,dx.hi,dy.hi)});
+    }
+    static R hue_squared_prepared(R a,R b,R x,R y,DoublePair second_chroma){
+        const DoublePair da(a),db(b),dx(x),dy(y);
+        using D=VectorDistanceMath<double,Svml>;
+        return round(DoublePair{D::hue_squared_prepared(da.lo,db.lo,dx.lo,dy.lo,second_chroma.lo),
+                                D::hue_squared_prepared(da.hi,db.hi,dx.hi,dy.hi,second_chroma.hi)});
     }
 };
 bool reusable_float_color(const void* source,std::ptrdiff_t channels) {
@@ -821,52 +924,58 @@ bool reusable_float_color(const void* source,std::ptrdiff_t channels) {
 template<class T,class Output,bool Svml=false> std::size_t metric_run(const void* a,const void* b,Output* out,std::size_t n,
     PixelType at,PixelType bt,DistanceMetric metric,const DistanceParameters& p,bool wide,bool scalar_cmc,
     std::ptrdiff_t ap,std::ptrdiff_t ac,std::ptrdiff_t bp,std::ptrdiff_t bc,bool legacy_ciede2000) {
-    if(ap>INT_MAX/4 || ap< -INT_MAX/4 || bp>INT_MAX/4 || bp< -INT_MAX/4) return 0;
+    constexpr std::size_t lanes=Vector<T>::lanes;
+    if(ap>INT_MAX/int(lanes) || ap< -INT_MAX/int(lanes) || bp>INT_MAX/int(lanes) || bp< -INT_MAX/int(lanes)) return 0;
     const auto ab=std::ptrdiff_t(pixel_size(at)),bb=std::ptrdiff_t(pixel_size(bt));
     using Math=VectorDistanceMath<T,Svml>;
+    using Reg=typename Math::R;
     detail::DistanceSecondChroma<Math> prepared{};
     const detail::DistanceSecondChroma<Math>* second_chroma=nullptr;
-    __m256d constant[3];
+    Reg constant[3];
     if constexpr(std::is_same_v<T,float>) {
-        if(metric==DistanceMetric::cmc && bp==0 && n>=4 && at==PixelType::float32 && bt==at &&
+        if(metric==DistanceMetric::cmc && bp==0 && n>=lanes && at==PixelType::float32 && bt==at &&
            !detail::distance_math_callbacks && reusable_float_color(b,bc)) {
             const auto control=_mm_getcsr();
             if((control&0x7f80u)==0x1f80u && std::fegetround()==FE_TONEAREST) {
-                distance_load<double>(b,bt,bp,bc,constant);
+                distance_load<float>(b,bt,bp,bc,constant);
                 prepared.ordinary=Math::hypot(constant[1],constant[2]);
-                prepared.hue=_mm256_set1_pd(std::hypot(_mm256_cvtsd_f64(constant[1]),_mm256_cvtsd_f64(constant[2])));
+                const double h=std::hypot(double(_mm_cvtss_f32(_mm256_castps256_ps128(constant[1]))),
+                                          double(_mm_cvtss_f32(_mm256_castps256_ps128(constant[2]))));
+                prepared.hue={_mm256_set1_pd(h),_mm256_set1_pd(h)};
                 second_chroma=&prepared;
             }
         }
     }
     std::size_t i=0;
-    for(;i+4<=n;i+=4) {
-        __m256d av[3],bv[3];
-        distance_load<double>(static_cast<const unsigned char*>(a)+std::ptrdiff_t(i)*ap*ab,at,ap,ac,av);
+    for(;i+lanes<=n;i+=lanes) {
+        Reg av[3],bv[3];
+        distance_load<T>(static_cast<const unsigned char*>(a)+std::ptrdiff_t(i)*ap*ab,at,ap,ac,av,i+lanes<n);
         if(second_chroma)for(int c=0;c<3;++c)bv[c]=constant[c];
-        else distance_load<double>(static_cast<const unsigned char*>(b)+std::ptrdiff_t(i)*bp*bb,bt,bp,bc,bv);
+        else distance_load<T>(static_cast<const unsigned char*>(b)+std::ptrdiff_t(i)*bp*bb,bt,bp,bc,bv,i+lanes<n);
         const auto result=detail::distance_metric<Math>(av,bv,metric,p,wide,scalar_cmc,legacy_ciede2000,second_chroma);
-        if constexpr(std::is_same_v<Output,float>) _mm_storeu_ps(out+i,_mm256_cvtpd_ps(result));
+        if constexpr(std::is_same_v<Output,float>) _mm256_storeu_ps(out+i,result);
         else _mm256_storeu_pd(out+i,result);
         if(metric==DistanceMetric::ciede2000) {
             // Chroma approximations are harmless away from the 180-degree
             // discontinuity. Refine only near-antipodal lanes with libm hypot
             // and power so the SVML angle provider sees the right inputs.
-            const auto xy=_mm256_mul_pd(av[1],bv[2]),yx=_mm256_mul_pd(av[2],bv[1]);
-            const auto cross=_mm256_sub_pd(xy,yx);
-            const auto dot=_mm256_add_pd(_mm256_mul_pd(av[1],bv[1]),_mm256_mul_pd(av[2],bv[2]));
-            const auto sign=_mm256_set1_pd(-0.);
-            const auto magnitude=_mm256_add_pd(_mm256_andnot_pd(sign,xy),_mm256_andnot_pd(sign,yx));
-            const auto bound=_mm256_mul_pd(magnitude,_mm256_set1_pd(32*std::numeric_limits<T>::epsilon()));
-            const auto near=_mm256_and_pd(_mm256_cmp_pd(dot,_mm256_setzero_pd(),_CMP_LT_OQ),
-                _mm256_cmp_pd(_mm256_andnot_pd(sign,cross),bound,_CMP_LE_OQ));
-            const auto mask=_mm256_movemask_pd(near);
+            const auto xy=Math::mul(av[1],bv[2]),yx=Math::mul(av[2],bv[1]);
+            const auto cross=Math::sub(xy,yx);
+            const auto dot=Math::add(Math::mul(av[1],bv[1]),Math::mul(av[2],bv[2]));
+            const auto magnitude=Math::add(Math::abs(xy),Math::abs(yx));
+            const auto bound=Math::mul(magnitude,Math::c(32*std::numeric_limits<T>::epsilon()));
+            const auto near=Math::both(Math::lt(dot,Math::c(0)),Math::le(Math::abs(cross),bound));
+            const auto mask=mask_bits(near);
             if(mask) {
-                double aa[3][4],bb[3][4];
-                for(int channel=0;channel<3;++channel){_mm256_storeu_pd(aa[channel],av[channel]);_mm256_storeu_pd(bb[channel],bv[channel]);}
-                for(int lane=0;lane<4;++lane)if(mask&(1<<lane)) {
-                    double first[]={aa[0][lane],aa[1][lane],aa[2][lane]},second[]={bb[0][lane],bb[1][lane],bb[2][lane]};
-                    out[i+std::size_t(lane)]=Output(detail::distance_metric<detail::ScalarDistanceMath<T,Svml>>(
+                T lane_a[3][lanes],lane_b[3][lanes];
+                for(int channel=0;channel<3;++channel){
+                    distance_store(lane_a[channel],av[channel]);
+                    distance_store(lane_b[channel],bv[channel]);
+                }
+                for(std::size_t lane=0;lane<lanes;++lane)if(mask&(1<<lane)) {
+                    double first[]={double(lane_a[0][lane]),double(lane_a[1][lane]),double(lane_a[2][lane])};
+                    double second[]={double(lane_b[0][lane]),double(lane_b[1][lane]),double(lane_b[2][lane])};
+                    out[i+lane]=Output(detail::distance_metric<detail::ScalarDistanceMath<T,Svml>>(
                         first,second,metric,p,wide,scalar_cmc,legacy_ciede2000));
                 }
             }
@@ -884,7 +993,7 @@ std::size_t metric_distance(const void* a,const void* b,void* out,std::size_t n,
         return metric_run<double,double,true>(a,b,static_cast<double*>(out),n,at,bt,metric,p,wide,scalar_cmc,ap,ac,bp,bc,legacy_ciede2000);
     }
     if(at==PixelType::float32 && bt==PixelType::float32) {
-        if(scalar_cmc) return metric_run<float>(a,b,static_cast<double*>(out),n,at,bt,metric,p,wide,scalar_cmc,ap,ac,bp,bc,legacy_ciede2000);
+        if(scalar_cmc) return 0;
         return metric_run<float>(a,b,static_cast<float*>(out),n,at,bt,metric,p,wide,scalar_cmc,ap,ac,bp,bc,legacy_ciede2000);
     }
     return metric_run<double>(a,b,static_cast<double*>(out),n,at,bt,metric,p,wide,scalar_cmc,ap,ac,bp,bc,legacy_ciede2000);

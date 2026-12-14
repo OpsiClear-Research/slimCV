@@ -1,8 +1,10 @@
 #include "simd_graph_rag_avx2.hpp"
 
 #ifdef SLIMCV_AVX2
+#include "graph_rag_workspace.hpp"
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <immintrin.h>
 #include <type_traits>
@@ -69,13 +71,13 @@ inline std::uint64_t popcount_vec2(__m256i v0, __m256i v1, __m256i lut, __m256i 
     return static_cast<std::uint64_t>(_mm_cvtsi128_si64(s1));
 }
 
-template<class WordT>
+template<class WordT, class Vertex>
 void central_msbfs_batches_avx2_impl(
     std::size_t nodes,
     const std::uint32_t* offsets,
-    const std::uint16_t* neighbors,
+    const Vertex* neighbors,
     const std::size_t* batch_offsets,
-    const std::uint16_t* batch_sources,
+    const Vertex* batch_sources,
     std::size_t batch_begin,
     std::size_t batch_end,
     std::uint64_t* local_totals) {
@@ -90,21 +92,19 @@ void central_msbfs_batches_avx2_impl(
     const std::uint64_t tail_mask = (nodes & 63) != 0
         ? (std::uint64_t{1} << (nodes & 63)) - 1ULL : ~std::uint64_t{0};
 
-    std::vector<WordT> buf_a(nodes);
-    std::vector<WordT> buf_b(nodes);
-    WordT* seen_cur = buf_a.data();
-    WordT* seen_next = buf_b.data();
-    std::vector<std::uint16_t> active(nodes + 1);
-    std::uint16_t* const active_arr = active.data();
-    std::vector<std::uint64_t> touched_bits(n_words, 0);
-    std::vector<std::uint64_t> done_bits(n_words, 0);
-    std::vector<std::uint64_t> newly_full(n_words, 0);
+    FrontierWorkspace<WordT, Vertex, 2, 3> workspace(nodes);
+    WordT* seen_cur = workspace.waves;
+    WordT* seen_next = seen_cur + nodes;
+    Vertex* const active_arr = workspace.active;
+    auto* const touched_bits = workspace.masks;
+    auto* const done_bits = touched_bits + n_words;
+    auto* const newly_full = done_bits + n_words;
 
     for (std::size_t batch = batch_begin; batch < batch_end; ++batch) {
         if (batch > batch_begin) {
             std::memset(seen_cur, 0, nodes * sizeof(WordT));
             std::memset(seen_next, 0, nodes * sizeof(WordT));
-            std::fill(done_bits.begin(), done_bits.end(), 0);
+            std::fill_n(done_bits, n_words, 0);
         }
         std::size_t active_count = 0;
         const std::size_t b_start = batch_offsets[batch];
@@ -125,7 +125,7 @@ void central_msbfs_batches_avx2_impl(
         }
 
         for (std::size_t s = 0; s < num_sources; ++s) {
-            const std::uint16_t v = batch_sources[b_start + s];
+            const Vertex v = batch_sources[b_start + s];
             const std::uint64_t bit = std::uint64_t{1} << (s & 63);
             seen_cur[v].w[s >> 6] |= bit;
             seen_next[v].w[s >> 6] |= bit;
@@ -182,7 +182,7 @@ void central_msbfs_batches_avx2_impl(
                         _mm256_store_si256(next_ptr, new_sn0);
                         if constexpr (is_256) {
                             if (!_mm256_testz_si256(diff0, diff0)) {
-                                active_arr[active_count++] = static_cast<std::uint16_t>(v);
+                                active_arr[active_count++] = static_cast<Vertex>(v);
                                 local_totals[v] += level * popcount_vec1(diff0, lut, lo_mask, zero);
                                 if (_mm256_movemask_epi8(_mm256_cmpeq_epi64(new_sn0, bmask0)) == -1) {
                                     newly_full[w] |= (std::uint64_t{1} << bit);
@@ -195,7 +195,7 @@ void central_msbfs_batches_avx2_impl(
                             _mm256_store_si256(next_ptr + 1, new_sn1);
                             const __m256i any = _mm256_or_si256(diff0, diff1);
                             if (!_mm256_testz_si256(any, any)) {
-                                active_arr[active_count++] = static_cast<std::uint16_t>(v);
+                                active_arr[active_count++] = static_cast<Vertex>(v);
                                 local_totals[v] += level * popcount_vec2(diff0, diff1, lut, lo_mask, zero);
                                 const __m256i eq0 = _mm256_cmpeq_epi64(new_sn0, bmask0);
                                 const __m256i eq1 = _mm256_cmpeq_epi64(new_sn1, bmask1);
@@ -210,11 +210,11 @@ void central_msbfs_batches_avx2_impl(
                 // 2-array PUSH pass: first sync seen_next[u] = seen_cur[u] for previous active nodes,
                 // ensuring seen_next == seen_cur everywhere before relaxing neighbors.
                 for (std::size_t ai = 0; ai < active_count; ++ai) {
-                    const std::uint16_t u = active_arr[ai];
+                    const Vertex u = active_arr[ai];
                     seen_next[u] = seen_cur[u];
                 }
                 for (std::size_t ai = 0; ai < active_count; ++ai) {
-                    const std::uint16_t u = active_arr[ai];
+                    const Vertex u = active_arr[ai];
                     const __m256i* const cur_ptr = reinterpret_cast<const __m256i*>(&seen_cur[u]);
                     const __m256i wave0 = _mm256_load_si256(cur_ptr);
                     __m256i wave1 = zero;
@@ -223,7 +223,7 @@ void central_msbfs_batches_avx2_impl(
                     }
                     const std::uint32_t row_begin = offsets[u];
                     const std::uint32_t row_end = offsets[u + 1];
-                    auto relax = [&](std::uint16_t v) {
+                    auto relax = [&](Vertex v) {
                         __m256i* const next_ptr = reinterpret_cast<__m256i*>(&seen_next[v]);
                         const __m256i n0 = _mm256_load_si256(next_ptr);
                         _mm256_store_si256(next_ptr, _mm256_or_si256(n0, wave0));
@@ -261,7 +261,7 @@ void central_msbfs_batches_avx2_impl(
                         const __m256i diff0 = _mm256_andnot_si256(sn0, nxt0);
                         if constexpr (is_256) {
                             if (!_mm256_testz_si256(diff0, diff0)) {
-                                active_arr[active_count++] = static_cast<std::uint16_t>(v);
+                                active_arr[active_count++] = static_cast<Vertex>(v);
                                 local_totals[v] += level * popcount_vec1(diff0, lut, lo_mask, zero);
                                 if (_mm256_movemask_epi8(_mm256_cmpeq_epi64(nxt0, bmask0)) == -1) {
                                     newly_full[w] |= (std::uint64_t{1} << bit);
@@ -273,7 +273,7 @@ void central_msbfs_batches_avx2_impl(
                             const __m256i diff1 = _mm256_andnot_si256(sn1, nxt1);
                             const __m256i any = _mm256_or_si256(diff0, diff1);
                             if (!_mm256_testz_si256(any, any)) {
-                                active_arr[active_count++] = static_cast<std::uint16_t>(v);
+                                active_arr[active_count++] = static_cast<Vertex>(v);
                                 local_totals[v] += level * popcount_vec2(diff0, diff1, lut, lo_mask, zero);
                                 const __m256i eq0 = _mm256_cmpeq_epi64(nxt0, bmask0);
                                 const __m256i eq1 = _mm256_cmpeq_epi64(nxt1, bmask1);
@@ -351,14 +351,53 @@ inline unsigned next_diff_lane(std::uint32_t& mask) {
     }
 }
 
+inline double dot_avx2_inline(std::size_t n, const double* a, const double* b) {
+    __m256d acc0 = _mm256_setzero_pd();
+    std::size_t i = 0;
+    if (n >= 16) {
+        __m256d acc1 = _mm256_setzero_pd();
+        __m256d acc2 = _mm256_setzero_pd();
+        __m256d acc3 = _mm256_setzero_pd();
+        for (; i + 16 <= n; i += 16) {
+            acc0 = _mm256_add_pd(acc0, _mm256_mul_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i)));
+            acc1 = _mm256_add_pd(acc1, _mm256_mul_pd(_mm256_loadu_pd(a + i + 4), _mm256_loadu_pd(b + i + 4)));
+            acc2 = _mm256_add_pd(acc2, _mm256_mul_pd(_mm256_loadu_pd(a + i + 8), _mm256_loadu_pd(b + i + 8)));
+            acc3 = _mm256_add_pd(acc3, _mm256_mul_pd(_mm256_loadu_pd(a + i + 12), _mm256_loadu_pd(b + i + 12)));
+        }
+        acc0 = _mm256_add_pd(_mm256_add_pd(acc0, acc1), _mm256_add_pd(acc2, acc3));
+    }
+    for (; i + 4 <= n; i += 4) {
+        acc0 = _mm256_add_pd(acc0, _mm256_mul_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i)));
+    }
+    double sum = hsum256_pd(acc0);
+    for (; i < n; ++i) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+
+inline void axpy_avx2_inline(std::size_t n, double alpha, const double* x, double* y) {
+    const __m256d a = _mm256_set1_pd(alpha);
+    std::size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m256d yi = _mm256_loadu_pd(y + i);
+        const __m256d xi = _mm256_loadu_pd(x + i);
+        _mm256_storeu_pd(y + i, _mm256_add_pd(yi, _mm256_mul_pd(a, xi)));
+    }
+    for (; i < n; ++i) {
+        y[i] += alpha * x[i];
+    }
+}
+
 } // namespace
 
-void central_msbfs_batches_avx2(
+template<class Vertex>
+void dispatch_msbfs_avx2(
     std::size_t nodes,
     const std::uint32_t* offsets,
-    const std::uint16_t* neighbors,
+    const Vertex* neighbors,
     const std::size_t* batch_offsets,
-    const std::uint16_t* batch_sources,
+    const Vertex* batch_sources,
     std::size_t batch_begin,
     std::size_t batch_end,
     std::uint64_t* local_totals) {
@@ -377,29 +416,86 @@ void central_msbfs_batches_avx2(
     }
 }
 
+void central_msbfs_batches_avx2(std::size_t nodes, const std::uint32_t* offsets,
+    const std::uint16_t* neighbors, const std::size_t* batches, const std::uint16_t* sources,
+    std::size_t begin, std::size_t end, std::uint64_t* totals) {
+    dispatch_msbfs_avx2(nodes, offsets, neighbors, batches, sources, begin, end, totals);
+}
+
+void central_msbfs_batches_avx2(std::size_t nodes, const std::uint32_t* offsets,
+    const std::uint32_t* neighbors, const std::size_t* batches, const std::uint32_t* sources,
+    std::size_t begin, std::size_t end, std::uint64_t* totals) {
+    dispatch_msbfs_avx2(nodes, offsets, neighbors, batches, sources, begin, end, totals);
+}
+
 double dot_avx2(std::size_t n, const double* a, const double* b) {
-    __m256d acc = _mm256_setzero_pd();
-    std::size_t i = 0;
-    for (; i + 4 <= n; i += 4) {
-        acc = _mm256_add_pd(acc, _mm256_mul_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i)));
-    }
-    double sum = hsum256_pd(acc);
-    for (; i < n; ++i) {
-        sum += a[i] * b[i];
-    }
-    return sum;
+    return dot_avx2_inline(n, a, b);
 }
 
 void axpy_avx2(std::size_t n, double alpha, const double* x, double* y) {
-    const __m256d a = _mm256_set1_pd(alpha);
-    std::size_t i = 0;
-    for (; i + 4 <= n; i += 4) {
-        const __m256d yi = _mm256_loadu_pd(y + i);
-        const __m256d xi = _mm256_loadu_pd(x + i);
-        _mm256_storeu_pd(y + i, _mm256_add_pd(yi, _mm256_mul_pd(a, xi)));
+    axpy_avx2_inline(n, alpha, x, y);
+}
+
+bool skyline_cholesky_avx2(std::size_t nodes,
+                           const std::size_t* sky_first,
+                           const std::size_t* sky_offsets,
+                           double* sky,
+                           double* inv_diag) {
+    for (std::size_t j = 0; j < nodes; ++j) {
+        const std::size_t first_j = sky_first[j];
+        double* const row_j = sky + sky_offsets[j];
+        for (std::size_t i = first_j; i < j; ++i) {
+            const std::size_t first_i = sky_first[i];
+            const std::size_t k_start = first_j > first_i ? first_j : first_i;
+            const double* const row_i = sky + sky_offsets[i];
+            double s = row_j[i - first_j];
+            const std::size_t len = i - k_start;
+            if (len > 0) {
+                s -= dot_avx2_inline(len, row_j + (k_start - first_j), row_i + (k_start - first_i));
+            }
+            row_j[i - first_j] = s * inv_diag[i];
+        }
+        const std::size_t len_j = j - first_j;
+        double diag = row_j[len_j];
+        if (len_j > 0) {
+            diag -= dot_avx2_inline(len_j, row_j, row_j);
+        }
+        if (!(diag > 1e-15) || !std::isfinite(diag)) {
+            return false;
+        }
+        const double ljj = std::sqrt(diag);
+        row_j[len_j] = ljj;
+        inv_diag[j] = 1.0 / ljj;
     }
-    for (; i < n; ++i) {
-        y[i] += alpha * x[i];
+    return true;
+}
+
+void skyline_solve_avx2(std::size_t nodes,
+                        const std::size_t* sky_first,
+                        const std::size_t* sky_offsets,
+                        const double* sky,
+                        const double* inv_diag,
+                        const double* x,
+                        double* y) {
+    for (std::size_t j = 0; j < nodes; ++j) {
+        const std::size_t first_j = sky_first[j];
+        const double* const row_j = sky + sky_offsets[j];
+        const std::size_t len_j = j - first_j;
+        double s = x[j];
+        if (len_j > 0) {
+            s -= dot_avx2_inline(len_j, row_j, y + first_j);
+        }
+        y[j] = s * inv_diag[j];
+    }
+    for (std::size_t j = nodes; j-- > 0;) {
+        const std::size_t first_j = sky_first[j];
+        const double* const row_j = sky + sky_offsets[j];
+        const std::size_t len_j = j - first_j;
+        const double yj = y[j] * inv_diag[j];
+        y[j] = yj;
+        if (len_j > 0) {
+            axpy_avx2_inline(len_j, -yj, row_j, y + first_j);
+        }
     }
 }
 

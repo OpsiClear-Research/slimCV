@@ -11,8 +11,10 @@
 #include "shannon_entropy.hpp"
 #include "spline_detail.hpp"
 #include "subdivide_polygon_simd.hpp"
+#include "uniform_filter.hpp"
 #include "slimcv/approximate_polygon.hpp"
 #include "slimcv/pearson.hpp"
+#include "slimcv/colocalization.hpp"
 #include "../wasm/include/wasm_common_math.hpp"
 
 #include <nanobind/stl/string.h>
@@ -20,10 +22,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <numeric>
-#include <list>
-#include <map>
 #include <numbers>
+#include <optional>
 
 namespace nb = nanobind;
 namespace b = slimcv::bindings;
@@ -33,6 +36,26 @@ using nb::object;
 
 void bind_measure_models(nb::module_ &);
 void bind_measure_regions(nb::module_ &);
+
+namespace slimcv::bindings {
+std::optional<slimcv::detail::PositiveRows> ordinary_positive_rows(const array&);
+bool numeric_crofton_counts(const array&, std::ptrdiff_t*, int);
+nb::list prepared_contours(const array&, const nb::object&, double, bool, bool);
+bool surface_level_in_range(const array_t<float, array::c_style>&, const nb::float_&);
+nb::tuple api_marching_mesh(const array&, double, int, bool, const nb::object&, const nb::object&,
+                            bool valid_direction, bool compact, bool descent, bool& unit_spacing);
+} // namespace slimcv::bindings
+
+namespace slimcv {
+std::array<std::uint64_t, 3> coloc_intersection_dense(const void *, const void *, std::size_t, ColocType, ColocType);
+std::array<std::uint64_t, 3> coloc_intersection_reverse_rows(const void *, const void *, std::size_t, std::size_t);
+std::array<std::uint64_t, 3> coloc_intersection_strided(const ColocView &, const ColocView &, const ColocView *,
+                                                        unsigned);
+int coloc_contiguous_manders(const void *, const void *, std::size_t, ColocType, ColocReductionPlan, bool,
+                             std::array<ColocScalar, 3> &);
+int coloc_dense_manders(const ColocView &, const ColocView &, const ColocView *, ColocReductionPlan, bool,
+                        std::array<ColocScalar, 3> &);
+} // namespace slimcv
 
 namespace {
 nb::module_ np() {
@@ -95,10 +118,10 @@ object label(object input, object background, bool return_num, object connectivi
     auto a = array(input);
     const bool boolean = a.dtype().kind() == 'b';
     const int rank = int(a.ndim());
-    const int conn = connectivity.is_none() ? rank : int(index(connectivity));
-    if (!boolean && (rank < 1 || rank > 3))
+    const auto conn = connectivity.is_none() ? rank : index(connectivity);
+    if (!boolean && (rank < 1 || rank > 4))
         return not_implemented(
-            ("Only for images of dimension 1-3 are supported, got a " + std::to_string(rank) + "D one")
+            ("Only images of dimension 1-4 are supported, got a " + std::to_string(rank) + "D one")
                 .c_str());
     if (conn < 1 || conn > rank)
         throw nb::value_error(("Connectivity for " + std::to_string(rank) + "D image should be in [1, ..., " +
@@ -109,35 +132,26 @@ object label(object input, object background, bool return_num, object connectivi
     object key = boolean                ? object(nb::int_(background.equal(nb::int_(1)) ? 1 : 0))
                  : background.is_none() ? object(nb::int_(0))
                                         : core().attr("components_background")(background);
-    object result = nb::none();
-    if (rank == 2 && a.shape(0) > 1 && a.shape(1) > 1)
-        result = core().attr("components_label_dense")(a, key, conn, output_type);
+    // scikit-image historically numbers (H, W, 1) integer images after
+    // swapping axes 0 and 2. New ranks use the original logical C order.
+    const bool legacy_order = !boolean && rank == 3 && a.shape(2) == 1 && a.shape(0) > 1 && a.shape(1) > 1;
+    if (legacy_order)
+        a = nb::cast<b::array>(a.attr("swapaxes")(0, 2));
+    auto backend = core();
+    object result = backend.attr("components_label_dense")(a, key, conn, output_type);
     if (result.is_none()) {
-        std::vector<std::pair<int, int>> swaps;
-        object arranged = a;
-        if (!boolean) {
-            int big = 0;
-            for (int one = rank - 1; one >= 0; --one) {
-                if (a.shape(one) != 1)
-                    continue;
-                while (big < one && a.shape(big) <= 1)
-                    ++big;
-                if (big >= one)
-                    break;
-                swaps.emplace_back(one, big);
-                arranged = arranged.attr("swapaxes")(one, big++);
-            }
-        }
-        object prepared = boolean ? core().attr("components_prepare_bool")(arranged)
-                                  : arranged.attr("astype")(np().attr("intp"), "copy"_a = false);
-        if (!boolean)
-            prepared = np().attr("ascontiguousarray")(prepared);
-        result = core().attr("components_label")(prepared, key, conn, boolean, output_type);
-        object output = result[0];
-        for (auto it = swaps.rbegin(); it != swaps.rend(); ++it)
-            output = output.attr("swapaxes")(it->first, it->second);
-        result = nb::make_tuple(output, result[1]);
+        object prepared;
+        if (boolean)
+            prepared = backend.attr("components_prepare_bool")(a);
+        else if (a.dtype().kind() == 'i' || a.dtype().kind() == 'u')
+            prepared = backend.attr("components_prepare_index")(a)[0];
+        else
+            prepared = np().attr("require")(a.attr("astype")(np().attr("intp"), "copy"_a = false),
+                                            np().attr("intp"), nb::make_tuple("C", "A"));
+        result = backend.attr("components_label")(prepared, key, conn, boolean, output_type);
     }
+    if (legacy_order)
+        result = nb::make_tuple(result[0].attr("swapaxes")(0, 2), result[1]);
     return return_num ? result : object(result[0]);
 }
 
@@ -311,14 +325,28 @@ object block_reduce(object image, object block_size, object func, object cval, o
 object mesh_surface_area(object verts, object faces) {
     check(verts);
     check(faces);
+    const int profile = PyArray_GetNDArrayCVersion() >= 0x02000000 ? 2 : 1;
+    bool indexed = false;
+    if (b::is_exact_ndarray(verts) && b::is_exact_ndarray(faces)) {
+        const auto v = nb::borrow<b::array>(verts), f = nb::borrow<b::array>(faces);
+        if (v.ndim() == 2 && v.shape(1) == 3 && b::is_aligned_c(v) && b::is_native_byteorder(v) &&
+            (v.dtype().num() == NPY_FLOAT || v.dtype().num() == NPY_DOUBLE) &&
+            f.ndim() == 2 && f.shape(1) >= 3 && PyTypeNum_ISINTEGER(f.dtype().num())) {
+            indexed = true;
+            auto sum = core().attr("mesh_surface_area_indexed")(v, f, profile, np().attr("getbufsize")(),
+                                                                 b::current_workers());
+            if (!sum.is_none()) return sum / nb::float_(2.);
+        }
+    }
     object triangles = verts[faces];
-    if (b::is_exact_ndarray(triangles)) {
+    // An indexed refusal replays NumPy indexing and floating operations in
+    // source order; retrying the same refused face arithmetic would be redundant.
+    if (!indexed && b::is_exact_ndarray(triangles)) {
         auto t = nb::borrow<b::array>(triangles);
         if (t.ndim() == 3 && t.shape(1) >= 3 && t.shape(2) == 3 && std::strchr("fd", t.dtype().char_())) {
             object native = np().attr("ascontiguousarray")(t, t.dtype().attr("newbyteorder")("="));
-            auto sum =
-                core().attr("mesh_surface_area")(native, PyArray_GetNDArrayCVersion() >= 0x02000000 ? 2 : 1,
-                                                 np().attr("getbufsize")(), b::current_workers());
+            auto sum = core().attr("mesh_surface_area")(native, profile, np().attr("getbufsize")(),
+                                                         b::current_workers());
             if (!sum.is_none())
                 return sum / nb::float_(2.);
         }
@@ -668,8 +696,55 @@ constexpr std::int8_t coefs3d_26[256] = {
     -1, -2, 0,  1,  -2, -1, 3,  2,  -2, 1,  1,  2,  -1, 0,  2,  1,  -1, 0,  -2, 1,  -2, 1,  1,  2,  -2, 3,
     -1, 2,  -1, 2,  0,  1,  0,  -1, -1, 0,  -1, 0,  2,  1,  -1, 2,  0,  1,  0,  1,  1,  0};
 
+constexpr auto coefs3d_6 = [] {
+    std::array<std::int8_t, 256> table{};
+    for (std::size_t i = 0; i < table.size(); ++i) table[i] = coefs3d_26[255 - i];
+    return table;
+}();
+
+bool narrow_euler_connectivity(const object& conn, bool volume) {
+    if (volume && conn.equal(nb::int_(2)))
+        not_implemented("For 3D images, Euler number is implemented for connectivities 1 and 3 only");
+    return conn.equal(nb::int_(1));
+}
+
+object euler_scalar(std::int64_t result, bool volume) {
+    return volume ? object(nb::int_(result)) : np().attr("intp")(result);
+}
+
 object euler(object image, object connectivity) {
     check(image);
+    if (b::is_exact_ndarray(image)) {
+        const auto a = nb::borrow<b::array>(image);
+        const auto n = a.ndim();
+        if (n == 2 || n == 3) {
+            if (const auto pixels = b::ordinary_positive_rows(a)) {
+                const bool volume = n == 3;
+                const auto* narrow = volume ? coefs3d_6.data() : coefs2d_4;
+                const auto* wide = volume ? coefs3d_26 : coefs2d_8;
+                // Exact builtin integers cannot run comparison callbacks. For
+                // any other selector, take both sums before it can mutate image.
+                const bool known = connectivity.is_none() || PyLong_CheckExact(connectivity.ptr()) ||
+                                   PyBool_Check(connectivity.ptr());
+                const bool first = known && !connectivity.is_none() && narrow_euler_connectivity(connectivity, volume);
+                const auto* lut = first ? narrow : wide;
+                const std::array<std::size_t, 3> shape{volume ? static_cast<std::size_t>(a.shape(0)) : 1,
+                    static_cast<std::size_t>(a.shape(n - 2)), static_cast<std::size_t>(a.shape(n - 1))};
+                const auto workers = b::current_workers();
+                std::array<d::EulerSum, 2> totals;
+                const void* data = a.data();
+                const bool fortran = !b::is_c_contiguous(a);
+                {
+                    nb::gil_scoped_release release;
+                    totals = d::euler_sums(data, *pixels, shape, volume, fortran, lut, known ? nullptr : narrow, workers);
+                }
+                const auto& sum = totals[!known && narrow_euler_connectivity(connectivity, volume) ? 1 : 0];
+                if (sum.magnitude > d::euler_budget)
+                    throw std::overflow_error("Euler characteristic exceeds integer range");
+                return euler_scalar(volume ? sum.numerator / 8 : sum.numerator, volume);
+            }
+        }
+    }
     auto mask = nb::steal<object>(PyObject_RichCompare(image.ptr(), nb::int_(0).ptr(), Py_GT));
     if (!mask.is_valid())
         throw nb::python_error();
@@ -679,23 +754,18 @@ object euler(object image, object connectivity) {
     if (!volume && padded.ndim() != 2)
         throw std::runtime_error("weights.ndim (3) must match len(axes)");
     auto conn = connectivity.is_none() ? object(nb::int_(padded.ndim())) : connectivity;
-    if (volume && conn.equal(nb::int_(2)))
-        return not_implemented("For 3D images, Euler number is implemented for connectivities 1 and 3 only");
+    const bool narrow = narrow_euler_connectivity(conn, volume);
     const auto n = padded.ndim();
     d::EulerInput view{padded.data(), volume ? size_t(padded.shape(0)) : 1, size_t(padded.shape(n - 2)),
                        size_t(padded.shape(n - 1))};
-    const auto *table = volume ? coefs3d_26 : conn.equal(nb::int_(1)) ? coefs2d_4 : coefs2d_8;
-    const int bins = volume ? 256 : 16;
-    std::vector<int8_t> weights(table, table + bins);
-    if (volume && conn.equal(nb::int_(1)))
-        std::reverse(weights.begin(), weights.end());
+    const auto* table = volume ? (narrow ? coefs3d_6.data() : coefs3d_26) : (narrow ? coefs2d_4 : coefs2d_8);
     std::array<std::ptrdiff_t, 256> hist{};
     int64_t result = 0;
     const auto workers = b::current_workers();
     d::euler_counts(view, volume, hist.data(), workers);
-    if (!d::euler_weighted(hist.data(), weights.data(), volume, result, workers))
+    if (!d::euler_weighted(hist.data(), table, volume, result, workers))
         throw std::overflow_error("Euler characteristic exceeds integer range");
-    return volume ? object(nb::int_(result)) : np().attr("intp")(result);
+    return euler_scalar(result, volume);
 }
 
 object perimeter(object image, object neighborhood) {
@@ -703,7 +773,8 @@ object perimeter(object image, object neighborhood) {
         return not_implemented("`perimeter` supports 2D images only");
     bool cross = neighborhood.equal(nb::int_(4));
     check(image);
-    auto a = b::as_c_array<uint8_t>(image.attr("astype")("uint8"));
+    const bool bytes = b::is_exact_ndarray(image) && nb::borrow<b::array>(image).dtype().num() == NPY_UINT8;
+    auto a = b::as_c_array<uint8_t>(bytes ? image : image.attr("astype")("uint8"));
     std::array<std::ptrdiff_t, 256> counts{};
     const int workers = b::current_workers();
     auto n = d::perimeter_counts(a.data(), a.shape(0), a.shape(1), cross, counts.data(), workers);
@@ -724,11 +795,13 @@ object crofton(object image, object directions) {
     if (nb::cast<int>(image.attr("ndim")) != 2)
         return not_implemented("`perimeter_crofton` supports 2D images only");
     check(image);
-    auto a = b::as_c_array<uint8_t>(np().attr("greater")(image, 0));
     const int workers = b::current_workers();
     std::array<std::ptrdiff_t, 16> counts{};
-    d::crofton_counts({a.data(), slimcv::PixelType::uint8, size_t(a.shape(0)), size_t(a.shape(1))},
-                      counts.data(), workers);
+    if (!b::is_exact_ndarray(image) || !b::numeric_crofton_counts(nb::borrow<b::array>(image), counts.data(), workers)) {
+        auto a = b::as_c_array<uint8_t>(np().attr("greater")(image, 0));
+        d::crofton_counts({a.data(), slimcv::PixelType::uint8, size_t(a.shape(0)), size_t(a.shape(1))},
+                          counts.data(), workers);
+    }
     const auto pi = std::numbers::pi, q = pi / (4 * std::sqrt(2.)), s = pi / 4 * (1 + 1 / std::sqrt(2.));
     std::array<double, 16> weights = {0, s, q, 2 * q, 0, s, 0, q, pi / 4, pi / 2, q, q, pi / 4, pi / 2, 0, 0};
     if (directions.equal(nb::int_(2)))
@@ -815,7 +888,247 @@ object pearson(const b::array &left, const b::array &right) {
     return nb::make_tuple(r, pearson_probability(r, n));
 }
 
+std::optional<slimcv::ColocType> coloc_type_of(const b::dtype &dt) {
+    const auto size = dt.itemsize();
+    if (size > 1 && !b::is_native_byteorder(dt))
+        return std::nullopt;
+    const char kind = dt.kind();
+    if (kind == 'b' && size == 1)
+        return slimcv::ColocType::boolean;
+    if (kind == 'u') {
+        if (size == 1) return slimcv::ColocType::uint8;
+        if (size == 2) return slimcv::ColocType::uint16;
+        if (size == 4) return slimcv::ColocType::uint32;
+        if (size == 8) return slimcv::ColocType::uint64;
+    } else if (kind == 'i') {
+        if (size == 1) return slimcv::ColocType::int8;
+        if (size == 2) return slimcv::ColocType::int16;
+        if (size == 4) return slimcv::ColocType::int32;
+        if (size == 8) return slimcv::ColocType::int64;
+    } else if (kind == 'f') {
+        if (size == 2) return slimcv::ColocType::float16;
+        if (size == 4) return slimcv::ColocType::float32;
+        if (size == 8) return slimcv::ColocType::float64;
+    }
+    return std::nullopt;
+}
+
+slimcv::ColocReductionPlan coloc_plan() {
+    static const slimcv::ColocProfile profile = [] {
+        auto ver = nb::cast<std::string>(np().attr("__version__"));
+        const auto dot = ver.find('.');
+        const int major = std::stoi(ver.substr(0, dot));
+        return major < 2 ? slimcv::ColocProfile::numpy_1244 : slimcv::ColocProfile::numpy_254;
+    }();
+    return {profile, 8192};
+}
+
+struct ColocViewOwner {
+    std::array<std::size_t, slimcv::colocalization_max_rank> shape{};
+    std::array<std::ptrdiff_t, slimcv::colocalization_max_rank> strides{};
+    slimcv::ColocView view{};
+
+    ColocViewOwner(const b::array &arr, slimcv::ColocType type) {
+        const auto rank = std::size_t(arr.ndim());
+        const auto item = slimcv::coloc_itemsize(type);
+        bool empty = false;
+        std::size_t neg = 0, pos = 0;
+        for (std::size_t i = 0; i < rank; ++i) {
+            shape[i] = std::size_t(arr.shape(Py_ssize_t(i)));
+            strides[i] = std::ptrdiff_t(arr.strides(Py_ssize_t(i)));
+            if (shape[i] == 0)
+                empty = true;
+        }
+        const auto *data = static_cast<const unsigned char *>(arr.data());
+        if (!empty) {
+            for (std::size_t i = 0; i < rank; ++i) {
+                const auto s = strides[i];
+                const auto mag = s < 0 ? std::size_t(-(s + 1)) + 1 : std::size_t(s);
+                const auto span = (shape[i] - 1) * mag;
+                if (s < 0)
+                    neg += span;
+                else
+                    pos += span;
+            }
+            pos += item;
+        }
+        view.data = data;
+        view.allocation = empty ? data : data - neg;
+        view.allocation_bytes = empty ? 0 : neg + pos;
+        view.shape = {shape.data(), rank};
+        view.strides = {strides.data(), rank};
+        view.type = type;
+        view.swapped = false;
+    }
+};
+
+bool same_dense_order(const b::array &a, const b::array &b) {
+    return (b::is_c_contiguous(a) && b::is_c_contiguous(b)) ||
+           (((a.flags() & NPY_ARRAY_F_CONTIGUOUS) != 0) && ((b.flags() & NPY_ARRAY_F_CONTIGUOUS) != 0));
+}
+
+bool is_reverse_leading_bool(const b::array &x, const b::array &y, std::size_t &width) {
+    if (!b::is_c_contiguous(x) || x.ndim() < 1 || x.shape(0) <= 0)
+        return false;
+    const auto n = std::size_t(x.size());
+    const auto rows = std::size_t(x.shape(0));
+    if (n == 0 || n % rows != 0)
+        return false;
+    width = n / rows;
+    if (width == 0 || y.strides(0) != -std::ptrdiff_t(width))
+        return false;
+    for (Py_ssize_t k = 1; k < x.ndim(); ++k) {
+        if (x.shape(k) > 1 && y.strides(k) != x.strides(k))
+            return false;
+    }
+    return true;
+}
+
+object coloc_scalar_object(const slimcv::ColocScalar &s) {
+    if (s.type == slimcv::ColocType::float32) {
+        const auto raw = static_cast<std::uint32_t>(s.bits);
+        float v;
+        std::memcpy(&v, &raw, sizeof(v));
+        auto dt = b::dtype::of<float>();
+        auto obj = nb::steal<object>(PyArray_Scalar(&v, dt.descr(), nullptr));
+        if (!obj.is_valid())
+            throw nb::python_error();
+        return obj;
+    }
+    double v;
+    std::memcpy(&v, &s.bits, sizeof(v));
+    auto dt = b::dtype::of<double>();
+    auto obj = nb::steal<object>(PyArray_Scalar(&v, dt.descr(), nullptr));
+    if (!obj.is_valid())
+        throw nb::python_error();
+    return obj;
+}
+
 object colocalize(object first, object second, object mask, Coloc mode) {
+    if (mode != Coloc::pearson) {
+        auto ax = array(first);
+        auto ay = array(second);
+        const auto tx = coloc_type_of(ax.dtype());
+        const auto ty = coloc_type_of(ay.dtype());
+        if (tx && ty && b::shapes_equal(ax, ay) && ax.ndim() <= Py_ssize_t(slimcv::colocalization_max_rank)) {
+            const auto n = std::size_t(ax.size());
+            if (mode == Coloc::intersection) {
+                if (mask.is_none()) {
+                    if (n == 0)
+                        return object(nb::int_(0));
+                    std::array<std::uint64_t, 3> counts{0, 0, 1};
+                    std::size_t rev_width = 0;
+                    if (same_dense_order(ax, ay)) {
+                        const void *px = ax.data(), *py = ay.data();
+                        nb::gil_scoped_release release;
+                        counts = slimcv::coloc_intersection_dense(px, py, n, *tx, *ty);
+                    } else if (*tx == slimcv::ColocType::boolean && *ty == slimcv::ColocType::boolean &&
+                               is_reverse_leading_bool(ax, ay, rev_width)) {
+                        const void *px = ax.data(), *py = ay.data();
+                        nb::gil_scoped_release release;
+                        counts = slimcv::coloc_intersection_reverse_rows(px, py, n, rev_width);
+                    } else if (slimcv::coloc_itemsize(*tx) == 1 && slimcv::coloc_itemsize(*ty) == 1) {
+                        ColocViewOwner vx(ax, *tx), vy(ay, *ty);
+                        const unsigned int_inputs = unsigned(*tx != slimcv::ColocType::boolean) |
+                                                    (unsigned(*ty != slimcv::ColocType::boolean) << 1);
+                        nb::gil_scoped_release release;
+                        counts = slimcv::coloc_intersection_strided(vx.view, vy.view, nullptr, int_inputs);
+                    }
+                    if (counts[2] == 0) {
+                        return counts[0] ? object(nb::float_(double(counts[1]) / double(counts[0])))
+                                         : object(nb::int_(0));
+                    }
+                } else {
+                    auto am = array(mask);
+                    const auto tm = coloc_type_of(am.dtype());
+                    if (tm && b::shapes_equal(ax, am) && slimcv::coloc_itemsize(*tx) == 1 &&
+                        slimcv::coloc_itemsize(*ty) == 1 && slimcv::coloc_itemsize(*tm) == 1) {
+                        if (n == 0)
+                            return object(nb::int_(0));
+                        ColocViewOwner vx(ax, *tx), vy(ay, *ty), vm(am, *tm);
+                        const unsigned int_inputs = unsigned(*tx != slimcv::ColocType::boolean) |
+                                                    (unsigned(*ty != slimcv::ColocType::boolean) << 1) |
+                                                    (unsigned(*tm != slimcv::ColocType::boolean) << 2);
+                        std::array<std::uint64_t, 3> counts{0, 0, 1};
+                        {
+                            nb::gil_scoped_release release;
+                            counts = slimcv::coloc_intersection_strided(vx.view, vy.view, &vm.view, int_inputs);
+                        }
+                        if (counts[2] == 0) {
+                            return counts[0] ? object(nb::float_(double(counts[1]) / double(counts[0])))
+                                             : object(nb::int_(0));
+                        }
+                    }
+                }
+            } else if (n > 0 && (*tx == slimcv::ColocType::float32 || *tx == slimcv::ColocType::float64)) {
+                const bool overlap = (mode == Coloc::overlap);
+                const bool y_ok = overlap ? (*ty == *tx) : (*ty == slimcv::ColocType::boolean);
+                if (y_ok) {
+                    const auto plan = coloc_plan();
+                    std::array<slimcv::ColocScalar, 3> res{};
+                    int status = 0;
+                    if (mask.is_none()) {
+                        if (same_dense_order(ax, ay)) {
+                            const void *px = ax.data(), *py = ay.data();
+                            nb::gil_scoped_release release;
+                            status = slimcv::coloc_contiguous_manders(px, py, n, *tx, plan, overlap, res);
+                        } else {
+                            ColocViewOwner vx(ax, *tx), vy(ay, *ty);
+                            nb::gil_scoped_release release;
+                            status = slimcv::coloc_dense_manders(vx.view, vy.view, nullptr, plan, overlap, res);
+                        }
+                    } else {
+                        auto am = array(mask);
+                        const auto tm = coloc_type_of(am.dtype());
+                        if (tm && *tm == slimcv::ColocType::boolean && b::shapes_equal(ax, am)) {
+                            ColocViewOwner vx(ax, *tx), vy(ay, *ty), vm(am, *tm);
+                            nb::gil_scoped_release release;
+                            status = slimcv::coloc_dense_manders(vx.view, vy.view, &vm.view, plan, overlap, res);
+                        }
+                    }
+                    if (status == 1)
+                        throw nb::value_error(overlap ? "image0 contains negative values"
+                                                      : "image contains negative values");
+                    if (status == 2)
+                        throw nb::value_error("image1 contains negative values");
+                    if (status == 3) {
+                        if (!overlap) {
+                            if (*tx == slimcv::ColocType::float32) {
+                                const auto raw0 = static_cast<std::uint32_t>(res[0].bits);
+                                const auto raw1 = static_cast<std::uint32_t>(res[1].bits);
+                                float total, numer;
+                                std::memcpy(&total, &raw0, sizeof(total));
+                                std::memcpy(&numer, &raw1, sizeof(numer));
+                                if (total == 0.0f)
+                                    return object(nb::int_(0));
+                                float ratio = numer / total;
+                                auto dt = b::dtype::of<float>();
+                                auto obj = nb::steal<object>(PyArray_Scalar(&ratio, dt.descr(), nullptr));
+                                if (!obj.is_valid())
+                                    throw nb::python_error();
+                                return obj;
+                            }
+                            double total, numer;
+                            std::memcpy(&total, &res[0].bits, sizeof(total));
+                            std::memcpy(&numer, &res[1].bits, sizeof(numer));
+                            if (total == 0.0)
+                                return object(nb::int_(0));
+                            double ratio = numer / total;
+                            auto dt = b::dtype::of<double>();
+                            auto obj = nb::steal<object>(PyArray_Scalar(&ratio, dt.descr(), nullptr));
+                            if (!obj.is_valid())
+                                throw nb::python_error();
+                            return obj;
+                        }
+                        auto sx = coloc_scalar_object(res[0]);
+                        auto sy = coloc_scalar_object(res[1]);
+                        auto dot = coloc_scalar_object(res[2]);
+                        return dot / power(sx * sy, nb::float_(0.5));
+                    }
+                }
+            }
+        }
+    }
     auto x = mode == Coloc::intersection ? binary_mask(first, "image0_mask") : array(first);
     auto y = mode == Coloc::intersection || mode == Coloc::manders ? binary_mask(second, "image1_mask")
                                                                    : array(second);
@@ -860,11 +1173,16 @@ object marching_cubes(object volume, object level, object spacing, std::string d
         a = nb::borrow<decltype(a)>(a.attr("view")(b::dtype::of<float>()));
     if (*std::min_element(a.shape(), a.shape() + 3) < 2)
         throw nb::value_error("Input array must be at least 2x2x2.");
-    object low = a.attr("min")(), high = a.attr("max")();
-    double iso = level.is_none() ? nb::cast<double>(nb::float_(0.5) * (low + high))
-                                 : nb::cast<double>(nb::float_(level));
-    if (iso < nb::cast<double>(low) || iso > nb::cast<double>(high))
-        throw nb::value_error("Surface level must be within volume data range.");
+    double iso;
+    if (level.is_none()) {
+        object low = a.attr("min")(), high = a.attr("max")();
+        iso = nb::cast<double>(nb::float_(0.5) * (low + high));
+    } else {
+        const auto converted = nb::float_(level);
+        iso = nb::cast<double>(converted);
+        if (!b::surface_level_in_range(a, converted))
+            throw nb::value_error("Surface level must be within volume data range.");
+    }
     if (nb::len(spacing) != 3)
         throw nb::value_error("`spacing` must consist of three floats.");
     auto step = index(builtins().attr("int")(step_size));
@@ -876,56 +1194,29 @@ object marching_cubes(object volume, object level, object spacing, std::string d
             throw nb::value_error("volume and mask must have the same shape.");
         mask = b::as_c_array<uint8_t>(m);
     }
-    auto mesh = core().attr("measure_marching_cubes")(a, iso, int(std::min<Py_ssize_t>(step, INT_MAX)),
-                                                      method == "lorensen", mask);
+    const bool descent = direction == "descent";
+    bool unit_spacing = false;
+    auto mesh = b::api_marching_mesh(a, iso, int(std::min<Py_ssize_t>(step, INT_MAX)), method == "lorensen",
+                                     mask, spacing, descent || direction == "ascent", !allow_degenerate,
+                                     descent, unit_spacing);
     if (!nb::len(object(mesh[0])))
         throw std::runtime_error("No surface found at the given iso value.");
+    if (!allow_degenerate && unit_spacing) return mesh;
     auto flip = nb::make_tuple(all(), reverse());
     object vertices = mesh[0][flip], faces = mesh[1], normals = mesh[2][flip], values = mesh[3];
-    if (direction == "descent")
+    if (descent)
         faces = faces[flip];
     else if (direction != "ascent")
         throw nb::value_error(
             ("Incorrect input " + direction + " in `gradient_direction`, see docstring.").c_str());
-    if (!truth(np().attr("array_equal")(spacing, nb::make_tuple(1, 1, 1))))
-        vertices = vertices * spacing;
+    if (!unit_spacing)
+        vertices = vertices * np().attr("r_")[spacing];
     if (!allow_degenerate)
         return core().attr("measure_marching_cubes_remove_degenerate")(
             vertices.attr("astype")("float32", "copy"_a = false), faces, normals, values);
     return nb::make_tuple(vertices, faces, normals, values);
 }
 
-// Marching squares joins directed segments in scan order. Keeping the
-// earliest path ID when two paths meet preserves the public contour order.
-using Point = std::array<double, 2>;
-struct Paths {
-    std::map<Point, size_t> starts, ends;
-    std::vector<std::list<Point>> paths;
-    void connect(Point a, Point b) {
-        if (a == b)
-            return;
-        auto head = ends.extract(a), tail = starts.extract(b);
-        if (!head && !tail) {
-            size_t i = paths.size();
-            paths.push_back({a, b});
-            starts[a] = ends[b] = i;
-        } else if (!head) {
-            paths[tail.mapped()].push_front(a);
-            starts[a] = tail.mapped();
-        } else if (!tail || head.mapped() == tail.mapped()) {
-            paths[head.mapped()].push_back(b);
-            if (!tail)
-                ends[b] = head.mapped();
-        } else {
-            auto i = head.mapped(), j = tail.mapped();
-            paths[i].splice(paths[i].end(), paths[j]);
-            if (j < i)
-                paths[j].swap(paths[i]);
-            auto keep = std::min(i, j);
-            starts[paths[keep].front()] = ends[paths[keep].back()] = keep;
-        }
-    }
-};
 
 object find_contours(object image, object level, std::string connected, std::string orientation,
                      object mask) {
@@ -952,61 +1243,11 @@ object find_contours(object image, object level, std::string connected, std::str
         level = (low + high) / nb::float_(2.);
     }
     double iso = nb::cast<double>(nb::float_(level));
-    auto values = b::as_c_array<double>(a);
-    auto bounded = core().attr("find_contours_finite")(values, iso, connected, orientation, mask);
-    nb::list output;
-    if (!bounded.is_none()) {
-        if (orientation == "low")
-            return bounded;
-        for (auto p : bounded)
-            output.append(p[reverse()]);
-        return output;
-    }
-    const auto *valid =
-        mask.is_none() ? nullptr : static_cast<const uint8_t *>(nb::borrow<b::array>(mask).data());
-    Paths paths;
-    const auto rows = values.shape(0), cols = values.shape(1);
-    // Edge order is top, right, bottom, left.
-    constexpr int segments[16][2] = {{0, 0}, {0, 3}, {1, 0}, {1, 3}, {3, 2}, {0, 2}, {0, 0}, {1, 2},
-                                     {2, 1}, {0, 0}, {2, 0}, {2, 3}, {3, 1}, {0, 1}, {3, 0}, {0, 0}};
-    for (Py_ssize_t i = 0; i < rows - 1; ++i)
-        for (Py_ssize_t j = 0; j < cols - 1; ++j) {
-            auto k = i * cols + j;
-            if (valid && (!valid[k] || !valid[k + 1] || !valid[k + cols] || !valid[k + cols + 1]))
-                continue;
-            const double *v = values.data() + k;
-            double ul = v[0], ur = v[1], ll = v[cols], lr = v[cols + 1];
-            if (std::isnan(ul) || std::isnan(ur) || std::isnan(ll) || std::isnan(lr))
-                continue;
-            int code = (ul > iso) + 2 * (ur > iso) + 4 * (ll > iso) + 8 * (lr > iso);
-            if (code == 0 || code == 15)
-                continue;
-            auto frac = [iso](double x, double y) { return x == y ? 0. : (iso - x) / (y - x); };
-            Point edge[] = {{double(i), j + frac(ul, ur)},
-                            {i + frac(ur, lr), double(j + 1)},
-                            {double(i + 1), j + frac(ll, lr)},
-                            {i + frac(ul, ll), double(j)}};
-            if (code == 6 || code == 9) {
-                bool high = connected == "high";
-                int first = code == 6 ? (high ? 3 : 1) : 0;
-                int last = code == 6 ? 0 : (high ? 1 : 3);
-                paths.connect(edge[first], edge[last]);
-                paths.connect(edge[(first + 2) % 4], edge[(last + 2) % 4]);
-            } else
-                paths.connect(edge[segments[code][0]], edge[segments[code][1]]);
-        }
-    for (const auto &path : paths.paths) {
-        if (path.empty())
-            continue;
-        auto out = b::alloc_c_array<double>({Py_ssize_t(path.size()), 2});
-        auto *p = out.mutable_data();
-        for (const auto &point : path) {
-            *p++ = point[0];
-            *p++ = point[1];
-        }
-        output.append(orientation == "high" ? object(out[reverse()]) : object(out));
-    }
-    return output;
+    b::array values;
+    if (a.dtype().num() == NPY_UINT8) values = b::as_c_array<std::uint8_t>(a);
+    else if (a.dtype().num() == NPY_FLOAT) values = b::as_c_array<float>(a);
+    else values = b::as_c_array<double>(a);
+    return b::prepared_contours(values, mask, iso, connected == "high", orientation == "high");
 }
 
 object approximate_polygon(object coords, object tolerance) {
@@ -1270,7 +1511,7 @@ object profile_line(object image, object src, object dst, object linewidth, obje
 }
 
 object uniform_axis(const b::array &image, int axis, Py_ssize_t width) {
-    if (image.ndim() <= 3) {
+    if (image.ndim() <= 4) {
         auto out = core().attr("uniform_filter1d")(image, axis, width, b::current_workers());
         if (!out.is_none())
             return out;
@@ -1313,6 +1554,69 @@ object sobel_axis(const object &image, int ndim, int axis) {
     return np().attr("abs")(result[0].attr("astype")(image.attr("dtype"), "copy"_a = false));
 }
 
+std::size_t blur_reduction_block(const b::array &image, npy_intp buffer) {
+    const Py_ssize_t shape[]{image.shape(0) - 3, image.shape(1) - 3};
+    if (shape[0] * shape[1] <= buffer)
+        return std::size_t(shape[0] * shape[1]);
+    // NumPy's buffered add.reduce groups a strided crop differently across
+    // versions and setbufsize settings. Query the actual iterator geometry
+    // without allocating its buffers. The scalar result has zero strides
+    // throughout, so only the input determines the span, in elements.
+    const Py_ssize_t strides[]{image.strides(0), image.strides(1)};
+    auto crop = b::array_view(image, shape, strides, image.data(2, 2));
+    PyArrayObject *operand = crop.array_ptr();
+    npy_uint32 flags = NPY_ITER_READONLY | NPY_ITER_ALIGNED;
+    auto *iterator = NpyIter_AdvancedNew(1, &operand,
+        NPY_ITER_BUFFERED | NPY_ITER_DELAY_BUFALLOC | NPY_ITER_EXTERNAL_LOOP | NPY_ITER_GROWINNER,
+        NPY_KEEPORDER, NPY_NO_CASTING, &flags, nullptr, -1, nullptr, nullptr, buffer);
+    if (!iterator)
+        throw nb::python_error();
+    const auto block = NpyIter_GetBufferSize(iterator);
+    if (NpyIter_Deallocate(iterator) != NPY_SUCCEED)
+        throw nb::python_error();
+    return std::size_t(block);
+}
+
+object native_blur_scores(const b::array &image, Py_ssize_t window) {
+    if (window < 1)
+        throw std::runtime_error("incorrect filter size");
+    const auto dt = image.dtype();
+    const b::ValidatedView input(image, dt, "blur input changed during dispatch");
+    auto numpy = np();
+    const bool single = dt.num() == NPY_FLOAT;
+    // The full-image float32 Sobel cast can signal underflow even at a
+    // discarded edge. Keep the original stages when that cast is observable.
+    if (single && !numpy.attr("geterr")()["under"].equal(nb::str("ignore")))
+        return {};
+    // np.maximum(np.float64(epsilon), float32_array) promotes differently
+    // under NumPy's legacy and weak scalar promotion rules.
+    const bool single_sum = single && numpy.attr("result_type")(
+        image, numpy.attr("float64")(std::numeric_limits<double>::epsilon())).equal(dt);
+    const auto buffer = nb::cast<npy_intp>(numpy.attr("getbufsize")());
+    input.validate();
+    const auto block = blur_reduction_block(image, buffer);
+    const auto rows = std::size_t(image.shape(0)), cols = std::size_t(image.shape(1));
+    auto run = [&]<class T, class Sum>() -> object {
+        Sum scores[2];
+        if (!b::ValidatedView::with_gil_released<const T>([&](auto pixels) {
+                return d::blur_effect_2d(pixels.data(), rows, cols, std::size_t(window), block, scores);
+            }, input))
+            return {};
+        nb::list result;
+        const auto dtype = b::dtype::of<Sum>();
+        for (auto &score : scores) {
+            auto scalar = nb::steal<object>(PyArray_Scalar(&score, dtype.descr(), nullptr));
+            if (!scalar.is_valid())
+                throw nb::python_error();
+            result.append(scalar);
+        }
+        return result;
+    };
+    if (!single)
+        return run.template operator()<double, double>();
+    return single_sum ? run.template operator()<float, float>() : run.template operator()<float, double>();
+}
+
 object blur_effect(object image, object h_size, object channel_axis, object reduce) {
     if (!channel_axis.is_none()) {
         image = np().attr("moveaxis")(image, channel_axis, -1);
@@ -1330,11 +1634,23 @@ object blur_effect(object image, object h_size, object channel_axis, object redu
         throw nb::value_error("Cannot convert from complex to float");
     if (a.dtype().char_() == 'e')
         throw std::runtime_error("array type dtype('float16') not supported");
-    object converted = core().attr("util").attr("img_as_float")(a);
-    a = b::as_array(np().attr("require")(converted, converted.attr("dtype").attr("newbyteorder")("="),
-                                         nb::make_tuple("C", "A", "O")));
+    if (a.dtype().kind() != 'f' || !b::is_exact_ndarray(a))
+        a = b::as_array(core().attr("util").attr("img_as_float")(a));
+    const bool plane = ndim == 2 && a.ndim() == 2 && a.shape(0) >= 4 && a.shape(1) >= 4 &&
+                       (a.dtype().num() == NPY_FLOAT || a.dtype().num() == NPY_DOUBLE) &&
+                       PyLong_CheckExact(h_size.ptr());
+    if (!plane || !b::is_aligned_c(a) || !b::is_native_byteorder(a.dtype()))
+        a = b::as_array(np().attr("require")(a, a.dtype().attr("newbyteorder")("="),
+                                             nb::make_tuple("C", "A", "O")));
     if (a.ndim() && !a.size())
         throw nb::value_error("blur filtering requires positive spatial axes");
+    if (plane) {
+        auto result = native_blur_scores(a, index(h_size));
+        if (result.is_valid())
+            return reduce.is_none() ? result : reduce(result);
+        if (!a.owndata())
+            a = b::copy_array(a);
+    }
     nb::list interior, scores;
     for (int i = 0; i < ndim; ++i)
         interior.append(nb::slice(Py_ssize_t(2), a.shape(i) - 1));

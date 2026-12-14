@@ -154,29 +154,39 @@ void set(Mask& mask,std::size_t bit) {if(bit<64)mask.low|=std::uint64_t{1}<<bit;
 bool contains(Mask available,Mask wanted) {return (available.low&wanted.low)==wanted.low && (available.high&wanted.high)==wanted.high;}
 struct Neighbor {std::ptrdiff_t row_delta;Mask required;std::size_t margin;};
 struct RowPlan {
+    std::size_t rows=1,width=1,reach=0;
     std::vector<std::size_t> axes,strides;
     std::vector<Neighbor> neighbors;
 };
 RowPlan row_plan(const std::vector<std::size_t>& shape,int connectivity) {
-    RowPlan plan;std::size_t stride=1;
-    std::vector<std::size_t> full_strides(shape.size()-1);
-    for(auto axis=shape.size()-1;axis-->0;){full_strides[axis]=stride;stride*=shape[axis];}
-    for(std::size_t axis=0;axis+1<shape.size();++axis)if(shape[axis]>1){plan.axes.push_back(axis);plan.strides.push_back(full_strides[axis]);}
+    RowPlan plan;
+    // A trailing singleton has no neighbors. Use the innermost varying
+    // axis for contiguous runs without permuting axes or changing rank.
+    auto last=shape.size()-1;
+    while(last && shape[last]==1)--last;
+    plan.width=shape[last];
+    for(auto axis=last;axis-->0;)if(shape[axis]>1) {
+        plan.axes.push_back(axis);
+        plan.strides.push_back(plan.rows);
+        plan.rows*=shape[axis];
+    }
     if(plan.axes.size()>64)throw std::invalid_argument("component rank exceeds native mask capacity");
-    std::function<void(std::size_t,int,std::ptrdiff_t,Mask)> visit;
-    visit=[&](std::size_t axis,int cost,std::ptrdiff_t delta,Mask required) {
+    const auto visit=[&](auto& self,std::size_t axis,int cost,std::ptrdiff_t delta,Mask required) -> void {
         if(axis==plan.axes.size()) {
-            if(delta<0)plan.neighbors.push_back({delta,required,std::size_t(cost<connectivity)});
+            if(delta<0) {
+                plan.neighbors.push_back({delta,required,std::size_t(cost<connectivity)});
+                plan.reach=std::max(plan.reach,std::size_t(-delta));
+            }
             return;
         }
-        visit(axis+1,cost,delta,required);
+        self(self,axis+1,cost,delta,required);
         if(cost==connectivity)return;
         auto previous=required;set(previous,2*axis);
-        visit(axis+1,cost+1,delta-std::ptrdiff_t(plan.strides[axis]),previous);
+        self(self,axis+1,cost+1,delta-std::ptrdiff_t(plan.strides[axis]),previous);
         auto next=required;set(next,2*axis+1);
-        visit(axis+1,cost+1,delta+std::ptrdiff_t(plan.strides[axis]),next);
+        self(self,axis+1,cost+1,delta+std::ptrdiff_t(plan.strides[axis]),next);
     };
-    visit(0,0,0,{});return plan;
+    visit(visit,0,0,0,{});return plan;
 }
 Mask available(std::size_t row,const std::vector<std::size_t>& shape,const RowPlan& plan) {
     Mask result;
@@ -381,21 +391,20 @@ void pack_bool_row_scalar(const std::uint8_t* row, std::uint64_t* words,
     }
 }
 
-struct BoolRun {
-    std::uint32_t begin, end;
+template<class Index> struct BoolRun {
+    Index begin, end;
 };
 
-void connect_bool_rows(const BoolRun* runs, std::uint32_t* parents, std::uint32_t previous,
-                       std::uint32_t current, std::uint32_t end, std::uint32_t width,
-                       std::uint32_t margin) {
-    const auto previous_end = current;
+template<class Index>
+void connect_bool_rows(const BoolRun<Index>* runs, Index* parents, Index previous,
+                       Index previous_end, Index current, Index end, Index shift, Index margin) {
     while (previous < previous_end && current < end) {
         const auto above = runs[previous];
         const auto here = runs[current];
-        const auto above_end = above.end + width;
+        const auto above_end = above.end + shift;
         if (above_end + margin <= here.begin) {
             ++previous;
-        } else if (here.end + margin <= above.begin + width) {
+        } else if (here.end + margin <= above.begin + shift) {
             ++current;
         } else {
             unite(parents, previous, current);
@@ -407,69 +416,172 @@ void connect_bool_rows(const BoolRun* runs, std::uint32_t* parents, std::uint32_
     }
 }
 
+template<class Index> struct BoolRuns {
+    std::unique_ptr<BoolRun<Index>[]> runs;
+    std::unique_ptr<Index[]> parents, row_starts;
+    Index next;
+};
+
 template<class Index>
-std::size_t label_bool_runs_2d(const std::uint8_t* input, Index* output,
-                               std::size_t rows, std::size_t width, bool invert, bool diagonal) {
+BoolRuns<Index> build_bool_runs(const std::uint8_t* input, const std::vector<std::size_t>& shape,
+                               const RowPlan& plan, bool invert, int workers) {
+    const auto rows = plan.rows, width = plan.width;
     const auto row_words = (width + 63) / 64;
-    auto packed = std::make_unique_for_overwrite<std::uint64_t[]>(rows * row_words);
+    // Repack short rows instead of allocating one word per short row.
+    std::unique_ptr<std::uint64_t[]> packed;
+    if (width >= 32) packed = std::make_unique_for_overwrite<std::uint64_t[]>(rows * row_words);
     auto pack_row = pack_bool_row_scalar;
 #ifdef SLIMCV_AVX2
     if (has_avx2()) pack_row = simd::components_pack_bool_row;
 #endif
-    std::size_t run_count = 0;
-    for (std::size_t y = 0; y < rows; ++y) {
-        auto* row = packed.get() + y * row_words;
-        pack_row(input + y * width, row, width, invert);
-        // Count 0-to-1 transitions to allocate only occupied runs.
-        std::uint64_t previous = 0;
-        for (std::size_t w = 0; w < row_words; ++w) {
-            const auto bits = row[w];
-            run_count += std::popcount(bits & ~((bits << 1) | previous));
-            previous = bits >> 63;
-        }
-    }
-
-    auto runs = std::make_unique_for_overwrite<BoolRun[]>(run_count + 1);
-    auto parents = std::make_unique_for_overwrite<std::uint32_t[]>(run_count + 1);
-    std::uint32_t next = 1;
-    std::uint32_t previous = next;
-    for (std::size_t y = 0; y < rows; ++y) {
-        const auto* row = packed.get() + y * row_words;
-        const auto offset = y * width;
-        const auto current = next;
-        for (std::size_t w = 0; w < row_words; ++w) {
-            auto bits = row[w];
-            while (bits) {
-                const auto start = std::countr_zero(bits);
-                const auto begin = w * 64 + start;
-                auto end = start + std::countr_one(bits >> start);
-                while (end == 64 && w + 1 < row_words) {
-                    bits = row[++w];
-                    end = std::countr_one(bits);
+    const auto strips = std::min(rows, static_cast<std::size_t>(workers));
+    const auto row_bound = [=](std::size_t strip) {
+        return strip * (rows / strips) + std::min(strip, rows % strips);
+    };
+    std::vector<Index> strip_starts(strips + 1);
+    strip_starts[0] = 1;
+    detail::partition(strips, static_cast<int>(strips), [&](auto first, auto last, auto) {
+        for (auto strip = first; strip < last; ++strip) {
+            Index count = 0;
+            const auto end = row_bound(strip + 1);
+            for (auto y = row_bound(strip); y < end; ++y) {
+                std::uint64_t short_row;
+                auto* row = packed ? packed.get() + y * row_words : &short_row;
+                pack_row(input + y * width, row, width, invert);
+                std::uint64_t previous = 0;
+                for (std::size_t w = 0; w < row_words; ++w) {
+                    const auto bits = row[w];
+                    count += static_cast<Index>(std::popcount(bits & ~((bits << 1) | previous)));
+                    previous = bits >> 63;
                 }
-                runs[next] = {std::uint32_t(offset + begin), std::uint32_t(offset + w * 64 + end)};
-                parents[next] = next;
-                ++next;
-                if (end == 64) break;
-                bits &= UINT64_MAX << end;
+            }
+            strip_starts[strip + 1] = count;
+        }
+    });
+    for (std::size_t i = 1; i <= strips; ++i) strip_starts[i] += strip_starts[i - 1];
+    const auto run_end = strip_starts.back();
+    BoolRuns<Index> result{std::make_unique_for_overwrite<BoolRun<Index>[]>(run_end),
+                          std::make_unique_for_overwrite<Index[]>(run_end),
+                          std::make_unique_for_overwrite<Index[]>(rows + 1), run_end};
+    result.row_starts[rows] = run_end;
+    const auto connect_predecessors = [&](std::size_t y, Index current, Index end,
+                                          std::size_t strip_start, bool seam) {
+        if (current == end) return;
+        const auto connect = [&](std::size_t previous, bool diagonal) {
+            if ((previous < strip_start) != seam) return;
+            connect_bool_rows(result.runs.get(), result.parents.get(), result.row_starts[previous],
+                              result.row_starts[previous + 1], current, end,
+                              static_cast<Index>((y - previous) * width), static_cast<Index>(diagonal));
+        };
+        if (plan.axes.size() == 1) {
+            if (y) connect(y - 1, plan.neighbors.front().margin != 0);
+            return;
+        }
+        const auto mask = available(y, shape, plan);
+        for (const auto& neighbor : plan.neighbors)
+            if (contains(mask, neighbor.required))
+                connect(y - std::size_t(-neighbor.row_delta), neighbor.margin != 0);
+    };
+    detail::partition(strips, static_cast<int>(strips), [&](auto first, auto last, auto) {
+        for (auto strip = first; strip < last; ++strip) {
+            auto next = strip_starts[strip];
+            const auto begin = row_bound(strip), end_row = row_bound(strip + 1);
+            for (auto y = begin; y < end_row; ++y) {
+                std::uint64_t short_row;
+                const auto offset = y * width;
+                if (!packed) pack_row(input + offset, &short_row, width, invert);
+                const auto* row = packed ? packed.get() + y * row_words : &short_row;
+                const auto current = next;
+                result.row_starts[y] = current;
+                for (std::size_t w = 0; w < row_words; ++w) {
+                    auto bits = row[w];
+                    while (bits) {
+                        const auto start = std::countr_zero(bits);
+                        const auto left = w * 64 + start;
+                        auto end = start + std::countr_one(bits >> start);
+                        while (end == 64 && w + 1 < row_words) {
+                            bits = row[++w];
+                            end = std::countr_one(bits);
+                        }
+                        result.runs[next] = {static_cast<Index>(offset + left),
+                                             static_cast<Index>(offset + w * 64 + end)};
+                        result.parents[next] = next;
+                        ++next;
+                        if (end == 64) break;
+                        bits &= UINT64_MAX << end;
+                    }
+                }
+                connect_predecessors(y, current, next, begin, false);
             }
         }
-        connect_bool_rows(runs.get(), parents.get(), previous, current, next,
-                          std::uint32_t(width), std::uint32_t(diagonal));
-        previous = current;
+    });
+    // A predecessor may lie several strips back, across a plane or volume.
+    for (std::size_t strip = 1; strip < strips; ++strip) {
+        const auto begin = row_bound(strip);
+        const auto end = begin + std::min(plan.reach, row_bound(strip + 1) - begin);
+        for (auto y = begin; y < end; ++y)
+            connect_predecessors(y, result.row_starts[y], result.row_starts[y + 1], begin, true);
     }
+    return result;
+}
 
-    std::fill_n(output, rows * width, Index{0});
-    std::uint32_t count = 0;
-    for (std::uint32_t id = 1; id < next; ++id) {
+template<class Run>
+decltype(auto) with_bool_run_index(std::size_t count, Run run) {
+    if (count < static_cast<std::size_t>(UINT32_MAX)) return run(std::uint32_t{});
+    return run(std::size_t{});
+}
+
+template<class Index> std::vector<Index> bool_run_sizes(BoolRuns<Index>& built) {
+    std::vector<Index> sizes(built.next, 0);
+    for (Index id = 1; id < built.next; ++id) {
+        const auto parent = built.parents[id];
+        const auto representative = parent == id ? id : built.parents[parent];
+        built.parents[id] = representative;
+        sizes[representative] += built.runs[id].end - built.runs[id].begin;
+    }
+    return sizes;
+}
+
+template<class Index, class Select, class Write>
+void write_bool_runs(const BoolRuns<Index>& built, std::uint8_t* output, std::size_t rows,
+                     std::size_t width, int workers, int background, Select selected, Write write) {
+    detail::partition(rows, workers, [&](auto first, auto last, auto) {
+        auto cursor = first * width;
+        for (auto id = built.row_starts[first]; id < built.row_starts[last]; ++id) {
+            if (!selected(id)) continue;
+            const auto [begin, end] = built.runs[id];
+            std::memset(output + cursor, background, begin - cursor);
+            write(begin, end);
+            cursor = end;
+        }
+        std::memset(output + cursor, background, last * width - cursor);
+    });
+}
+
+template<class RunIndex, class Index>
+std::size_t label_bool_runs(const std::uint8_t* input, Index* output, const std::vector<std::size_t>& shape,
+                            const RowPlan& plan, bool invert, int workers) {
+    const auto rows = plan.rows, width = plan.width;
+    auto built = build_bool_runs<RunIndex>(input, shape, plan, invert, workers);
+    RunIndex count = 0;
+    for (RunIndex id = 1; id < built.next; ++id) {
         // Every union keeps the first C-order run as its root. A smaller
         // parent already holds the final label when this run is visited.
-        const auto parent = parents[id];
-        const auto label = parent == id ? ++count : parents[parent];
-        parents[id] = label;
-        const auto [begin, end] = runs[id];
-        std::fill_n(output + begin, end - begin, Index(label));
+        const auto parent = built.parents[id];
+        built.parents[id] = parent == id ? ++count : built.parents[parent];
     }
+    const bool vectorized = has_avx2();
+    detail::partition(rows, static_cast<int>(std::min(rows, static_cast<std::size_t>(workers))),
+        [&](auto begin, auto end, auto) {
+            auto cursor = begin * width;
+            for (auto id = built.row_starts[begin]; id < built.row_starts[end]; ++id) {
+                const auto [left, right] = built.runs[id];
+                if (left != cursor) fill(output + cursor, left - cursor, Index{0}, vectorized);
+                fill(output + left, right - left, Index(built.parents[id]), vectorized);
+                cursor = right;
+            }
+            if (cursor != end * width) fill(output + cursor, end * width - cursor, Index{0}, vectorized);
+        });
     return count;
 }
 
@@ -480,10 +592,10 @@ template<class Input,class Index> std::size_t label(const Input* input,Index* ou
     if(!input || !output)throw std::invalid_argument("nonnull component input/output required");
     if(count>=std::size_t(std::numeric_limits<Index>::max()))throw std::overflow_error("component index capacity exceeded");
     const bool vectorized=has_avx2();const auto workers=detail::active_workers(count);
-    const auto width=shape.back();
     if(shape.size()==2 && workers==1 && count<std::size_t(std::numeric_limits<std::int32_t>::max()))
-        return label_2d(input,output,shape[0],width,background,has_background,connectivity==2,vectorized);
-    const auto rows=count/width;const auto plan=row_plan(shape,connectivity);
+        return label_2d(input,output,shape[0],shape[1],background,has_background,connectivity==2,vectorized);
+    const auto plan=row_plan(shape,connectivity);
+    const auto rows=plan.rows,width=plan.width;
     struct Interval {std::size_t begin=0,end=0;};std::vector<Interval> intervals(std::size_t(workers),Interval{});
     // Only foreground run starts enter the forest. Each is initialized
     // before its first union, so background and interior slots need no fill.
@@ -507,8 +619,7 @@ template<class Input,class Index> std::size_t label(const Input* input,Index* ou
             x+=equal_prefix(previous_ids+x,right-x,previous,vectorized);
         }
     };
-    const bool line=std::count_if(shape.begin(),shape.end(),[](auto length){return length>1;})<=1;
-    if(line) {
+    if(rows==1) {
         detail::partition(count,workers,[&](std::size_t begin,std::size_t end,std::size_t worker) {
             intervals[worker]={begin,end};auto i=begin;
             while(i<end) {
@@ -623,34 +734,33 @@ void components_prepare_bool_into(const ComponentsView& view,std::uint8_t* outpu
     });
 }
 std::size_t components_label_index_into(const std::intptr_t* input,std::intptr_t* output,const std::vector<std::size_t>& shape,std::intptr_t background,int connectivity) {
-    if(shape.empty() || shape.size()>3)throw std::invalid_argument("non-boolean component rank must be1-3");
+    if(shape.empty() || shape.size()>4)throw std::invalid_argument("non-boolean component rank must be 1-4");
     return label(input,output,shape,background,connectivity);
 }
 namespace {
 template<class T> std::size_t label_dense_integer(const void* input,std::intptr_t* output,
-    const std::vector<std::size_t>& shape,std::intptr_t background,int connectivity) {
+    const std::vector<std::size_t>& shape,std::int64_t background,int connectivity) {
     const auto key=static_cast<T>(background);
-    bool invalid=false;
-    // The cast round trip is the same one used by index preparation. For
-    // example, UINT64_MAX matches background=-1 on a 64-bit platform.
-    const bool has_background=index_value(key,invalid)==background;
+    // Compare full-width keys even on wasm32, while preserving the signed
+    // index interpretation of unsigned pointer-sized backgrounds.
+    const bool has_background=static_cast<std::int64_t>(key)==background ||
+        (sizeof(T)==sizeof(std::intptr_t) && static_cast<std::intptr_t>(key)==background);
     const auto* source=static_cast<const T*>(input);
     if(background==0 && shape.size()==2 && connectivity==2) {
         const auto count=count_of(shape);
-        if(count && count<std::size_t(INT32_MAX) && detail::active_workers(count)==1 &&
+        if(count && source && output && count<std::size_t(INT32_MAX) && detail::active_workers(count)==1 &&
            std::all_of(source,source+count,[](T value){return value==0 || value==1;}))
             return label_binary_2d(source,output,shape[0],shape[1],T{0});
     }
     return label(source,output,shape,key,connectivity,has_background);
 }
 }
-// Binding-only entry point for aligned, native-endian C integer images.
 std::size_t components_label_dense_integer_into(const void* input,std::intptr_t* output,
-    const std::vector<std::size_t>& shape,std::intptr_t background,int connectivity,PixelType type) {
-    if(shape.empty() || shape.size()>3)throw std::invalid_argument("non-boolean component rank must be1-3");
+    const std::vector<std::size_t>& shape,std::int64_t background,int connectivity,PixelType type) {
+    if(shape.empty() || shape.size()>4)throw std::invalid_argument("non-boolean component rank must be 1-4");
     switch(type) {
-        #define LABEL(tag,T) case PixelType::tag: if constexpr(sizeof(T)<=sizeof(std::intptr_t)) \
-            return label_dense_integer<T>(input,output,shape,background,connectivity); else break;
+        #define LABEL(tag,T) case PixelType::tag: \
+            return label_dense_integer<T>(input,output,shape,background,connectivity);
         LABEL(int8,std::int8_t) LABEL(uint8,std::uint8_t)
         LABEL(int16,std::int16_t) LABEL(uint16,std::uint16_t)
         LABEL(int32,std::int32_t) LABEL(uint32,std::uint32_t)
@@ -684,19 +794,25 @@ bool components_canonical_bool(const std::uint8_t* input,std::size_t count) {
 namespace {
 std::size_t label_bool(const std::uint8_t* input, void* output, bool wide,
                        const std::vector<std::size_t>& shape, std::uint8_t background,
-                       int connectivity, bool checked_canonical) {
-    if (background > 1) throw std::invalid_argument("boolean component background must be0or1");
-    if (shape.size() == 2 && (connectivity == 1 || connectivity == 2)) {
+                       int connectivity, bool dense) {
+    if (background > 1) throw std::invalid_argument("boolean component background must be 0 or 1");
+    if (!shape.empty() && shape.size() <= 4 &&
+        connectivity >= 1 && static_cast<std::size_t>(connectivity) <= shape.size()) {
         const auto count = count_of(shape);
-        if (count && count < std::size_t(INT32_MAX) && detail::active_workers(count) == 1) {
+        if (count && (wide || count < std::size_t(INT32_MAX))) {
             if (!input || !output) throw std::invalid_argument("nonnull component input/output required");
             // Prepared keys are normally canonical. Preserve literal byte
             // comparisons for callers that supply other prepared keys.
-            if (checked_canonical || components_canonical_bool(input, count)) {
-                if (wide) return label_bool_runs_2d(input, static_cast<std::intptr_t*>(output),
-                    shape[0], shape[1], background == 1, connectivity == 2);
-                return label_bool_runs_2d(input, static_cast<std::int32_t*>(output),
-                    shape[0], shape[1], background == 1, connectivity == 2);
+            if (dense || components_canonical_bool(input, count)) {
+                const auto plan = row_plan(shape, connectivity);
+                const auto workers = detail::active_workers(count);
+                return with_bool_run_index(count,[&](auto word) {
+                    using RunIndex=decltype(word);
+                    if (wide) return label_bool_runs<RunIndex>(input, static_cast<std::intptr_t*>(output),
+                        shape, plan, background == 1, workers);
+                    return label_bool_runs<RunIndex>(input, static_cast<std::int32_t*>(output),
+                        shape, plan, background == 1, workers);
+                });
             }
         }
     }
@@ -750,32 +866,123 @@ bool components_label_dense_float(const void* input,std::intptr_t* output,
     return true;
 }
 
+namespace {
+std::uint64_t hash_relabel_key(std::uint64_t x) {
+    x ^= x >> 30;
+    x *= UINT64_C(0xbf58476d1ce4e5b9);
+    x ^= x >> 27;
+    x *= UINT64_C(0x94d049bb133111eb);
+    return x ^ (x >> 31);
+}
+}
+
 // Binding-only kernels. The binding admits native C-order arrays and allocates
 // disjoint outputs with the public API's dtype and shape.
 std::vector<std::uint64_t> components_relabel_sequential_fast(const void* input,std::size_t count,
     std::size_t bytes,bool signed_input,std::unordered_map<std::uint64_t,std::uint64_t>& mapping) {
+    (void)mapping;
     std::vector<std::uint64_t> keys;
     if(bytes==1) {
-        std::array<bool,256> present{};
+        std::array<std::uint8_t,256> present{};
         const auto* source=static_cast<const std::uint8_t*>(input);
-        for(std::size_t i=0;i<count;++i)present[source[i]]=true;
+        for(std::size_t i=0;i<count;++i)present[source[i]]=1;
         const std::size_t limit=signed_input ? 128 : 256;
         for(std::size_t key=limit;key<present.size();++key)if(present[key])return {};
         for(std::size_t key=0;key<limit;++key)if(present[key])keys.push_back(key);
         return keys;
     }
+    if(bytes==2) {
+        std::vector<std::uint8_t> present(65536,0);
+        const auto* source=static_cast<const char*>(input);
+        if(signed_input) {
+            for(std::size_t i=0;i<count;++i) {
+                const auto key=read<std::uint16_t>(source+i*2,false);
+                if(key>32767u)return {};
+                present[key]=1;
+            }
+            for(std::size_t key=0;key<32768;++key)if(present[key])keys.push_back(key);
+        } else {
+            for(std::size_t i=0;i<count;++i)present[read<std::uint16_t>(source+i*2,false)]=1;
+            for(std::size_t key=0;key<65536;++key)if(present[key])keys.push_back(key);
+        }
+        return keys;
+    }
     const bool admitted=integer_width(bytes,[&](auto tag) {
         using T=decltype(tag);
         const auto* source=static_cast<const char*>(input);
+        T max_key=0;
         for(std::size_t i=0;i<count;++i) {
             const auto key=read<T>(source+i*sizeof(T),false);
             if(signed_input && key>T(std::numeric_limits<std::make_signed_t<T>>::max()))return false;
-            if(mapping.try_emplace(key,0).second)keys.push_back(key);
+            if(key>max_key)max_key=key;
         }
+        if(std::uint64_t(max_key)<=16u*1024u*1024u && std::uint64_t(max_key)<=std::uint64_t(count)*4u+65536u) {
+            std::vector<std::uint8_t> present(std::size_t(max_key)+1,0);
+            if(count) {
+                auto last=read<T>(source,false);
+                present[std::size_t(last)]=1;
+                for(std::size_t i=1;i<count;++i) {
+                    const auto key=read<T>(source+i*sizeof(T),false);
+                    if(key!=last) {
+                        last=key;
+                        present[std::size_t(key)]=1;
+                    }
+                }
+            }
+            for(std::size_t k=0;k<present.size();++k)if(present[k])keys.push_back(k);
+            return true;
+        }
+        constexpr std::uint64_t empty=UINT64_MAX;
+        std::size_t cap=64;
+        std::vector<std::uint64_t> table(cap,empty);
+        std::size_t used=0;
+        bool has_empty=false;
+        const auto insert=[&](std::uint64_t key) {
+            if(key==empty) {
+                if(!has_empty){has_empty=true;keys.push_back(key);}
+                return;
+            }
+            if((used+1)*2>cap) {
+                const auto new_cap=cap*2;
+                std::vector<std::uint64_t> next_table(new_cap,empty);
+                const auto mask=new_cap-1;
+                for(const auto existing:table) {
+                    if(existing==empty)continue;
+                    auto slot=std::size_t(hash_relabel_key(existing))&mask;
+                    while(next_table[slot]!=empty)slot=(slot+1)&mask;
+                    next_table[slot]=existing;
+                }
+                table.swap(next_table);
+                cap=new_cap;
+            }
+            const auto mask=cap-1;
+            auto slot=std::size_t(hash_relabel_key(key))&mask;
+            while(true) {
+                if(table[slot]==key)return;
+                if(table[slot]==empty) {
+                    table[slot]=key;
+                    ++used;
+                    keys.push_back(key);
+                    return;
+                }
+                slot=(slot+1)&mask;
+            }
+        };
+        if(count) {
+            auto last=read<T>(source,false);
+            insert(std::uint64_t(last));
+            for(std::size_t i=1;i<count;++i) {
+                const auto key=read<T>(source+i*sizeof(T),false);
+                if(key!=last) {
+                    last=key;
+                    insert(std::uint64_t(key));
+                }
+            }
+        }
+        std::sort(keys.begin(),keys.end());
         return true;
     });
     if(!admitted)return {};
-    std::sort(keys.begin(),keys.end());
     return keys;
 }
 
@@ -783,6 +990,7 @@ void components_relabel_write_fast(const void* input,std::size_t count,std::size
     const std::vector<std::uint64_t>& keys,std::uint64_t offset,
     std::unordered_map<std::uint64_t,std::uint64_t>& mapping,void* old_keys,
     void* new_values,void* output,std::size_t output_bytes) {
+    (void)mapping;
     integer_width(bytes,[&](auto input_tag) {
         using Input=decltype(input_tag);
         const auto* source=static_cast<const char*>(input);
@@ -807,26 +1015,93 @@ void components_relabel_write_fast(const void* input,std::size_t count,std::size
                         std::memcpy(result+i*sizeof(Output),&value,sizeof(Output));
                     }
                 });
-                return;
-            }
+            } else if constexpr(sizeof(Input)==2) {
+                std::vector<Output> lookup(65536,Output{0});
+                for(std::size_t k=0;k<keys.size();++k) {
+                    const auto key=Input(keys[k]);
+                    const auto value=key ? Output(offset++) : Output{0};
+                    lookup[key]=value;
+                    std::memcpy(old+k*sizeof(Input),&key,sizeof(Input));
+                    std::memcpy(values+k*sizeof(Output),&value,sizeof(Output));
+                }
+                detail::partition(count,detail::active_workers(count),[&](auto begin,auto end,auto) {
+                    for(auto i=begin;i<end;++i) {
+                        const auto value=lookup[read<Input>(source+i*sizeof(Input),false)];
+                        std::memcpy(result+i*sizeof(Output),&value,sizeof(Output));
+                    }
+                });
+            } else if(!keys.empty() && keys.back()<=16u*1024u*1024u && keys.back()<=std::uint64_t(count)*4u+65536u) {
+                std::vector<Output> lookup(std::size_t(keys.back())+1,Output{0});
+                for(std::size_t k=0;k<keys.size();++k) {
+                    const auto key=keys[k];
+                    const auto value=key ? Output(offset++) : Output{0};
+                    lookup[std::size_t(key)]=value;
+                    const auto old_value=Input(key);
+                    std::memcpy(old+k*sizeof(Input),&old_value,sizeof(Input));
+                    std::memcpy(values+k*sizeof(Output),&value,sizeof(Output));
+                }
+                const auto lut_size=lookup.size();
+                detail::partition(count,detail::active_workers(count),[&](auto begin,auto end,auto) {
+                    if(begin>=end)return;
+                    auto last_key=read<Input>(source+begin*sizeof(Input),false);
+                    auto last_val=std::uint64_t(last_key)<lut_size ? lookup[std::size_t(last_key)] : Output{0};
+                    std::memcpy(result+begin*sizeof(Output),&last_val,sizeof(Output));
+                    for(auto i=begin+1;i<end;++i) {
+                        const auto key=read<Input>(source+i*sizeof(Input),false);
+                        if(key!=last_key) {
+                            last_key=key;
+                            last_val=std::uint64_t(key)<lut_size ? lookup[std::size_t(key)] : Output{0};
+                        }
+                        std::memcpy(result+i*sizeof(Output),&last_val,sizeof(Output));
+                    }
+                });
+            } else {
+                constexpr std::uint64_t empty=UINT64_MAX;
+                const auto cap=std::bit_ceil(std::max<std::size_t>(64,keys.size()*2+1));
+            const auto mask=cap-1;
+            struct Slot {std::uint64_t key; Output val;};
+            std::vector<Slot> table(cap,Slot{empty,Output{0}});
+            bool has_empty=false;
+            Output empty_val{0};
             for(std::size_t k=0;k<keys.size();++k) {
                 const auto key=keys[k];
-                const auto value=key ? offset++ : 0;
-                mapping.at(key)=value;
+                const auto new_value=key ? Output(offset++) : Output{0};
                 const auto old_value=Input(key);
-                const auto new_value=Output(value);
                 std::memcpy(old+k*sizeof(Input),&old_value,sizeof(Input));
                 std::memcpy(values+k*sizeof(Output),&new_value,sizeof(Output));
+                if(key==empty) {
+                    has_empty=true;
+                    empty_val=new_value;
+                } else {
+                    auto slot=std::size_t(hash_relabel_key(key))&mask;
+                    while(table[slot].key!=empty)slot=(slot+1)&mask;
+                    table[slot]={key,new_value};
+                }
             }
-            const auto& lookup=mapping;
+            const auto find_val=[&](std::uint64_t key) -> Output {
+                if(key==empty)return has_empty ? empty_val : Output{0};
+                auto slot=std::size_t(hash_relabel_key(key))&mask;
+                while(true) {
+                    if(table[slot].key==key)return table[slot].val;
+                    if(table[slot].key==empty)return Output{0};
+                    slot=(slot+1)&mask;
+                }
+            };
             detail::partition(count,detail::active_workers(count),[&](auto begin,auto end,auto) {
-                for(auto i=begin;i<end;++i) {
+                if(begin>=end)return;
+                auto last_key=read<Input>(source+begin*sizeof(Input),false);
+                auto last_val=find_val(std::uint64_t(last_key));
+                std::memcpy(result+begin*sizeof(Output),&last_val,sizeof(Output));
+                for(auto i=begin+1;i<end;++i) {
                     const auto key=read<Input>(source+i*sizeof(Input),false);
-                    const auto found=lookup.find(key);
-                    const auto value=found==lookup.end() ? Output{0} : Output(found->second);
-                    std::memcpy(result+i*sizeof(Output),&value,sizeof(Output));
+                    if(key!=last_key) {
+                        last_key=key;
+                        last_val=find_val(std::uint64_t(key));
+                    }
+                    std::memcpy(result+i*sizeof(Output),&last_val,sizeof(Output));
                 }
             });
+            }
         });
     });
 }
@@ -947,35 +1222,53 @@ bool components_clear_border_fast(const ComponentsView& view,void* output,
     return true;
 }
 
+void components_filter_bool_into(const std::uint8_t* input, std::uint8_t* output,
+    const std::vector<std::size_t>& shape, bool holes, double threshold, int connectivity) {
+    const auto count = count_of(shape);
+    if (!count) return;
+    if (!input || !output) throw std::invalid_argument("nonnull component input/output required");
+    if (!(threshold >= 1)) {
+        if (holes) {
+            for (std::size_t i = 0; i < count; ++i) output[i] = input[i] != 0;
+        } else if (input != output) {
+            std::memcpy(output, input, count);
+        }
+        return;
+    }
+    if (threshold >= double(count) || connectivity == 0) {
+        std::memset(output, holes, count);
+        return;
+    }
+    if (connectivity < 1 || std::size_t(connectivity) > shape.size())
+        throw std::invalid_argument("invalid component rank or connectivity");
+
+    const auto plan = row_plan(shape, connectivity);
+    const auto workers = static_cast<int>(std::min(plan.rows, std::size_t(detail::active_workers(count))));
+    with_bool_run_index(count, [&](auto word) {
+        // All source runs are recorded before any output writes. Inverting
+        // foreground at pack time also avoids allocating a complement.
+        auto built = build_bool_runs<decltype(word)>(input, shape, plan, holes, workers);
+        const auto sizes = bool_run_sizes(built);
+        write_bool_runs(built, output, plan.rows, plan.width, workers, holes,
+            [&](auto id) { return double(sizes[built.parents[id]]) > threshold; },
+            [&](auto begin, auto end) {
+                if (holes) std::memset(output + begin, 0, end - begin);
+                else if (input != output) std::memcpy(output + begin, input + begin, end - begin);
+            });
+    });
+}
+
 bool components_remove_small_objects_fast(const ComponentsView& view,void* output,
     std::size_t bytes,double threshold,int connectivity) {
-    const auto count=count_of(view.shape);
-    if(!count)return false;
-    const auto* input=static_cast<const char*>(view.data);
-    auto* result=static_cast<char*>(output);
-    if(threshold==0) {
-        std::memcpy(result,input,count*bytes);
+    if(view.type==PixelType::boolean) {
+        components_filter_bool_into(static_cast<const std::uint8_t*>(view.data),
+            static_cast<std::uint8_t*>(output),view.shape,false,threshold,connectivity);
         return false;
     }
-    if(view.type==PixelType::boolean) {
-        auto* target=static_cast<std::uint8_t*>(output);
-        const auto* source=static_cast<const std::uint8_t*>(view.data);
-        const auto* keys=source;
-        if(!components_canonical_bool(source,count)) {
-            for(std::size_t i=0;i<count;++i)target[i]=source[i]!=0;
-            keys=target;
-        }
-        const auto filter=[&](auto index) {
-            using Index=decltype(index);
-            std::unique_ptr<Index[]> ids(new Index[count]);
-            const auto maximum=label(keys,ids.get(),view.shape,std::uint8_t{0},connectivity);
-            std::vector<std::size_t> sizes(maximum+1);
-            for(std::size_t i=0;i<count;++i)++sizes[ids[i]];
-            for(std::size_t i=0;i<count;++i)
-                target[i]=double(sizes[ids[i]])<=threshold ? 0 : source[i];
-        };
-        if(count<std::size_t(INT32_MAX))filter(std::int32_t{});
-        else filter(std::intptr_t{});
+    const auto count=count_of(view.shape);
+    if(!count)return false;
+    if(threshold==0) {
+        std::memcpy(output,view.data,count*bytes);
         return false;
     }
     const bool signed_input=view.type==PixelType::int8 || view.type==PixelType::int16 ||
@@ -993,7 +1286,7 @@ bool components_remove_small_objects_fast(const ComponentsView& view,void* outpu
             if(signed_input && std::any_of(sizes.begin()+128,sizes.end(),[](auto n){return n!=0;}))
                 negative();
             std::array<T,256> lookup{};
-            for(std::size_t i=1;i<sizes.size();++i)if(double(sizes[i])>threshold)lookup[i]=T(i);
+            for(std::size_t i=1;i<sizes.size();++i)if(!(double(sizes[i])<=threshold))lookup[i]=T(i);
             for(std::size_t i=0;i<count;++i)target[i]=lookup[keys[i]];
             return sizes[1] && sizes[0]+sizes[1]==count;
         } else {
@@ -1014,4 +1307,5 @@ bool components_remove_small_objects_fast(const ComponentsView& view,void* outpu
         }
     });
 }
+
 }

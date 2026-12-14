@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cfenv>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -179,7 +180,12 @@ bool triangle_bounds(const PiecewiseTriangle& t, TriangleBounds& box) {
 
 class TriangleGrid {
 public:
-    using Indices = std::vector<std::size_t>;
+    struct Span {
+        const std::uint16_t* data;
+        std::size_t size;
+        const std::uint16_t* begin() const { return data; }
+        const std::uint16_t* end() const { return data + size; }
+    };
 
     void build(const PiecewiseTriangle* triangles, std::size_t count) {
         if (count < 8 || std::fegetround() != FE_TONEAREST) return;
@@ -217,53 +223,104 @@ public:
             return;
         }
         while (side_ * side_ < count) ++side_;
-        for (std::size_t k = 0; k < 2; ++k)
+        for (std::size_t k = 0; k < 2; ++k) {
             for (std::size_t i = 1; i < side_; ++i)
                 splits_[k][i - 1] = low[k] + (high[k] - low[k]) * (double(i) / double(side_));
+            inv_span_[k] = high[k] > low[k] ? double(side_) / (high[k] - low[k]) : 0.0;
+        }
         std::fesetenv(&saved);
         low_ = low;
         high_ = high;
-        cells_.resize(side_ * side_);
+        const std::size_t cell_count = side_ * side_;
+        std::array<std::uint32_t, 530> counts{};
+        struct CellRect {
+            std::uint8_t x0, x1, y0, y1;
+            bool valid;
+        };
+        std::array<CellRect, max_simplices> rects{};
         for (std::size_t i = 0; i < count; ++i) {
             if (!indexed[i]) {
-                fallback_.push_back(i);
-                for (auto& cell : cells_) cell.push_back(i);
+                fallback_.push_back(static_cast<std::uint16_t>(i));
+                for (std::size_t c = 0; c < cell_count; ++c) ++counts[c];
                 continue;
             }
             const auto& box = bounds[i];
             if (box.low[0] > box.high[0] || box.low[1] > box.high[1]) continue;
-            const auto x0 = cell_axis(box.low[0], 0), x1 = cell_axis(box.high[0], 0);
-            const auto y0 = cell_axis(box.low[1], 1), y1 = cell_axis(box.high[1], 1);
+            const auto x0 = cell_axis_exact(box.low[0], 0), x1 = cell_axis_exact(box.high[0], 0);
+            const auto y0 = cell_axis_exact(box.low[1], 1), y1 = cell_axis_exact(box.high[1], 1);
+            rects[i] = {static_cast<std::uint8_t>(x0), static_cast<std::uint8_t>(x1),
+                        static_cast<std::uint8_t>(y0), static_cast<std::uint8_t>(y1), true};
             for (auto y = y0; y <= y1; ++y)
                 for (auto x = x0; x <= x1; ++x)
-                    cells_[y * side_ + x].push_back(i);
+                    ++counts[y * side_ + x];
         }
+        std::uint32_t total = 0;
+        for (std::size_t c = 0; c < cell_count; ++c) {
+            cell_offsets_[c] = total;
+            total += counts[c];
+        }
+        cell_offsets_[cell_count] = total;
+        cell_indices_.resize(total);
+        std::array<std::uint32_t, 530> cursor = cell_offsets_;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto idx = static_cast<std::uint16_t>(i);
+            if (!indexed[i]) {
+                for (std::size_t c = 0; c < cell_count; ++c)
+                    cell_indices_[cursor[c]++] = idx;
+                continue;
+            }
+            const auto& rect = rects[i];
+            if (!rect.valid) continue;
+            for (std::size_t y = rect.y0; y <= rect.y1; ++y)
+                for (std::size_t x = rect.x0; x <= rect.x1; ++x)
+                    cell_indices_[cursor[y * side_ + x]++] = idx;
+        }
+        ready_ = true;
     }
 
-    bool ready() const { return !cells_.empty(); }
+    bool ready() const { return ready_; }
 
     bool exact_integer_query(double x, double y) const {
         return exact_integer_queries_ && integral(x) && integral(y);
     }
 
-    const Indices& candidates(double x, double y) const {
-        if (x < low_[0] || x > high_[0] || y < low_[1] || y > high_[1]) return fallback_;
-        return cells_[cell_axis(y, 1) * side_ + cell_axis(x, 0)];
+    Span candidates(double x, double y, bool allow_fp) const {
+        if (x < low_[0] || x > high_[0] || y < low_[1] || y > high_[1])
+            return {fallback_.data(), fallback_.size()};
+        const std::size_t cx = allow_fp ? cell_axis_fast(x, 0) : cell_axis_exact(x, 0);
+        const std::size_t cy = allow_fp ? cell_axis_fast(y, 1) : cell_axis_exact(y, 1);
+        const std::size_t cell = cy * side_ + cx;
+        const std::size_t start = cell_offsets_[cell];
+        return {cell_indices_.data() + start, cell_offsets_[cell + 1] - start};
     }
 
 private:
-    std::size_t cell_axis(double value, std::size_t axis) const {
+    std::size_t cell_axis_exact(double value, std::size_t axis) const {
         const auto begin = splits_[axis].begin();
         return std::size_t(std::upper_bound(begin, begin + side_ - 1, value) - begin);
     }
 
+    std::size_t cell_axis_fast(double value, std::size_t axis) const {
+        if (side_ <= 1) return 0;
+        const std::size_t last = side_ - 1;
+        const double scaled = (value - low_[axis]) * inv_span_[axis];
+        std::size_t idx = scaled <= 0.0 ? 0 : (scaled >= double(last) ? last : static_cast<std::size_t>(scaled));
+        const auto& splits = splits_[axis];
+        while (idx < last && value >= splits[idx]) ++idx;
+        while (idx > 0 && value < splits[idx - 1]) --idx;
+        return idx;
+    }
+
     // ceil(sqrt(max_simplices)) is 23.
     std::array<std::array<double, 23>, 2> splits_{};
+    Point inv_span_{};
     std::size_t side_ = 1;
     bool exact_integer_queries_ = true;
+    bool ready_ = false;
     Point low_{}, high_{};
-    std::vector<Indices> cells_;
-    Indices fallback_;
+    std::array<std::uint32_t, 530> cell_offsets_{};
+    std::vector<std::uint16_t> cell_indices_;
+    std::vector<std::uint16_t> fallback_;
 };
 
 } // namespace
@@ -303,8 +360,12 @@ bool piecewise_affine_apply(const PiecewiseTriangle* triangles, const PiecewiseM
     if (!triangles || !matrices || !simplex_count || simplex_count > max_simplices ||
         rows > std::size_t(std::numeric_limits<std::ptrdiff_t>::max()) / (2 * sizeof(double)) ||
         (rows && (!coords || !output))) return false;
-    for (std::size_t i = 0; i < simplex_count; ++i)
+    bool all_affine = true;
+    for (std::size_t i = 0; i < simplex_count; ++i) {
         if (!bounded(triangles[i].data(), 6, 1e18) || !bounded(matrices[i].data(), 9, 1e18)) return false;
+        const auto& m = matrices[i];
+        if (m[6] != 0.0 || m[7] != 0.0 || m[8] != 1.0) all_affine = false;
+    }
     if (!rows) return true;
     TriangleGrid grid;
     if (rows >= simplex_count) grid.build(triangles, simplex_count);
@@ -331,15 +392,20 @@ bool piecewise_affine_apply(const PiecewiseTriangle* triangles, const PiecewiseM
                 if (u < -barycentric_tolerance || v < -barycentric_tolerance
                     || 1 - u - v < -barycentric_tolerance) return false;
                 const auto& m = matrices[index];
-                double w = (m[6] * x + m[7] * y) + m[8];
-                if (w == 0) w = std::numeric_limits<double>::epsilon();
-                out[0] = ((m[0] * x + m[1] * y) + m[2]) / w;
-                out[1] = ((m[3] * x + m[4] * y) + m[5]) / w;
+                if (all_affine) {
+                    out[0] = (m[0] * x + m[1] * y) + m[2];
+                    out[1] = (m[3] * x + m[4] * y) + m[5];
+                } else {
+                    double w = (m[6] * x + m[7] * y) + m[8];
+                    if (w == 0) w = std::numeric_limits<double>::epsilon();
+                    out[0] = ((m[0] * x + m[1] * y) + m[2]) / w;
+                    out[1] = ((m[3] * x + m[4] * y) + m[5]) / w;
+                }
                 return true;
             };
             if (indexed && ((inexact && ordinary_magnitude(x) && ordinary_magnitude(y))
                             || grid.exact_integer_query(x, y))) {
-                for (const auto index : grid.candidates(x, y))
+                for (const auto index : grid.candidates(x, y, inexact))
                     if (apply(index)) break;
             } else {
                 for (std::size_t index = 0; index < simplex_count; ++index)

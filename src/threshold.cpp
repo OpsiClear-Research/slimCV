@@ -145,7 +145,9 @@ std::vector<std::size_t> threshold_indices(const double* raw,const double* cente
         }
         return {flip ? n-arg-1 : arg};
     }
-    std::vector<float> converted(raw,raw+n);const auto* c=converted.data();
+    std::vector<float> converted(n);
+    for(std::size_t i=0;i<n;++i)converted[i]=static_cast<float>(raw[i]);
+    const auto* c=converted.data();
     if(method==HistogramThreshold::isodata)
         return float_centers ? isodata<float>(c,centers,n,warnings,bin_width) : isodata<double>(c,centers,n,warnings,bin_width);
     if(method!=HistogramThreshold::yen)throw std::invalid_argument("unknown threshold method");

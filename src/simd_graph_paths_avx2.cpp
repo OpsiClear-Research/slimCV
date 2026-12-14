@@ -13,6 +13,7 @@
 #include <immintrin.h>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -61,13 +62,22 @@ inline double abs_branchless(double d) {
 inline GraphPathsBestChild best_child_8_inline(const double* values) {
     const __m256d lo = _mm256_load_pd(values);
     const __m256d hi = _mm256_load_pd(values + 4);
+    if (_mm256_movemask_pd(_mm256_cmp_pd(lo, hi, _CMP_UNORD_Q)) != 0) [[unlikely]] {
+        const unsigned a = values[0] <= values[1] ? 0u : 1u;
+        const unsigned b = values[2] <= values[3] ? 2u : 3u;
+        const unsigned c = values[4] <= values[5] ? 4u : 5u;
+        const unsigned d = values[6] <= values[7] ? 6u : 7u;
+        const unsigned ab = values[a] <= values[b] ? a : b;
+        const unsigned cd = values[c] <= values[d] ? c : d;
+        const unsigned best = values[ab] <= values[cd] ? ab : cd;
+        return {values[best], static_cast<std::uint32_t>(best)};
+    }
     const __m256d m4 = _mm256_min_pd(lo, hi);
     const __m256d m2 = _mm256_min_pd(m4, _mm256_permute_pd(m4, 0x5));
     const __m256d m1 = _mm256_min_pd(m2, _mm256_permute2f128_pd(m2, m2, 0x01));
     const unsigned mask = static_cast<unsigned>(
         _mm256_movemask_pd(_mm256_cmp_pd(lo, m1, _CMP_EQ_OQ)) |
         (_mm256_movemask_pd(_mm256_cmp_pd(hi, m1, _CMP_EQ_OQ)) << 4));
-    if (mask == 0) return {values[0], 0};
     return {_mm256_cvtsd_f64(m1), static_cast<std::uint32_t>(countr_zero_u32(mask))};
 }
 
@@ -349,27 +359,36 @@ int run_bidir_2d_avx2(const GraphPaths2DParams& p) {
     }
 
     constexpr double kSqrt2Minus1 = 0.41421356237309504880;
-    const auto heuristic = [astar_mode, astar_scale](
+    const auto heuristic_mode = [astar_scale](auto mode_tag,
         std::int32_t q1, std::int32_t r1, std::int32_t q2, std::int32_t r2) -> double {
-        if (astar_mode == 0) return 0.0;
-        const std::int32_t dq = q1 >= q2 ? (q1 - q2) : (q2 - q1);
-        const std::int32_t dr = r1 >= r2 ? (r1 - r2) : (r2 - r1);
-        if (astar_mode == 1) {
-            return astar_scale * static_cast<double>(dq > dr ? dq : dr);
+        constexpr int mode = decltype(mode_tag)::value;
+        if constexpr (mode == 0) {
+            (void)q1; (void)r1; (void)q2; (void)r2;
+            return 0.0;
+        } else {
+            const std::int32_t dq = q1 >= q2 ? (q1 - q2) : (q2 - q1);
+            const std::int32_t dr = r1 >= r2 ? (r1 - r2) : (r2 - r1);
+            if constexpr (mode == 1) {
+                return astar_scale * static_cast<double>(dq > dr ? dq : dr);
+            } else if constexpr (mode == 2) {
+                return astar_scale * static_cast<double>(dq + dr);
+            } else {
+                const std::int32_t mn = dq < dr ? dq : dr;
+                const std::int32_t mx = dq > dr ? dq : dr;
+                return astar_scale * (kSqrt2Minus1 * static_cast<double>(mn) + static_cast<double>(mx));
+            }
         }
-        if (astar_mode == 2) {
-            return astar_scale * static_cast<double>(dq + dr);
+    };
+    const auto init_heuristic = [&](std::int32_t q1, std::int32_t r1, std::int32_t q2, std::int32_t r2) -> double {
+        switch (astar_mode) {
+            case 0: return 0.0;
+            case 1: return heuristic_mode(std::integral_constant<int, 1>{}, q1, r1, q2, r2);
+            case 2: return heuristic_mode(std::integral_constant<int, 2>{}, q1, r1, q2, r2);
+            default: return heuristic_mode(std::integral_constant<int, 3>{}, q1, r1, q2, r2);
         }
-        const std::int32_t mn = dq < dr ? dq : dr;
-        const std::int32_t mx = dq > dr ? dq : dr;
-        return astar_scale * (kSqrt2Minus1 * static_cast<double>(mn) + static_cast<double>(mx));
     };
-    const auto pot_F = [&](std::int32_t q, std::int32_t r) -> double {
-        return astar_mode == 0 ? 0.0 : 0.5 * (heuristic(q, r, q_t, r_t) - heuristic(q, r, q_s, r_s));
-    };
-    const auto pot_B = [&](std::int32_t q, std::int32_t r) -> double {
-        return astar_mode == 0 ? 0.0 : 0.5 * (heuristic(q, r, q_s, r_s) - heuristic(q, r, q_t, r_t));
-    };
+    const double init_pot_F = astar_mode == 0 ? 0.0 : 0.5 * (init_heuristic(q_s, r_s, q_t, r_t) - init_heuristic(q_s, r_s, q_s, r_s));
+    const double init_pot_B = astar_mode == 0 ? 0.0 : 0.5 * (init_heuristic(q_t, r_t, q_s, r_s) - init_heuristic(q_t, r_t, q_t, r_t));
 
     auto& tls = lazy_avx2_tls();
     const bool use_tls = static_cast<std::size_t>(grid_size) <= 262144;
@@ -412,11 +431,11 @@ int run_bidir_2d_avx2(const GraphPaths2DParams& p) {
 
     pred_F[start] = -1;
     g_F[start] = (cost_mode == 0) ? c_start : 0.0;
-    heap_F.push_or_decrease(g_F[start] + pot_F(q_s, r_s), static_cast<std::uint32_t>(start));
+    heap_F.push_or_decrease(g_F[start] + init_pot_F, static_cast<std::uint32_t>(start));
 
     pred_B[end] = -1;
     g_B[end] = 0.0;
-    heap_B.push_or_decrease(pot_B(q_t, r_t), static_cast<std::uint32_t>(end));
+    heap_B.push_or_decrease(init_pot_B, static_cast<std::uint32_t>(end));
 
     const double tol = 4.0 * static_cast<double>(grid_size) * std::numeric_limits<double>::epsilon();
     const double one_plus_tol = 1.0 + tol;
@@ -487,6 +506,25 @@ int run_bidir_2d_avx2(const GraphPaths2DParams& p) {
         }
     };
 
+    auto run_search_loop = [&](auto mode_tag) {
+        const auto pot_F = [&](std::int32_t q, std::int32_t r) -> double {
+            double result = 0.0;
+            if constexpr (decltype(mode_tag)::value != 0) {
+                result = 0.5 * (heuristic_mode(mode_tag, q, r, q_t, r_t) - heuristic_mode(mode_tag, q, r, q_s, r_s));
+            } else {
+                (void)q; (void)r;
+            }
+            return result;
+        };
+        const auto pot_B = [&](std::int32_t q, std::int32_t r) -> double {
+            double result = 0.0;
+            if constexpr (decltype(mode_tag)::value != 0) {
+                result = 0.5 * (heuristic_mode(mode_tag, q, r, q_s, r_s) - heuristic_mode(mode_tag, q, r, q_t, r_t));
+            } else {
+                (void)q; (void)r;
+            }
+            return result;
+        };
     while (!heap_F.empty() && !heap_B.empty()) {
         const double top_F = heap_F.top_key();
         const double top_B = heap_B.top_key();
@@ -825,6 +863,13 @@ int run_bidir_2d_avx2(const GraphPaths2DParams& p) {
                 }
             }
         }
+    }
+    };
+    switch (astar_mode) {
+        case 0: run_search_loop(std::integral_constant<int, 0>{}); break;
+        case 1: run_search_loop(std::integral_constant<int, 1>{}); break;
+        case 2: run_search_loop(std::integral_constant<int, 2>{}); break;
+        default: run_search_loop(std::integral_constant<int, 3>{}); break;
     }
 
     if (best_u < 0 || best_v < 0 || !(best_mu < kInfinity)) {
@@ -2942,18 +2987,15 @@ bool shortest_path_viterbi_avx2(
                                         reject_nan, had_nan, local_all_finite);
                                 }
                             } else {
-                                for (std::size_t vi = 0; vi < outer_count; ++vi) {
-                                    cost_offs[vi] = -sd_r[outer_ptr[vi]];
-                                }
                                 if (prev_all_finite) {
-                                    run_viterbi_row_avx2<true, true>(
-                                        c0, mid_end, cur_c_row, prev_c_row_base, dp_p_r,
+                                    run_viterbi_row_avx2<true, false>(
+                                        c0, mid_end, cur_c_row, prev_c_r, dp_p_r,
                                         dp_c_r + row_idx, slice_pred_r + row_idx,
                                         outer_ptr, outer_count, dp_offs, cost_offs,
                                         reject_nan, had_nan, local_all_finite);
                                 } else {
-                                    run_viterbi_row_avx2<false, true>(
-                                        c0, mid_end, cur_c_row, prev_c_row_base, dp_p_r,
+                                    run_viterbi_row_avx2<false, false>(
+                                        c0, mid_end, cur_c_row, prev_c_r, dp_p_r,
                                         dp_c_r + row_idx, slice_pred_r + row_idx,
                                         outer_ptr, outer_count, dp_offs, cost_offs,
                                         reject_nan, had_nan, local_all_finite);
