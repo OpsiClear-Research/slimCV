@@ -669,7 +669,7 @@ node wasm/scripts/portable.mjs
 
 **Browser.** Serve `wasm/` with the cross-origin isolation headers required by the SDK. In the console of a page at the server root, run `await import('/scripts/portable.mjs')`. This runs the same workloads and validation as Node.js. Reload the page for a fresh run.
 
-**Hardware CI.** In the manual CI workflow, select `pipeline_neon` (hosted ARM64) or `pipeline_avx512` (labelled self-hosted runner) to compare native and scalar timings. The contrast probe rejects a different SIMD backend. For a CUDA runner, select `pipeline_cuda` and set `pipeline_cuda_min_devices` to the number of visible devices required. Download the job artifacts for per-device or per-ISA results.
+**Hardware CI.** In the manual CI workflow, select `pipeline_neon` (hosted ARM64) or `pipeline_avx512` to compare native and scalar timings. By default, `pipeline_avx512_runner` uses a self-hosted Linux x64 runner labelled `avx512`. Select `ubuntu-latest` to use a GitHub-hosted runner instead. Hosted CPUs are not guaranteed to support AVX-512, and the job fails if the CPU lacks support. The contrast probe rejects a different SIMD backend. For a CUDA runner, select `pipeline_cuda` and set `pipeline_cuda_min_devices` to the number of visible devices required. Download the job artifacts for per-device or per-ISA results.
 
 For Visual Studio, build the same CMake target and run `build\native\Release\benchmark_pipeline_portable.exe`.
 

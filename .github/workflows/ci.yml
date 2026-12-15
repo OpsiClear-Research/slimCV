@@ -22,9 +22,16 @@ on:
         type: boolean
         default: false
       pipeline_avx512:
-        description: Verify and time AVX-512 on a self-hosted Linux x64 runner labelled avx512
+        description: Verify and time AVX-512 on Linux x64
         type: boolean
         default: false
+      pipeline_avx512_runner:
+        description: Runner for pipeline_avx512 (ubuntu-latest does not guarantee AVX-512)
+        type: choice
+        default: self-hosted
+        options:
+          - self-hosted
+          - ubuntu-latest
       pipeline_cuda:
         description: Verify and time all visible GPUs on a self-hosted Linux x64 runner labelled cuda
         type: boolean
@@ -147,7 +154,7 @@ jobs:
 
   pipeline-avx512:
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline_avx512
-    runs-on: [self-hosted, linux, x64, avx512]
+    runs-on: ${{ fromJSON(inputs.pipeline_avx512_runner == 'ubuntu-latest' && '["ubuntu-latest"]' || '["self-hosted","linux","x64","avx512"]') }}
     env:
       EXPECT_VECTOR: avx512
     steps: *vector-checks
