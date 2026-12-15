@@ -223,6 +223,11 @@ def check(name, *args, rtol=1e-10, atol=1e-12, **options):
     if isinstance(expected, np.ndarray):
         assert result.shape == expected.shape
         assert result.dtype == expected.dtype
+        if name == 'unwrap_phase' and expected.ndim > 1:
+            # Reliability ties can change the reference pixel. Align one
+            # whole-image offset, never independent turns at each pixel.
+            turns = np.rint((result.flat[0] - expected.flat[0]) / (2 * np.pi))
+            expected = expected + turns * (2 * np.pi)
     else:
         assert type(result) is type(expected)
         if isinstance(expected, list):
