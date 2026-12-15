@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def _inventory(version: str) -> dict[str, str]:
     assets = {"wasm-package": f"slimcv-wasm-{version}.tgz"}
     for system, runner, platform in (
-        ("linux", "ubuntu-latest", "linux_x86_64"),
-        ("windows", "windows-latest", "win_amd64"),
+        ("linux", "Linux", "linux_x86_64"),
+        ("windows", "Windows", "win_amd64"),
     ):
         assets[f"sdk-{system}-x86_64"] = f"slimcv-sdk-{system}-x86_64.tar.gz"
         for python in ("3.11", "3.12", "3.13"):

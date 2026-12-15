@@ -20,7 +20,9 @@
 
 ### Python
 
-Release wheels target CPython 3.11–3.13 on Linux and Windows x86-64. For Python 3.10 or 3.14, build from the repository root with a C++20 compiler, CMake and OpenMP. The isolated build uses NumPy 2 headers; the installed extension supports NumPy 1.24 or later where available for your Python version.
+Release wheels target CPython 3.11–3.13 on Linux and Windows x86-64. The Linux wheels and C++ SDK are built and tested on Ubuntu 24.04 (glibc 2.39). The wheels use the `linux_x86_64` tag, not a `manylinux` tag.
+
+For Python 3.10 or 3.14, or Linux systems with older runtime libraries, build from the repository root with a C++20 compiler, CMake and OpenMP. The isolated build uses NumPy 2 headers; the installed extension supports NumPy 1.24 or later where available for your Python version.
 
 ```bash
 pip install .

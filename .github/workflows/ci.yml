@@ -55,7 +55,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Build the SDK and wheels on Ubuntu 24.04 so newer runners don't raise the glibc 2.39 baseline.
+          - os: ubuntu-24.04
             platform: linux-x86_64
           - os: windows-latest
             platform: windows-x86_64
@@ -277,7 +278,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
         python-version: ${{ fromJSON(inputs.release_artifacts && '["3.10","3.11","3.12","3.13","3.14"]' || '["3.12","3.13"]') }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
@@ -353,22 +354,22 @@ jobs:
         run: python -m pytest -q tests/
       - name: Check pipeline correctness and host-relative throughput on compact inputs
         id: pipeline-smoke
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
         run: python formal/verify_pipeline_perf.py --smoke --receipt build/verify-receipts/pipeline-smoke.json
       - uses: actions/upload-artifact@v4
-        if: always() && (steps.pipeline-smoke.outcome == 'success' || steps.pipeline-smoke.outcome == 'failure')
+        if: always() && runner.os == 'Linux' && (steps.pipeline-smoke.outcome == 'success' || steps.pipeline-smoke.outcome == 'failure')
         with:
           name: pipeline-smoke
           path: build/verify-receipts/pipeline-smoke.json
           if-no-files-found: error
       - name: Verify Gaussian correctness with native CPU dispatch
-        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' }}
+        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && runner.os == 'Linux' && matrix.python-version == '3.13' }}
         shell: bash
         run: |
           python formal/verify_gaussian.py --backend cpu --receipt build/verify-receipts/gaussian-cpu.json
           python tools/verify_release_receipts.py --gaussian-receipt build/verify-receipts/gaussian-cpu.json
       - name: Verify Gaussian correctness with scalar CPU dispatch
-        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' }}
+        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && runner.os == 'Linux' && matrix.python-version == '3.13' }}
         shell: bash
         env:
           SLIMCV_DISABLE_SIMD: '1'
@@ -376,7 +377,7 @@ jobs:
           python formal/verify_gaussian.py --backend cpu --receipt build/verify-receipts/gaussian-scalar.json
           python tools/verify_release_receipts.py --gaussian-receipt build/verify-receipts/gaussian-scalar.json
       - uses: actions/upload-artifact@v4
-        if: always() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        if: always() && steps.wheel-install.outcome == 'success' && runner.os == 'Linux' && matrix.python-version == '3.13'
         with:
           name: gaussian-cpu
           path: |
@@ -384,13 +385,13 @@ jobs:
             build/verify-receipts/gaussian-scalar.json
           if-no-files-found: error
       - name: Verify mask correctness with native CPU dispatch
-        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' }}
+        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && runner.os == 'Linux' && matrix.python-version == '3.13' }}
         shell: bash
         run: |
           python formal/verify_masks.py --backend cpu --receipt build/verify-receipts/masks-cpu.json
           python tools/verify_release_receipts.py --mask-receipt build/verify-receipts/masks-cpu.json --check-fingerprint
       - name: Verify mask correctness with scalar CPU dispatch
-        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' }}
+        if: ${{ !cancelled() && steps.wheel-install.outcome == 'success' && runner.os == 'Linux' && matrix.python-version == '3.13' }}
         shell: bash
         env:
           SLIMCV_DISABLE_SIMD: '1'
@@ -398,7 +399,7 @@ jobs:
           python formal/verify_masks.py --backend cpu --receipt build/verify-receipts/masks-scalar.json
           python tools/verify_release_receipts.py --mask-receipt build/verify-receipts/masks-scalar.json --check-fingerprint
       - uses: actions/upload-artifact@v4
-        if: always() && steps.wheel-install.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        if: always() && steps.wheel-install.outcome == 'success' && runner.os == 'Linux' && matrix.python-version == '3.13'
         with:
           name: masks-cpu
           path: |
@@ -408,7 +409,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: inputs.release_artifacts && env.RELEASE_WHEEL == 'true'
         with:
-          name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
+          name: wheel-${{ runner.os }}-py${{ matrix.python-version }}
           path: build/wheels/*.whl
           if-no-files-found: error
 
