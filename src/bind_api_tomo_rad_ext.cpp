@@ -525,7 +525,9 @@ void bind_radiomics_measure(nanobind::module_& sub, nanobind::list& names) {
     names.append("radiomics_ngtdm");
 
     static PyMethodDef rad_functions[] = {
-        SLIMCV_EXPOSE_SIGNATURE(radiomics_glrlm, "image, *, mask=None, levels=32, distances=(1,)"),
+        // inspect on Python 3.10–3.11 strips commas immediately before ')'.
+        // It splits on LF, so CRLF keeps a line break between the comma and ')'.
+        SLIMCV_EXPOSE_SIGNATURE(radiomics_glrlm, "image, *, mask=None, levels=32, distances=(1,\r\n)"),
         SLIMCV_EXPOSE_SIGNATURE(radiomics_glszm, "image, *, mask=None, levels=32"),
         SLIMCV_EXPOSE_SIGNATURE(radiomics_ngtdm, "image, *, mask=None, levels=32, distance=1"),
     };

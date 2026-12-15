@@ -97,7 +97,7 @@ def test_layouts_and_descriptors(dtype,layout,axis):
 
 @pytest.mark.parametrize('dtype',[np.bool_,np.uint8,np.int16,np.float32,np.float64])
 @pytest.mark.parametrize('shape,other,axis',[((),(),None),((0,),(0,),None),((0,),(3,),None),
-    ((3,),(0,),None),((3,0),(5,0),-1),((0,3),(5,3),-1),((3,),(2,3),None),
+    ((3,),(0,),None),((3,0),(5,0),-1),((0,3),(0,3),-1),((0,3),(5,3),-1),((3,),(2,3),None),
     ((2,3),(2,4),-1),((2,3),(4,3),2),((2,3),(4,3),()),((2,3),(4,3),(0,1)),
     ((2,3),(4,3),[-1]),((2,3),(4,3),(-1,))])
 def test_empty_scalar_and_errors(dtype,shape,other,axis):

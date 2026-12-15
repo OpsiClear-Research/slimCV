@@ -1,9 +1,11 @@
+import ast
 import json
 import subprocess
 import sys
 import textwrap
 from importlib import import_module
 from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.metadata import distributions
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -151,6 +153,23 @@ def test_package_identity_and_native_thread_controls():
             assert slimcv.get_num_threads() == count
     finally:
         slimcv.set_num_threads(previous)
+
+
+def test_installed_type_stubs_parse():
+    package = Path(slimcv.__file__).resolve().parent
+    stubs = {path.relative_to(package) for path in package.rglob("*.pyi")}
+    if not stubs and not any(distributions(name="slimcv", path=[str(package.parent)])):
+        pytest.skip("Local extension staging directory, not an installed wheel")
+
+    assert (package / "py.typed").is_file()
+    assert Path("_core/__init__.pyi") in stubs
+    # Compare filenames only; always parse the files shipped to the consumer.
+    source = Path(__file__).resolve().parents[1] / "python" / "slimcv"
+    expected = {path.relative_to(source) for path in source.rglob("*.pyi")}
+    assert expected <= stubs
+    for relative in sorted(stubs):
+        path = package / relative
+        ast.parse(path.read_bytes(), filename=str(path))
 
 
 def test_representative_apis_execute_with_fallback_disabled():

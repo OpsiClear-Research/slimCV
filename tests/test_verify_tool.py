@@ -4,10 +4,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tomllib
 from unittest.mock import Mock
 
 import pytest
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "tools") not in sys.path:

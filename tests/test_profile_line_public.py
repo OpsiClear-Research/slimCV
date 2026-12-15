@@ -8,10 +8,12 @@ from pathlib import Path
 import sys
 import pytest
 if __package__:
+    from . import spline_reference
     from .profile_line_cases import API,STAGES,UNASSESSED,cases,fixture
     from .test_moments_public import original_runtime,metadata
     from .test_moments_derived_public import observe,result_record
 else:
+    import spline_reference
     from profile_line_cases import API,STAGES,UNASSESSED,cases,fixture
     from test_moments_public import original_runtime,metadata
     from test_moments_derived_public import observe,result_record
@@ -121,11 +123,55 @@ STANDALONE = standalone_records(
 )
 
 
+def _reflect_mean_profile(image, *, src, dst, linewidth, order, mode='reflect'):
+    """Bitwise oracle for the 2D float64 mean profiles on SciPy < 1.18."""
+    from math import prod
+    import numpy as np
+    from scipy.ndimage import map_coordinates
+    from skimage.measure.profile import _line_profile_coordinates
+
+    # A wrapped period rounds differently, and frozen profiles bake in the
+    # recording platform's coordinates. Use the pinned 1.18.1 ni_splines.c
+    # operation order, filtering all lines of each axis together.
+    poles = {
+        2: (-0.1715728752538099024,),
+        3: (-0.2679491924311227065,),
+        4: (-0.3613412259002201771, -0.01372542929733912136),
+        5: (-0.4305753470999737919, -0.04309628820326465382),
+    }[order]
+    gain = prod((1 - z) * (1 - 1 / z) for z in poles)
+    coefficients = image.copy()
+    for lines in (coefficients, coefficients.T):
+        lines *= gain
+        n = len(lines)
+        for z in poles:
+            zn = z ** n
+            total = lines[0] + zn * lines[-1]
+            power = z
+            for i in range(1, n):
+                total += power * (lines[i] + zn * lines[-1 - i])
+                power *= z
+            lines[0] += total * z / (1 - zn * zn)
+            for i in range(1, n):
+                lines[i] += z * lines[i - 1]
+            lines[-1] *= z / (z - 1)
+            for i in range(n - 2, -1, -1):
+                lines[i] = z * (lines[i + 1] - lines[i])
+
+    coords = _line_profile_coordinates(src, dst, linewidth)
+    pixels = map_coordinates(coefficients, coords, order=order, mode=mode, prefilter=False)
+    return np.mean(np.flip(pixels, axis=1), axis=1)
+
+
 def reference_measure_case(spec, np):
     from importlib import import_module
     original = import_module('skimage.measure.profile')
     image, options, events = fixture(spec, np)
-    captured, observed = captured_call(original.profile_line, image, options, spec['policy'], np)
+    call = original.profile_line
+    if (options.get('order') in (2, 3, 4, 5) and options.get('mode', 'reflect') == 'reflect'
+            and spline_reference.legacy_reflect()):
+        call = _reflect_mean_profile
+    captured, observed = captured_call(call, image, options, spec['policy'], np)
     validate(spec, captured, observed, np)
     bound = None
     return observed, bound
@@ -235,5 +281,11 @@ def test_complex_profile_splines(order, mode):
     imag = measure.profile_line(image.imag, **options, cval=2)
     np.testing.assert_array_equal(result, real + 1j*imag)
     if importlib.util.find_spec('skimage'):
-        from skimage.measure import profile_line
-        np.testing.assert_allclose(result, profile_line(image, **options, cval=-3+2j), atol=1e-11)
+        if mode == 'reflect' and order > 1 and spline_reference.legacy_reflect():
+            coords = _coordinate_reference(options['src'], options['dst'], options['linewidth'])
+            pixels = spline_reference.map_coordinates(image, coords, order=order, mode=mode, cval=-3+2j)
+            expected = np.flip(pixels, axis=1)
+        else:
+            from skimage.measure import profile_line
+            expected = profile_line(image, **options, cval=-3+2j)
+        np.testing.assert_allclose(result, expected, atol=1e-11)

@@ -151,6 +151,7 @@ def test_radiomics_glrlm_2d_and_3d():
         [9, 0, 1],
     ], dtype=np.float64)
     np.testing.assert_allclose(res["matrix"], expected_mat)
+    np.testing.assert_array_equal(measure.radiomics_glrlm(img2d, levels=3)["matrix"], expected_mat)
     assert 0.0 < res["rp"] <= 1.0
 
     vol3d = np.arange(27, dtype=np.float64).reshape(3, 3, 3)

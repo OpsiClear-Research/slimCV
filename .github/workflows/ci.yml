@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       release_artifacts:
-        description: Test all release Python versions and upload the tested wheels and SDKs
+        description: Test Python compatibility and upload only the release wheels and SDKs
         type: boolean
         default: false
   workflow_dispatch:
@@ -278,9 +278,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ${{ fromJSON(inputs.release_artifacts && '["3.11","3.12","3.13"]' || '["3.12","3.13"]') }}
+        python-version: ${{ fromJSON(inputs.release_artifacts && '["3.10","3.11","3.12","3.13","3.14"]' || '["3.12","3.13"]') }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      RELEASE_WHEEL: ${{ contains(fromJSON('["3.11","3.12","3.13"]'), matrix.python-version) }}
     steps:
       - *checkout
       - uses: actions/setup-python@v6
@@ -319,18 +320,34 @@ jobs:
           python -m venv build/wheel-test
           $python = if ($IsWindows) { "build/wheel-test/Scripts/python.exe" } else { "build/wheel-test/bin/python" }
           $wheel = (Get-Item build/wheels/*.whl).FullName
-          & $python -m pip install numpy pytest
+          $tests = "tests/test_slimcv_packaging.py", "tests/test_threshold_mean.py"
+          $requirements = switch ("${{ matrix.python-version }}") {
+            "3.10" { "numpy>=2,<3", "numpy==1.24.0" }
+            "3.11" { "numpy", "numpy==1.24.0" }
+            default { "numpy" }
+          }
           & $python -m pip install --no-deps "$wheel"
-          & $python -m pytest -q tests/test_slimcv_packaging.py tests/test_threshold_mean.py
+          foreach ($numpy in $requirements) {
+            & $python -m pip install "$numpy" pytest
+            & $python -m pytest -q @tests
+            if ($env:RELEASE_WHEEL -eq 'false') {
+              $env:SLIMCV_DISABLE_SIMD = '1'
+              & $python -m pytest -q @tests
+              $env:SLIMCV_DISABLE_SIMD = $null
+            }
+          }
       - name: Install functional test dependencies
+        if: env.RELEASE_WHEEL == 'true'
         id: wheel-install
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $wheel = (Get-Item build/wheels/*.whl).FullName
           python -m pip install "${wheel}[test]" "PyWavelets>=1.4"
       - name: Test live wheel with native dispatch
+        if: env.RELEASE_WHEEL == 'true'
         run: python -m pytest -q tests/
       - name: Test live wheel with scalar dispatch
+        if: env.RELEASE_WHEEL == 'true'
         env:
           SLIMCV_DISABLE_SIMD: '1'
         run: python -m pytest -q tests/
@@ -389,7 +406,7 @@ jobs:
             build/verify-receipts/masks-scalar.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: inputs.release_artifacts
+        if: inputs.release_artifacts && env.RELEASE_WHEEL == 'true'
         with:
           name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
           path: build/wheels/*.whl

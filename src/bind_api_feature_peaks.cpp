@@ -14,25 +14,48 @@ array peak_image(object im) {
     return a;
 }
 object separated(object coordinates, int distance, double p, double cap, bool inclusive) {
+    const bool chebyshev = std::isinf(p);
+    const bool powered = !chebyshev && p > 0;
+    // Every int radius fits in double through p=32. Scale larger powers to avoid overflow.
+    const bool scale = powered && p > 32 && distance > 1;
+    const double limit = !powered ? distance : scale ? 1 : std::pow(distance, p);
+    const auto rejects = [&](const auto &point, const auto &other) {
+        double norm = 0;
+        int nonzero = 0;
+        bool boundary = false;
+        for (Py_ssize_t axis = 0; axis < Py_ssize_t(nb::len(point)); ++axis) {
+            const double delta = std::abs(real(at(point, axis)) - real(at(other, axis)));
+            if (chebyshev || powered) {
+                if (inclusive ? delta > distance : delta >= distance)
+                    return false;
+                if (chebyshev || delta == 0)
+                    continue;
+                // A finite norm with one full-radius component is on the
+                // boundary only if every other component is exactly zero.
+                ++nonzero;
+                boundary |= delta == distance;
+                if (boundary && nonzero > 1)
+                    return false;
+            }
+            norm += std::pow(scale ? delta / distance : delta, p);
+        }
+        if (chebyshev)
+            return true;
+        if (!powered)
+            norm = std::pow(norm, 1 / p);
+        return inclusive ? norm <= limit : norm < limit;
+    };
     list selected;
     for (auto point : coordinates) {
         if (double(nb::len(selected)) >= cap)
             break;
         bool keep = true;
         if (inclusive || distance > 1)
-            for (auto other : selected) {
-                double norm = 0;
-                for (Py_ssize_t axis = 0; axis < Py_ssize_t(nb::len(point)); ++axis) {
-                    double delta = std::abs(real(at(point, axis)) - real(at(other, axis)));
-                    norm = std::isinf(p) ? std::max(norm, delta) : norm + std::pow(delta, p);
-                }
-                if (!std::isinf(p))
-                    norm = std::pow(norm, 1 / p);
-                if (inclusive ? norm <= distance : norm < distance) {
+            for (auto other : selected)
+                if (rejects(point, other)) {
                     keep = false;
                     break;
                 }
-            }
         if (keep)
             selected.append(point);
     }

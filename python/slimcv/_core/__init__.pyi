@@ -10,6 +10,7 @@ from slimcv._core import (
     draw as draw,
     exposure as exposure,
     feature as feature,
+    fft as fft,
     filters as filters,
     future as future,
     graph as graph,

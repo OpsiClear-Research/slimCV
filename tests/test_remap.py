@@ -5,6 +5,11 @@ import slimcv
 
 scipy_ndimage = pytest.importorskip("scipy.ndimage")
 
+if __package__:
+    from . import spline_reference
+else:
+    import spline_reference
+
 
 # ---------------------------------------------------------------------------
 # 1. slimcv.transform.map_coordinates vs scipy.ndimage.map_coordinates
@@ -27,7 +32,7 @@ def test_map_coordinates_scipy_parity(shape, order, mode, prefilter):
     actual = slimcv.transform.map_coordinates(
         x, coords, order=order, mode=mode, cval=-3.25, prefilter=prefilter
     )
-    expected = scipy_ndimage.map_coordinates(
+    expected = spline_reference.map_coordinates(
         x, coords, order=order, mode=mode, cval=-3.25, prefilter=prefilter
     )
     assert actual.shape == expected.shape
@@ -64,7 +69,7 @@ def test_map_coordinates_dtypes_and_output(dtype, order):
     out_f32 = slimcv.transform.map_coordinates(
         x, coords, output=np.float32, order=order, mode="reflect"
     )
-    ref_f32 = scipy_ndimage.map_coordinates(
+    ref_f32 = spline_reference.map_coordinates(
         x, coords, output=np.float32, order=order, mode="reflect"
     )
     assert out_f32.dtype == np.float32
@@ -88,7 +93,7 @@ def test_map_coordinates_nan_and_empty(mode):
         [1.0, 2.0, 2.0, 2.0, 2.5],
     ])
     actual = slimcv.transform.map_coordinates(x, coords, order=3, mode=mode, cval=-7.0)
-    expected = scipy_ndimage.map_coordinates(x, coords, order=3, mode=mode, cval=-7.0)
+    expected = spline_reference.map_coordinates(x, coords, order=3, mode=mode, cval=-7.0)
     if mode == "wrap":
         assert actual[1] == -7.0
         np.testing.assert_allclose(actual[[0, 2, 3, 4]], expected[[0, 2, 3, 4]], rtol=1e-12, atol=1e-12)
@@ -195,5 +200,5 @@ def test_remap_spline_cubic_matches_scipy(mode):
     mx = rng.uniform(-1.0, 15.0, size=(8, 9))
     out = slimcv.transform.remap(img, my, mx, order=3, mode=mode, prefilter=True)
     for ch in range(3):
-        ref = scipy_ndimage.map_coordinates(img[:, :, ch], [my, mx], order=3, mode=mode)
+        ref = spline_reference.map_coordinates(img[:, :, ch], [my, mx], order=3, mode=mode)
         np.testing.assert_allclose(out[:, :, ch], ref, rtol=1e-11, atol=1e-11)

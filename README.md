@@ -20,7 +20,7 @@
 
 ### Python
 
-Install a matching wheel (release targets: Linux and Windows x86-64, Python 3.11–3.13), or build from the repository root with a C++20 compiler, CMake and OpenMP:
+Release wheels target CPython 3.11–3.13 on Linux and Windows x86-64. For Python 3.10 or 3.14, build from the repository root with a C++20 compiler, CMake and OpenMP. The isolated build uses NumPy 2 headers; the installed extension supports NumPy 1.24 or later where available for your Python version.
 
 ```bash
 pip install .
@@ -380,7 +380,7 @@ Measured single-threaded (`1` thread on both sides, `OPENBLAS/MKL/OMP/BLIS_NUM_T
 | `color.xyz_tristimulus_values` *(micro-call)* | `float64` | 0.0006 ms | 0.0009 ms | 0.67x |
 | `data.file_hash` *(SHA-256)* | `float64` | 0.326 ms | 1.897 ms | 0.17x |
 
-These figures describe that receipt only. For a current comparison, install the benchmark dependencies and run the **406 functions in the original catalog** from the repository root. This excludes classes and extensions. The report under `build/benchmarks/` lists timings, errors and fallbacks separately.
+These figures describe that receipt only. For a current comparison, use Python 3.11 or later (required by scikit-image 0.26.0), install the benchmark dependencies and run the **406 functions in the original catalog** from the repository root. This excludes classes and extensions. The report under `build/benchmarks/` lists timings, errors and fallbacks separately.
 
 ```bash
 python -m pip install ".[benchmark]"
@@ -495,6 +495,8 @@ QEMU NEON and Bochs AVX-512 each reproduced the exact 256² contrast mask (check
 </details>
 
 ## Verification & Testing
+
+For a release dry run, dispatch [Release packages](.github/workflows/release.yml) on `main`, **not a tag**. It checks the six Python wheels, two native SDK archives and one WebAssembly npm package without publishing. A `v` tag must match the package version and still point to the verified commit to publish.
 
 Tagged publication depends on native, Python, WebAssembly (including a packed-package smoke test) and formal checks for the tagged source. It does **not** certify GPU execution, every CPU instruction set, or performance. Rebuild and rerun on the target hardware; retain receipts with the corresponding revision and build settings. A skipped test, a matching result after CPU fallback or an old local log is not device evidence.
 
@@ -617,7 +619,9 @@ Keep the machine idle. The performance check rejects unstable calibration before
 
 ### Broader parity tests
 
-With `.[test]` installed (use Python 3.13 for the pinned reference package) and the native SDK built as above, run from the repository root. The WebAssembly Quick Start lists the separate Node checks.
+The `.[test]` extra installs the scikit-image 0.26.0 reference on Python 3.11 and later. On Python 3.10 it omits that reference; run `python -m pytest -q tests/test_slimcv_packaging.py tests/test_threshold_mean.py` for standalone coverage. Release CI checks source builds on 3.10 and 3.14 separately from the published wheels, including the NumPy 1.24.0 minimum on 3.10 and 3.11.
+
+For full parity, use Python 3.11–3.13 with `.[test]` installed and the native SDK built as above. Run from the repository root. The WebAssembly Quick Start lists the separate Node checks.
 
 ```bash
 python -m pytest -q tests/

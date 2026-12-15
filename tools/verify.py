@@ -13,7 +13,7 @@ import sys
 import tempfile
 from typing import Callable, Mapping, Sequence
 
-SUPPORTED_PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
+SUPPORTED_PYTHON_VERSIONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 
 
 def repo_root() -> Path:
@@ -227,12 +227,17 @@ def build_plan(
         create_cmd = (f"python{python_version}", "-m", "venv", str(venv_dir)) if is_gcc else (
             "py", f"-{python_version}", "-m", "venv", str(venv_dir)
         )
+        pytest_cmd = (py_bin, "-m", "pytest")
+        pytest_step = "pytest"
+        if python_version == "3.10":
+            pytest_step = "pytest-standalone"
+            pytest_cmd += ("tests/test_slimcv_packaging.py", "tests/test_threshold_mean.py")
         steps = (
             StepSpec("venv", create_cmd, str(root)),
             StepSpec("install", tuple(pip_cmd), str(root), env_set=env_install),
-            StepSpec("pytest-normal", (py_bin, "-m", "pytest"), str(root),
+            StepSpec(f"{pytest_step}-normal", pytest_cmd, str(root),
                      env_unset=("SLIMCV_DISABLE_SIMD",)),
-            StepSpec("pytest-scalar", (py_bin, "-m", "pytest"), str(root),
+            StepSpec(f"{pytest_step}-scalar", pytest_cmd, str(root),
                      env_set={"SLIMCV_DISABLE_SIMD": "1"}),
         )
         return ProfilePlan(profile, root, bdir, "Ninja" if is_gcc else None,
@@ -328,7 +333,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="SlimCV verification profile planner")
     parser.add_argument("--profile", required=True,
                         choices=["msvc", "gcc13", "python-msvc", "python-gcc13", "wasm", "formal", "perf", "asan-ubsan"])
-    parser.add_argument("--python-version", default="3.13", choices=SUPPORTED_PYTHON_VERSIONS)
+    parser.add_argument("--python-version", default="3.13", choices=SUPPORTED_PYTHON_VERSIONS,
+                        help="Python profiles: 3.10 runs standalone installed-package checks only; "
+                             "3.11 through 3.14 run the full suite with scikit-image 0.26.0 parity.")
     parser.add_argument("--install-sdk", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--receipt", type=Path, default=None)

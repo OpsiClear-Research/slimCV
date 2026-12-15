@@ -1,15 +1,15 @@
+from types import ModuleType
+
 import numpy
 
-from slimcv.morphology import (
-    binary as binary,
-    convex_hull as convex_hull,
-    extrema as extrema,
-    footprints as footprints,
-    gray as gray,
-    grayreconstruct as grayreconstruct,
-    isotropic as isotropic,
-    misc as misc
-)
+binary: ModuleType
+convex_hull: ModuleType
+extrema: ModuleType
+footprints: ModuleType
+gray: ModuleType
+grayreconstruct: ModuleType
+isotropic: ModuleType
+misc: ModuleType
 
 
 def footprint_rectangle(shape: object | None, *, dtype: object | None = numpy.uint8, decomposition: object | None = None) -> object: ...
@@ -64,9 +64,9 @@ def isotropic_closing(image: object | None, radius: float, out: object | None = 
 
 def label(label_image: object | None, background: object | None = None, return_num: bool = False, connectivity: object | None = None) -> object: ...
 
-def remove_small_objects(ar: object | None, min_size: object | None = <DEPRECATED>, connectivity: int = 1, *, max_size: object | None = 64, out: object | None = None) -> object: ...
+def remove_small_objects(ar: object | None, min_size: object | None = ..., connectivity: int = 1, *, max_size: object | None = 64, out: object | None = None) -> object: ...
 
-def remove_small_holes(ar: object | None, area_threshold: object | None = <DEPRECATED>, connectivity: int = 1, *, max_size: object | None = 64, out: object | None = None) -> object: ...
+def remove_small_holes(ar: object | None, area_threshold: object | None = ..., connectivity: int = 1, *, max_size: object | None = 64, out: object | None = None) -> object: ...
 
 def remove_objects_by_distance(label_image: object | None, min_distance: float, *, priority: object | None = None, p_norm: float = 2, spacing: object | None = None, out: object | None = None) -> object: ...
 

@@ -23,18 +23,49 @@ jobs:
   formal:
     uses: ./.github/workflows/formal.yml
 
+  verify:
+    if: success() && !github.event.deleted
+    needs: [ci, wasm, formal]
+    runs-on: ubuntu-latest
+    outputs:
+      manifest: ${{ steps.assets.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      # Keep each upload separate so duplicate filenames cannot mask one another.
+      - &download
+        uses: actions/download-artifact@v5
+        with:
+          pattern: '{wheel-*,sdk-*,wasm-package}'
+          path: release-assets
+      - name: Verify the release candidate
+        id: assets
+        run: |
+          python tools/verify_release_assets.py release-assets --ref "$GITHUB_REF"
+          {
+            echo 'manifest<<EOF'
+            sha256sum release-assets/*/*
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
   publish:
     if: success() && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
-    needs: [ci, wasm, formal]
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
-        with:
-          pattern: '{wheel-*,sdk-*,wasm-package}'
-          path: release-assets
-          merge-multiple: true
+      - *download
+      - name: Match the verified files and checksums
+        env:
+          MANIFEST: ${{ needs.verify.outputs.manifest }}
+        run: |
+          sha256sum release-assets/*/* | diff -u <(echo "$MANIFEST") -
       - name: Ensure the tag still points to the verified commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,6 +80,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           fail_on_unmatched_files: true
           files: |
-            release-assets/*.whl
-            release-assets/*.tar.gz
-            release-assets/*.tgz
+            release-assets/*/*.whl
+            release-assets/*/*.tar.gz
+            release-assets/*/*.tgz

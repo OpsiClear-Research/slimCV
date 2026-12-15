@@ -5,6 +5,11 @@ import slimcv
 
 scipy_ndimage = pytest.importorskip("scipy.ndimage")
 
+if __package__:
+    from . import spline_reference
+else:
+    import spline_reference
+
 
 # ---------------------------------------------------------------------------
 # 1. slimcv.transform.windowed_resample
@@ -69,7 +74,11 @@ def test_spline_filter_scipy_parity(shape, order, mode, scipy_mode):
         # SciPy spline_filter only supports orders 2..5; order < 2 is identity prefilter.
         np.testing.assert_allclose(actual, x, rtol=1e-12, atol=1e-12)
     else:
-        expected = scipy_ndimage.spline_filter(x, order=order, mode=scipy_mode)
+        # Unpadded nearest uses the same half-sample boundary as reflect.
+        if scipy_mode in ("reflect", "nearest") and spline_reference.legacy_reflect():
+            expected = spline_reference.reflect_coefficients(x, order)
+        else:
+            expected = scipy_ndimage.spline_filter(x, order=order, mode=scipy_mode)
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
 

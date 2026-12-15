@@ -470,13 +470,18 @@ array match_histograms(array a, array ref, nb::handle channel_axis) {
         throw nb::type_error("unsigned-image histogram matching requires integer reference bins");
     auto left = histogram_input(a, axis.has_value()), right = histogram_input(ref, axis.has_value());
     auto out = allocate(a, dt);
-    if (channels) {
+    const auto size = a.size(), reference_size = ref.size();
+    if (channels && !size && !reference_size) {
+        // NumPy versions differ on whether empty quantiles can interpolate an empty CDF.
+        auto empty = b::alloc_c_array<double>({0});
+        nb::module_::import_("numpy").attr("interp")(empty, empty, empty);
+    } else if (channels) {
         auto it = b::pixel_type(left.data.dtype()), rt = b::pixel_type(right.data.dtype()),
              ot = b::pixel_type(dt, false);
         bool swap = !b::is_native_byteorder(dt);
         nb::gil_scoped_release release;
         match_histograms_strided_into(left.data.data(), right.data.data(), out.mutable_data(),
-                                      a.size() / channels, ref.size() / channels, channels, it, rt, ot,
+                                      size / channels, reference_size / channels, channels, it, rt, ot,
                                       {left.pixels, left.channels, right.pixels, right.channels},
                                       unsigned_source, half, swap);
     }

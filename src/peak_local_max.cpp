@@ -47,8 +47,12 @@ std::vector<Cell> suppress(const std::vector<Cell>& ordered, const Box& box,
     const auto rejects = [=](int row, int column) {
         if (norm != PeakNorm::minkowski)
             return distance_power(row, column, norm) < limit;
-        const double distance = std::pow(std::abs(row), p) + std::pow(column, p);
-        return distance <= powered_radius && (inclusive || std::pow(distance, 1 / p) < radius);
+        row = std::abs(row);
+        // At large p a second nonzero term can round away at the boundary.
+        if (row == radius || column == radius)
+            return inclusive && (row == 0 || column == 0);
+        const double distance = std::pow(row, p) + std::pow(column, p);
+        return inclusive ? distance <= powered_radius : distance < powered_radius;
     };
     std::vector<int> reach(std::size_t(1 + 2 * radius));
     for (int row = -radius; row <= radius; ++row) {

@@ -34,6 +34,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
 
@@ -44,7 +45,12 @@ Issues = "https://github.com/OpsiClear-Research/slimCV/issues"
 Changelog = "https://github.com/OpsiClear-Research/slimCV/releases"
 
 [project.optional-dependencies]
-test = ["pytest>=8", "scikit-image==0.26.0", "scipy>=1.11"]
+test = [
+    "pytest>=8",
+    "scikit-image==0.26.0; python_version >= '3.11'",
+    "scipy>=1.11",
+    "tomli>=2; python_version < '3.11'",
+]
 benchmark = [
     "opencv-python-headless>=4.8",
     "scikit-image==0.26.0",

@@ -34,8 +34,9 @@ def assert_same(actual, expected):
         np.testing.assert_array_equal(actual, expected)
 
 
-def call_native(name, *args, **kwargs):
-    expected = getattr(stock, name)(*args, **kwargs)
+def call_native(name, *args, expected=None, **kwargs):
+    if expected is None:
+        expected = getattr(stock, name)(*args, **kwargs)
     actual = getattr(xx.feature, name)(*args, **kwargs)
     assert_same(actual, expected)
     assert all(not np.shares_memory(actual, arr) for arr in (*args, *kwargs.values())
@@ -71,11 +72,26 @@ def test_installed_signature_and_binding(name, entry, monkeypatch, strict):
         assert calls[0][1] is corners
 
 
+def _plateau_peaks(image, *, min_distance, p_norm, num_peaks=None, **kwargs):
+    # Keep stock filtering and intensity order, but defer spacing and the cap.
+    footprint = np.ones((2 * min_distance + 1,) * image.ndim, dtype=bool)
+    candidates = stock.peak_local_max(image, min_distance=1, footprint=footprint, **kwargs)
+    kept = []
+    for point in candidates:
+        # Scaling first makes an axial tie exactly one for every Minkowski norm.
+        if all(np.linalg.norm((point - other) / min_distance, ord=p_norm) >= 1
+               for other in kept):
+            kept.append(point)
+    return np.asarray(kept[:num_peaks], dtype=candidates.dtype)
+
+
 @pytest.mark.parametrize('name', ['peak_local_max', 'corner_peaks'])
 @pytest.mark.parametrize('dtype', [np.float32, np.float64, np.uint8])
 @pytest.mark.parametrize('norm', [1, 1.5, 2, 3, np.inf])
 @live_reference
 def test_peaks_and_connected_suppression(name, dtype, norm, strict):
+    from scipy.spatial.distance import cdist
+
     image = np.zeros((19, 23), dtype=dtype)
     image[2:7, 3:10] = 7
     image[14:17, 15:18] = 7
@@ -85,10 +101,27 @@ def test_peaks_and_connected_suppression(name, dtype, norm, strict):
     for kwargs in ({'exclude_border': (1, 0), 'min_distance': 3, 'p_norm': norm},
                    {'exclude_border': False, 'min_distance': 2, 'p_norm': norm,
                     'num_peaks': 5, 'threshold_abs': 2, 'threshold_rel': 0.2}):
-        call_native(name, image, **kwargs)
+        expected = None
+        radius = kwargs['min_distance']
+        # Some SciPy builds round an exact axial tie down in skimage's strict < check.
+        if name == 'peak_local_max' and cdist([[0, 0]], [[radius, 0]], 'minkowski', p=norm)[0, 0] < radius:
+            expected = _plateau_peaks(image, **kwargs)
+        call_native(name, image, expected=expected, **kwargs)
         if name == 'corner_peaks':
             call_native(name, image, indices=False, **kwargs)
     np.testing.assert_array_equal(image, before)
+
+
+@pytest.mark.parametrize('radius', [3, 4, 6, 8])
+@pytest.mark.parametrize('norm', [1.5, 3])
+def test_exact_axial_peak_spacing(radius, norm, strict):
+    image = np.zeros((radius + 3, radius + 3))
+    image[1, 1] = image[1, 1 + radius] = image[1 + radius, 1] = 1
+    expected = np.argwhere(image)
+    for footprint in (None, np.ones((3, 3), dtype=bool)):
+        kwargs = dict(min_distance=radius, p_norm=norm, exclude_border=False, footprint=footprint)
+        assert_same(strict.peak_local_max(image, **kwargs), expected)
+        assert_same(strict.corner_peaks(image, **kwargs), expected[:1])
 
 
 @pytest.mark.parametrize('labels_dtype', [np.int32, np.int64])

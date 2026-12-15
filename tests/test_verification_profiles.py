@@ -18,30 +18,31 @@ import verify  # noqa: E402
 
 def test_repo_root_and_isolated_build_plans():
     assert verify.repo_root() == ROOT
-    assert verify.SUPPORTED_PYTHON_VERSIONS == ("3.11", "3.12", "3.13")
-    plans = {
-        "msvc": verify.build_plan("msvc"),
-        "gcc13": verify.build_plan("gcc13"),
-        "wasm": verify.build_plan("wasm"),
-        "py311": verify.build_plan("python-msvc", python_version="3.11"),
-        "py312": verify.build_plan("python-msvc", python_version="3.12"),
-        "py313": verify.build_plan("python-msvc", python_version="3.13"),
-        "gpy311": verify.build_plan("python-gcc13", python_version="3.11"),
-        "gpy312": verify.build_plan("python-gcc13", python_version="3.12"),
-        "gpy313": verify.build_plan("python-gcc13", python_version="3.13"),
-    }
-    build_dirs = {plans[k].build_dir for k in ("msvc", "gcc13", "wasm")}
-    assert len(build_dirs) == 3
+    plans = {profile: verify.build_plan(profile) for profile in ("msvc", "gcc13", "wasm")}
+    assert len({plan.build_dir for plan in plans.values()}) == 3
     assert plans["wasm"].build_dir == ROOT / "build" / "wasm"
-    venvs = {plans[k].venv_dir for k in ("py311", "py312", "py313", "gpy311", "gpy312", "gpy313")}
-    assert len(venvs) == 6
     assert any(s.argv[:2] == ("cmake", "-S") and "Ninja" in s.argv for s in plans["msvc"].steps)
     assert any("-DCMAKE_CXX_COMPILER=g++-13" in s.argv for s in plans["gcc13"].steps)
-    assert any("--config-settings" in s.argv and "build-dir=build/gcc13-wheel/{wheel_tag}" in s.argv for s in plans["gpy313"].steps)
-    assert any("CXX" in s.env_set and s.env_set["CXX"] == "g++-13" for s in plans["gpy313"].steps)
-    for key in ("py311", "py312", "py313"):
-        install_step = next(s for s in plans[key].steps if s.name == "install")
-        assert "cmake.define.SLIMCV_INSTALL_SDK=OFF" in install_step.argv
+
+
+def test_python_profiles_isolate_installs_and_select_supported_suites():
+    plans = [
+        verify.build_plan(profile, python_version=version)
+        for profile in ("python-msvc", "python-gcc13")
+        for version in ("3.10", "3.11", "3.12", "3.13", "3.14")
+    ]
+    assert len({plan.venv_dir for plan in plans}) == len(plans)
+    for plan in plans:
+        _, install, normal, scalar = plan.steps
+        assert ".[test]" in install.argv
+        assert "cmake.define.SLIMCV_INSTALL_SDK=OFF" in install.argv
+        if plan.profile == "python-gcc13":
+            assert "--config-settings" in install.argv and "build-dir=build/gcc13-wheel/{wheel_tag}" in install.argv
+            assert install.env_set["CXX"] == "g++-13"
+        targets = ("tests/test_slimcv_packaging.py", "tests/test_threshold_mean.py") if plan.python_version == "3.10" else ()
+        assert normal.argv == scalar.argv == (install.argv[0], "-m", "pytest", *targets)
+        assert "SLIMCV_DISABLE_SIMD" in normal.env_unset
+        assert scalar.env_set["SLIMCV_DISABLE_SIMD"] == "1"
 
 
 def test_preflight_checks_compiler_identity():

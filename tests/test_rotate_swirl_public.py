@@ -6,6 +6,11 @@ import warnings
 import numpy as np
 import pytest
 
+if __package__:
+    from . import spline_reference
+else:
+    import spline_reference
+
 
 CASES = (
     ('rotate', np.float32, (19, 23), dict(angle=31.5)),
@@ -66,8 +71,17 @@ def test_native_public_parity(name, dtype, shape, options):
     before = image.copy()
     public, stock = getattr(xx.transform, name), getattr(original, name)
     assert inspect.signature(public) == inspect.signature(stock)
-    expected, error, notices = _observe(stock, image, options)
+    reference_image = image
+    if (name == 'rotate' and options.get('order') == 2 and options.get('mode') == 'symmetric'
+            and spline_reference.legacy_reflect()):
+        # Move the faulty prefilter endpoints away by one reflected tile on
+        # each side. The default rotation center translates with the image.
+        h, w = image.shape
+        reference_image = np.pad(image, ((h, h), (w, w)), mode='symmetric')
+    expected, error, notices = _observe(stock, reference_image, options)
     assert error is None
+    if reference_image is not image:
+        expected = expected[h:-h, w:-w].copy()
     initial = xx.get_num_threads()
     try:
         for count in ((1, 4) if xx._core.has_openmp else (1,)):
