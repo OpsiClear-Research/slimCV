@@ -58,7 +58,8 @@ jobs:
           # Build the SDK and wheels on Ubuntu 24.04 so newer runners don't raise the glibc 2.39 baseline.
           - os: ubuntu-24.04
             platform: linux-x86_64
-          - os: windows-latest
+          # Build both binaries with VS 2022 to avoid newer MSVC runtime symbols unavailable to VS 2022 consumers.
+          - os: windows-2022
             platform: windows-x86_64
     steps:
       - &checkout
@@ -278,7 +279,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-2022]
         python-version: ${{ fromJSON(inputs.release_artifacts && '["3.10","3.11","3.12","3.13","3.14"]' || '["3.12","3.13"]') }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'

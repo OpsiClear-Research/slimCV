@@ -51,6 +51,8 @@ mask = edges > thresh
 
 ### C++20 CMake SDK
 
+The Windows x86-64 SDK and wheels are built with Visual Studio 2022 (MSVC v143). Use the latest [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) for the wheels. To link the static SDK, use up-to-date Visual Studio 2022 17.14 build tools or newer.
+
 Use the `slimcv-sdk-<platform>.tar.gz` release archive or build, test and install the static SDK from source (CMake ≥ 3.20, C and C++ compilers):
 
 ```bash
