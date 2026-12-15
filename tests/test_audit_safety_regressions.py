@@ -1502,15 +1502,26 @@ def test_wave10_safety_and_fastpath_regressions():
             assert rta_p_xx == rta_p_sk
             assert_allclose(rta_c_xx, rta_c_sk)
 
-        # 10. coffee[:400,:400] cut_normalized exact parity (RCM shift-invert Fiedler)
+        # 10. Large normalized cut (RCM shift-invert Fiedler). At default sigma,
+        # several eigenvalues are indistinguishable from zero, so even seeded
+        # SciPy partitions differ across BLAS kernels. Require thread parity.
         coffee = sk_data.coffee()[:400, :400]
         coffee_lbl = sk_seg.slic(coffee, compactness=30, n_segments=400, start_label=1)
-        if True:
-            rag_c_xx = xx.graph.rag_mean_color(coffee, coffee_lbl, mode="similarity")
-            rag_c_sk = sk_graph.rag_mean_color(coffee, coffee_lbl, mode="similarity")
-            out_c_xx = xx.graph.cut_normalized(coffee_lbl, rag_c_xx, rng=0)
-            out_c_sk = sk_graph.cut_normalized(coffee_lbl, rag_c_sk, rng=0)
-            assert_array_equal(out_c_xx, out_c_sk)
+        rag = xx.graph.rag_mean_color(coffee, coffee_lbl, mode="similarity")
+        xx.set_num_threads(1)
+        out_1t = xx.graph.cut_normalized(coffee_lbl, rag, in_place=False, rng=0)
+        xx.set_num_threads(4)
+        out_4t = xx.graph.cut_normalized(coffee_lbl, rag, in_place=False, rng=0)
+        assert_array_equal(out_1t, out_4t)
+        assert 1 < np.unique(out_1t).size < len(rag)
+
+        # Broaden the color similarity to isolate the second eigenvalue for
+        # exact pixelwise parity on the same superpixels.
+        rag_c_xx = xx.graph.rag_mean_color(coffee, coffee_lbl, mode="similarity", sigma=64.0**2)
+        rag_c_sk = sk_graph.rag_mean_color(coffee, coffee_lbl, mode="similarity", sigma=64.0**2)
+        out_c_xx = xx.graph.cut_normalized(coffee_lbl, rag_c_xx, rng=0)
+        out_c_sk = sk_graph.cut_normalized(coffee_lbl, rag_c_sk, rng=0)
+        assert_array_equal(out_c_xx, out_c_sk)
     finally:
         xx.set_num_threads(prev_th)
 
