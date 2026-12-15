@@ -1,5 +1,5 @@
 #include "slimcv/gabor_filter.hpp"
-#include "slimcv/gabor.hpp"
+#include "gabor_math_detail.hpp"
 #include "bind_helpers.hpp"
 #include "bind_pixel_type.hpp"
 #include "bind_numpy.hpp"
@@ -38,10 +38,21 @@ void bind_gabor(nb::module_& m) {
             double sx2,double sy2,double frequency,double offset,double normalization,bool single){
         if(height>std::size_t(PY_SSIZE_T_MAX) || width>std::size_t(PY_SSIZE_T_MAX))throw nb::value_error("Gabor dimensions overflow");
         const Py_ssize_t shape[]{Py_ssize_t(height),Py_ssize_t(width)};
-        auto output=bindings::empty_c_array(single ? slimcv::bindings::dtype::of<std::complex<float>>() : slimcv::bindings::dtype::of<std::complex<double>>(),shape,2);
-        auto* out_ptr=output.mutable_data();
-        {nb::gil_scoped_release release;slimcv::gabor_kernel_accurate_into(out_ptr,single,height,width,
-            {ct,st,sx2,sy2,frequency,offset,normalization});}
+        auto exponents=bindings::empty_c_array<std::complex<double>>(shape);
+        {
+            auto* data=exponents.mutable_data();
+            nb::gil_scoped_release release;
+            slimcv::detail::gabor_exponents_into(data,height,width,
+                {ct,st,sx2,sy2,frequency,offset,normalization});
+        }
+        // A one-ULP difference in complex exp can change integer convolution results.
+        // Only complex64 needs a separate destination to round before normalization.
+        bindings::array output=single
+            ? bindings::empty_c_array(bindings::dtype::of<std::complex<float>>(),shape,2)
+            : exponents;
+        const auto numpy=nb::module_::import_("numpy");
+        numpy.attr("exp")(exponents,nb::arg("out")=output);
+        numpy.attr("multiply")(output,normalization,nb::arg("out")=output);
         return output;
     });
     m.def("gabor_filter",[](slimcv::bindings::array image,slimcv::bindings::array kernel,int border,double cval,bool collision){
