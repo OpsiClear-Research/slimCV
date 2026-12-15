@@ -1,5 +1,7 @@
+import { isOptionsObject } from '../helpers.js';
 import {
   NDArray,
+  NDArrayInput,
   allocTypedArray,
   asNDArray,
   callRawArrayOp,
@@ -12,6 +14,75 @@ import {
 import { AnyTypedArray, DTypeName, SlimCVWasmModule } from '../types.js';
 
 export type ArrayInput = NDArray | AnyTypedArray | Uint8ClampedArray | any[];
+export type DemosaicMethod = 'malvar' | 'ahd' | 'rcd';
+
+export interface DemosaicBayerOptions {
+  pattern?: string;
+  method?: DemosaicMethod | string;
+}
+
+export interface TransferColorOtOptions {
+  n_projections?: number;
+  iterations?: number;
+  seed?: number;
+}
+
+export interface CorrectVignettingOptions {
+  k1?: number;
+  k2?: number;
+  k3?: number;
+  center?: readonly [number, number] | readonly number[] | NDArrayInput | null;
+  inv?: boolean;
+}
+
+export interface CorrectChromaticAberrationOptions {
+  red_scale?: number;
+  blue_scale?: number;
+  center?: readonly [number, number] | readonly number[] | NDArrayInput | null;
+}
+
+type WasmExt = SlimCVWasmModule & {
+  color_demosaic_bayer(
+    ptr: number,
+    dt: number,
+    sh: any,
+    patternStr: string,
+    methodStr: string,
+  ): any;
+  color_transfer_color_ot(
+    srcPtr: number,
+    srcDt: number,
+    srcSh: any,
+    tgtPtr: number,
+    tgtDt: number,
+    tgtSh: any,
+    nProjections: number,
+    iterations: number,
+    seed: number,
+  ): any;
+  color_correct_vignetting(
+    imgPtr: number,
+    imgDt: number,
+    imgSh: any,
+    k1: number,
+    k2: number,
+    k3: number,
+    hasCenter: boolean,
+    cx: number,
+    cy: number,
+    inv: boolean,
+  ): any;
+  color_correct_chromatic_aberration(
+    imgPtr: number,
+    imgDt: number,
+    imgSh: any,
+    redScale: number,
+    blueScale: number,
+    hasCenter: boolean,
+    cx: number,
+    cy: number,
+  ): any;
+};
 
 export interface ChannelAxisOptions {
   channel_axis?: number;
@@ -421,7 +492,26 @@ function resolveColorVector(c: string | readonly number[]): [number, number, num
   return [r, g, b];
 }
 
+function parseOptionalCenter(
+  center: readonly [number, number] | readonly number[] | NDArrayInput | null | undefined,
+): { hasCenter: boolean; cx: number; cy: number } {
+  if (center === null || center === undefined) {
+    return { hasCenter: false, cx: 0.0, cy: 0.0 };
+  }
+  const arr = asNDArray(center as NDArrayInput);
+  if (arr.size !== 2 || arr.ndim > 2) {
+    throw new RangeError('center must contain exactly 2 coordinates (cx, cy)');
+  }
+  const cx = Number((arr.data as any)[0]);
+  const cy = Number((arr.data as any)[1]);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    throw new RangeError('center coordinates must be finite');
+  }
+  return { hasCenter: true, cx, cy };
+}
+
 export function createColorModule(mod: SlimCVWasmModule) {
+  const ext = mod as WasmExt;
   function xyz_tristimulus_values(
     optsOrIlluminant: TristimulusOptions | string,
     observerArg?: string,
@@ -1032,17 +1122,329 @@ export function createColorModule(mod: SlimCVWasmModule) {
     }
   }
 
+  function apply_lut_3d(image: ArrayInput, lut: ArrayInput): NDArray {
+    const img = asNDArray(image);
+    const lutArr = asNDArray(lut);
+    try {
+      return withInputBuffer(mod, img, (ip, idt, ish) =>
+        withInputBuffer(mod, lutArr, (lp, ldt, lsh) => {
+          const out = mod.exposed_apply_lut_3d(ip, idt, ish, lp, ldt, lsh);
+          try {
+            return readOutputArray(mod, out);
+          } finally {
+            out.delete?.();
+          }
+        }),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function runSimpleColorOp(
+    input: ArrayInput,
+    fn: (ptr: number, dt: number, sh: any) => any,
+    options?: ChannelAxisOptions,
+  ): NDArray {
+    const { arr, axis } = moveChannelLast(input, options);
+    try {
+      const out = withInputBuffer(mod, arr, (ptr, dt, sh) =>
+        readOutputArray(mod, fn(ptr, dt, sh)),
+      );
+      return axis === arr.ndim - 1 ? out : out.moveaxis(-1, axis);
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function demosaic_bayer(
+    bayer: NDArrayInput,
+    patternOrOpts: string | DemosaicBayerOptions = 'RGGB',
+    method: DemosaicMethod | string = 'malvar',
+  ): NDArray {
+    let patternStr = 'RGGB';
+    let methodStr: string = 'malvar';
+    if (isOptionsObject(patternOrOpts)) {
+      patternStr = patternOrOpts.pattern ?? 'RGGB';
+      methodStr = patternOrOpts.method ?? 'malvar';
+    } else {
+      patternStr = patternOrOpts;
+      methodStr = method;
+    }
+    const normalizedMethod = String(methodStr).toLowerCase();
+    if (normalizedMethod !== 'malvar' && normalizedMethod !== 'ahd' && normalizedMethod !== 'rcd') {
+      throw new Error(`Unsupported demosaic method: ${methodStr}`);
+    }
+    try {
+      return withInputBuffer(mod, bayer, (ptr, dt, sh) =>
+        readOutputArray(mod, ext.color_demosaic_bayer(ptr, dt, sh, patternStr, normalizedMethod)),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  const rgb2oklab = (rgb: ArrayInput, options?: ChannelAxisOptions): NDArray =>
+    runSimpleColorOp(rgb, (p, dt, sh) => mod.color_rgb2oklab(p, dt, sh), options);
+
+  const oklab2rgb = (oklab: ArrayInput, options?: ChannelAxisOptions): NDArray =>
+    runSimpleColorOp(oklab, (p, dt, sh) => mod.color_oklab2rgb(p, dt, sh), options);
+
+  const rgb2oklch = (rgb: ArrayInput, options?: ChannelAxisOptions): NDArray =>
+    runSimpleColorOp(rgb, (p, dt, sh) => mod.color_rgb2oklch(p, dt, sh), options);
+
+  const oklch2rgb = (oklch: ArrayInput, options?: ChannelAxisOptions): NDArray =>
+    runSimpleColorOp(oklch, (p, dt, sh) => mod.color_oklch2rgb(p, dt, sh), options);
+
+  function rgb2ictcp(
+    rgb: ArrayInput,
+    peakOrOpts: number | (ChannelAxisOptions & { peak_nits?: number }) = 10000.0,
+    options?: ChannelAxisOptions,
+  ): NDArray {
+    let peakNits = 10000.0;
+    let axisOpt = options;
+    if (typeof peakOrOpts === 'object' && peakOrOpts !== null) {
+      peakNits = peakOrOpts.peak_nits ?? 10000.0;
+      axisOpt = peakOrOpts;
+    } else {
+      peakNits = peakOrOpts;
+    }
+    return runSimpleColorOp(rgb, (p, dt, sh) => mod.color_rgb2ictcp(p, dt, sh, peakNits), axisOpt);
+  }
+
+  function ictcp2rgb(
+    ictcp: ArrayInput,
+    peakOrOpts: number | (ChannelAxisOptions & { peak_nits?: number }) = 10000.0,
+    options?: ChannelAxisOptions,
+  ): NDArray {
+    let peakNits = 10000.0;
+    let axisOpt = options;
+    if (typeof peakOrOpts === 'object' && peakOrOpts !== null) {
+      peakNits = peakOrOpts.peak_nits ?? 10000.0;
+      axisOpt = peakOrOpts;
+    } else {
+      peakNits = peakOrOpts;
+    }
+    return runSimpleColorOp(ictcp, (p, dt, sh) => mod.color_ictcp2rgb(p, dt, sh, peakNits), axisOpt);
+  }
+
+  function white_balance(
+    rgb: ArrayInput,
+    methodOrOpts: string | (ChannelAxisOptions & { method?: string; p?: number }) = 'gray_world',
+    p = 6.0,
+    options?: ChannelAxisOptions,
+  ): NDArray {
+    let methodStr = 'gray_world';
+    let pVal = 6.0;
+    let axisOpt = options;
+    if (typeof methodOrOpts === 'object' && methodOrOpts !== null) {
+      methodStr = methodOrOpts.method ?? 'gray_world';
+      pVal = methodOrOpts.p ?? 6.0;
+      axisOpt = methodOrOpts;
+    } else {
+      methodStr = methodOrOpts;
+      pVal = p;
+    }
+    return runSimpleColorOp(rgb, (ptr, dt, sh) => mod.color_white_balance(ptr, dt, sh, methodStr, pVal), axisOpt);
+  }
+
+  function retinex_msrcr(
+    rgb: ArrayInput,
+    sigmasOrOpts:
+      | readonly number[]
+      | (ChannelAxisOptions & {
+          sigmas?: readonly number[];
+          alpha?: number;
+          beta?: number;
+          gain?: number;
+          offset?: number;
+        }) = [15.0, 80.0, 250.0],
+    alpha = 125.0,
+    beta = 46.0,
+    gain = 1.0,
+    offset = 0.0,
+    options?: ChannelAxisOptions,
+  ): NDArray {
+    let sigmas: readonly number[] = [15.0, 80.0, 250.0];
+    let rAlpha = alpha;
+    let rBeta = beta;
+    let rGain = gain;
+    let rOffset = offset;
+    let axisOpt = options;
+    if (!Array.isArray(sigmasOrOpts) && typeof sigmasOrOpts === 'object' && sigmasOrOpts !== null) {
+      const o = sigmasOrOpts as ChannelAxisOptions & {
+        sigmas?: readonly number[];
+        alpha?: number;
+        beta?: number;
+        gain?: number;
+        offset?: number;
+      };
+      sigmas = o.sigmas ?? [15.0, 80.0, 250.0];
+      rAlpha = o.alpha ?? 125.0;
+      rBeta = o.beta ?? 46.0;
+      rGain = o.gain ?? 1.0;
+      rOffset = o.offset ?? 0.0;
+      axisOpt = o;
+    } else {
+      sigmas = sigmasOrOpts as readonly number[];
+    }
+    const { arr, axis } = moveChannelLast(rgb, axisOpt);
+    try {
+      const sigmasVec = toVecDouble(mod, sigmas);
+      try {
+        const out = withInputBuffer(mod, arr, (ptr, dt, sh) =>
+          readOutputArray(mod, mod.color_retinex_msrcr(ptr, dt, sh, sigmasVec, rAlpha, rBeta, rGain, rOffset)),
+        );
+        return axis === arr.ndim - 1 ? out : out.moveaxis(-1, axis);
+      } finally {
+        sigmasVec.delete();
+      }
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function transfer_color_ot(
+    source: NDArrayInput,
+    target: NDArrayInput,
+    nProjectionsOrOpts: number | TransferColorOtOptions = 32,
+    iterations = 10,
+    seed = 0,
+  ): NDArray {
+    let nProjectionsVal = 32;
+    let iterationsVal = iterations;
+    let seedVal = seed;
+    if (isOptionsObject(nProjectionsOrOpts)) {
+      nProjectionsVal = nProjectionsOrOpts.n_projections ?? 32;
+      iterationsVal = nProjectionsOrOpts.iterations ?? iterations;
+      seedVal = nProjectionsOrOpts.seed ?? seed;
+    } else {
+      nProjectionsVal = nProjectionsOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, source, (sPtr, sDt, sSh) =>
+        withInputBuffer(mod, target, (tPtr, tDt, tSh) =>
+          readOutputArray(
+            mod,
+            ext.color_transfer_color_ot(
+              sPtr,
+              sDt,
+              sSh,
+              tPtr,
+              tDt,
+              tSh,
+              Math.trunc(nProjectionsVal),
+              Math.trunc(iterationsVal),
+              Number(seedVal),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function correct_vignetting(
+    image: NDArrayInput,
+    k1OrOpts: number | CorrectVignettingOptions = -0.2,
+    k2 = 0.0,
+    k3 = 0.0,
+    center: readonly [number, number] | readonly number[] | NDArrayInput | null = null,
+    inv = false,
+  ): NDArray {
+    let k1Val = -0.2;
+    let k2Val = k2;
+    let k3Val = k3;
+    let centerVal: readonly [number, number] | readonly number[] | NDArrayInput | null | undefined = center;
+    let invVal = inv;
+    if (isOptionsObject(k1OrOpts)) {
+      k1Val = k1OrOpts.k1 ?? -0.2;
+      k2Val = k1OrOpts.k2 ?? k2;
+      k3Val = k1OrOpts.k3 ?? k3;
+      centerVal = k1OrOpts.center ?? null;
+      invVal = k1OrOpts.inv ?? inv;
+    } else {
+      k1Val = k1OrOpts;
+    }
+    const { hasCenter, cx, cy } = parseOptionalCenter(centerVal);
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          ext.color_correct_vignetting(
+            ptr,
+            dt,
+            sh,
+            Number(k1Val),
+            Number(k2Val),
+            Number(k3Val),
+            hasCenter,
+            cx,
+            cy,
+            Boolean(invVal),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function correct_chromatic_aberration(
+    image: NDArrayInput,
+    redScaleOrOpts: number | CorrectChromaticAberrationOptions = 1.005,
+    blue_scale = 0.995,
+    center: readonly [number, number] | readonly number[] | NDArrayInput | null = null,
+  ): NDArray {
+    let redScaleVal = 1.005;
+    let blueScaleVal = blue_scale;
+    let centerVal: readonly [number, number] | readonly number[] | NDArrayInput | null | undefined = center;
+    if (isOptionsObject(redScaleOrOpts)) {
+      redScaleVal = redScaleOrOpts.red_scale ?? 1.005;
+      blueScaleVal = redScaleOrOpts.blue_scale ?? blue_scale;
+      centerVal = redScaleOrOpts.center ?? null;
+    } else {
+      redScaleVal = redScaleOrOpts;
+    }
+    const { hasCenter, cx, cy } = parseOptionalCenter(centerVal);
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          ext.color_correct_chromatic_aberration(
+            ptr,
+            dt,
+            sh,
+            Number(redScaleVal),
+            Number(blueScaleVal),
+            hasCenter,
+            cx,
+            cy,
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
+    apply_lut_3d,
     combine_stains,
     convert_colorspace,
+    correct_chromatic_aberration,
+    correct_vignetting,
     deltaE_cie76,
     deltaE_ciede2000,
     deltaE_ciede94,
     deltaE_cmc,
+    demosaic_bayer,
     gray2rgb,
     gray2rgba,
     hed2rgb,
     hsv2rgb,
+    ictcp2rgb,
     lab2lch,
     lab2rgb,
     lab2xyz,
@@ -1050,11 +1452,17 @@ export function createColorModule(mod: SlimCVWasmModule) {
     lch2lab,
     luv2rgb,
     luv2xyz,
+    oklab2rgb,
+    oklch2rgb,
+    retinex_msrcr,
     rgb2gray,
     rgb2hed,
     rgb2hsv,
+    rgb2ictcp,
     rgb2lab,
     rgb2luv,
+    rgb2oklab,
+    rgb2oklch,
     rgb2rgbcie,
     rgb2xyz,
     rgb2ycbcr,
@@ -1065,6 +1473,8 @@ export function createColorModule(mod: SlimCVWasmModule) {
     rgba2rgb,
     rgbcie2rgb,
     separate_stains,
+    transfer_color_ot,
+    white_balance,
     xyz2lab,
     xyz2luv,
     xyz2rgb,

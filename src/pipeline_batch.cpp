@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -91,18 +92,68 @@ template<class F> void dispatch(size_t count, int workers, const F& execute) {
     if (failure) std::rethrow_exception(failure);
 }
 
+OperatorInfo describe_op(const Transform& op) noexcept {
+    if (!op.valid_precision()) return {};
+    using P = Precision;
+    auto native = [](Family family, double ops, double bytes, size_t halo = 0,
+                     P precision = P::preserve, bool inplace = false,
+                     Layout layout = Layout::preserve, bool tileable = true) {
+        return OperatorInfo{family, ops, bytes, tileable, inplace, halo, Effect::pure, layout,
+                            precision, ir::policy(family).schedule};
+    };
+    switch (op.op) {
+    case Op::box_filter: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            !std::isfinite(op.parameter) || op.parameter < 0.0 || op.parameter > 100000.0)
+            return {};
+        const auto r = static_cast<size_t>(std::floor(op.parameter));
+        return native(Family::separable, 8.0, 16.0, r, P::normalized, false, Layout::preserve, true);
+    }
+    case Op::iir_gaussian: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            !std::isfinite(op.parameter) || op.parameter < 0.0)
+            return {};
+        return native(Family::separable, 28.0, 16.0, 0, P::normalized, false, Layout::preserve, false);
+    }
+    case Op::remap:
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            (op.aux_dtype != DType::f32 && op.aux_dtype != DType::f64) ||
+            op.aux_order < 0 || op.aux_order > 6)
+            return {};
+        return native(Family::geometric, 22.0, 20.0, 0, P::preserve, false, Layout::resampled, false);
+    case Op::parabolic_envelope: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if (!std::isfinite(op.parameter) || op.parameter < 0.0)
+            return {};
+        return native(Family::separable, 20.0, 16.0, 0, P::preserve, false, Layout::preserve, false);
+    }
+    case Op::integral:
+        return native(Family::separable, 4.0, 16.0, 0, P::f64, false, Layout::preserve, false);
+    case Op::binary_pointwise:
+        return native(Family::pointwise, 2.0, 12.0, 0,
+                      op.aux_dtype == DType::f64 ? P::f64 : P::preserve, true, Layout::preserve, true);
+    default:
+        return describe(op);
+    }
+}
+
 struct Cost {
     double ops = 0, bytes = 0;
     bool neighborhood = false;
 
     void add(Ops chain) {
         // A pointwise run has a single input and output stream. Neighborhood
-        // passes have their own traffic, even when their scratch is tiled.
+        // and whole-frame passes have their own traffic, even when their scratch is tiled.
         double streams = 0;
         for (auto t : chain) {
-            const auto info = describe(t);
+            const auto info = describe_op(t);
             ops += info.ops_per_pixel;
-            if (info.halo) {
+            if (info.halo || info.family != Family::pointwise) {
                 neighborhood = true;
                 bytes += streams + info.bytes_per_pixel;
                 streams = 0;

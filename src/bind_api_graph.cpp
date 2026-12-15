@@ -459,8 +459,11 @@ void bind_api_graph(nb::module_& m) {
             "edge_function"_a = nb::none(), "connectivity"_a = 1, "spacing"_a = nb::none(),
             "sparse_type"_a = "matrix");
     bind_graph_rag_api(sub);
-    sub.attr("__all__") = nb::cast(
-        std::vector<std::string>{"MCP", "MCP_Connect", "MCP_Flexible", "MCP_Geometric", "RAG", "central_pixel",
-                                 "cut_normalized", "cut_threshold", "merge_hierarchical", "pixel_graph",
-                                 "rag_boundary", "rag_mean_color", "route_through_array", "shortest_path"});
+    nb::list names;
+    for (const char* name : {"MCP", "MCP_Connect", "MCP_Flexible", "MCP_Geometric", "RAG", "central_pixel",
+                             "cut_normalized", "cut_threshold", "merge_hierarchical", "pixel_graph",
+                             "rag_boundary", "rag_mean_color", "route_through_array", "shortest_path"})
+        names.append(name);
+    bind_graph_ext(sub, names);
+    sub.attr("__all__") = names;
 }

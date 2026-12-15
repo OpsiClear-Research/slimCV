@@ -441,24 +441,31 @@ void bind_api_segmentation(nb::module_& m) {
     for (auto name : {"flood", "flood_fill"})
         sub.attr(name) = m.attr("morphology").attr(name);
     bind_segmentation_algorithms(sub);
-    sub.attr("__all__") = nb::cast(std::vector<std::string>{"clear_border",
-                                                            "relabel_sequential",
-                                                            "checkerboard_level_set",
-                                                            "disk_level_set",
-                                                            "find_boundaries",
-                                                            "join_segmentations",
-                                                            "mark_boundaries",
-                                                            "expand_labels",
-                                                            "flood",
-                                                            "flood_fill",
-                                                            "active_contour",
-                                                            "chan_vese",
-                                                            "felzenszwalb",
-                                                            "inverse_gaussian_gradient",
-                                                            "morphological_chan_vese",
-                                                            "morphological_geodesic_active_contour",
-                                                            "quickshift",
-                                                            "random_walker",
-                                                            "slic",
-                                                            "watershed"});
+    nb::list names;
+    for (const char* name : {"clear_border",
+                             "relabel_sequential",
+                             "checkerboard_level_set",
+                             "disk_level_set",
+                             "find_boundaries",
+                             "join_segmentations",
+                             "mark_boundaries",
+                             "expand_labels",
+                             "flood",
+                             "flood_fill",
+                             "active_contour",
+                             "chan_vese",
+                             "felzenszwalb",
+                             "inverse_gaussian_gradient",
+                             "morphological_chan_vese",
+                             "morphological_geodesic_active_contour",
+                             "quickshift",
+                             "random_walker",
+                             "slic",
+                             "watershed"}) {
+        names.append(name);
+    }
+    bind_hierarchies_segmentation(sub, names);
+    bind_snic_segmentation(sub, names);
+    bind_level_set_segmentation(sub, names);
+    sub.attr("__all__") = names;
 }

@@ -1,4 +1,5 @@
 #include "fft_internal.hpp"
+#include "fft_irfftn.hpp"
 #include "slimcv/image.hpp"
 #include <algorithm>
 #include <atomic>
@@ -73,6 +74,28 @@ template<class T> void small(const Shape& shape,const Shape& axes,int workers) {
     const auto preserved=spectrum;
     fft_c2r(shape,axes,spectrum.data(),roundtrip.data(),workers); check(spectrum==preserved);
     for(std::size_t i=0;i<n;++i)check(std::abs(roundtrip[i]-real[i])<tolerance);
+}
+template<class T> void resized_inverse() {
+    // Crop four columns to three and pad the first (packed) axis from two bins to three.
+    const Shape input_shape{2, 2, 4}, axes{2, 0}, sizes{3, 5};
+    const auto shape = irfftn_output_shape<T>(input_shape, axes, sizes);
+    check(shape == Shape{5, 2, 3});
+    std::vector<std::complex<T>> input(product(input_shape));
+    for (std::size_t b = 0; b < 2; ++b) {
+        input[(2 + b) * 4 + 1] = {T(1 + b), T(-1)};
+        input[b * 4 + 3] = {T(99), T(7)};  // discarded
+    }
+    std::vector<T> result(product(shape));
+    irfftn_resized_into(input.data(), result.data(), input_shape, shape, axes, false, false);
+    for (std::size_t x = 0; x < 5; ++x) {
+        for (std::size_t b = 0; b < 2; ++b) {
+            for (std::size_t z = 0; z < 3; ++z) {
+                const auto phase = 2 * std::acos(-1.) * (x / 5. + z / 3.);
+                const auto expected = 2 * ((1 + b) * std::cos(phase) + std::sin(phase)) / 15;
+                check(std::abs(result[(x * 2 + b) * 3 + z] - expected) < 32 * std::numeric_limits<T>::epsilon());
+            }
+        }
+    }
 }
 template<class T> void large(int workers) {
     const Shape shape{64,64,65},axes{0,1,2}; const auto n=product(shape);
@@ -151,6 +174,7 @@ int main() {
         }
         for(auto axes:std::vector<Shape>{{0},{1},{2},{2,0},{1,0}}) {small<float>({2,3,5},axes,workers);small<double>({2,3,5},axes,workers);}
         for(auto axes:std::vector<Shape>{{0},{1},{2},{2,0},{1,0}}) {full_real<float>({2,3,5},axes,workers);full_real<double>({2,3,5},axes,workers);}
+        resized_inverse<float>(); resized_inverse<double>();
         invalid(workers);thread_hook(workers);large<float>(workers);large<double>(workers);
         check(std::fegetround()==rounding);
     }

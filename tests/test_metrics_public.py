@@ -189,10 +189,17 @@ im = np.arange(81).reshape(9,9)
 for name in metrics.__all__:
     kw = {'data_range':81} if name in ('structural_similarity','peak_signal_noise_ratio') else {}
     getattr(metrics,name)(im,im[::-1],**kw)
-assert len(color.__all__) == len(set(color.__all__)) == 41
+import json
+from pathlib import Path
+_ext_spec = json.loads((Path.cwd() / 'spec' / 'extensions.json').read_text(encoding='utf-8'))
+_ext_color = {e['api'].split('.', 1)[1] for e in _ext_spec['entries'] if e['api'].startswith('color.')}
+assert len(color.__all__) == len(set(color.__all__))
+assert len(set(color.__all__) - _ext_color) == 41
 special = dict(label2rgb=([0,1],), rgba2rgb=([0.,0.,0.,1.],), separate_stains=(pixel,color.hed_from_rgb),
                combine_stains=(pixel,color.rgb_from_hed), convert_colorspace=(pixel,'RGB','XYZ'))
 for name in color.__all__:
+    if name in _ext_color:
+        continue
     fn = getattr(color,name)
     assert fn.__module__ == color.__name__ and fn is getattr(slimcv,name)
     if name == 'xyz_tristimulus_values':

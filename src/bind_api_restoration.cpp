@@ -1,6 +1,7 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
+#include "slimcv/rolling_ball.hpp"
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
@@ -226,6 +227,73 @@ Obj rolling_ball(Obj image, double radius, Obj k, bool safe, Obj old, Obj worker
                                       count ? count : b::current_workers());
     return out.attr("reshape")(a.attr("shape")).attr("astype")(a.attr("dtype"), "copy"_a = false);
 }
+std::vector<double> parse_rb_sampling(nb::handle obj, std::size_t ndim) {
+    if (obj.is_none()) return {};
+    auto raw = b::as_c_array<double>(b::as_array(obj));
+    if (raw.ndim() == 0) return std::vector<double>(ndim, raw.data()[0]);
+    if (raw.ndim() != 1 || static_cast<std::size_t>(raw.size()) != ndim)
+        throw nb::value_error("sampling must be a scalar or 1D sequence matching image.ndim");
+    return {raw.data(), raw.data() + ndim};
+}
+Obj rolling_ball_parabolic(Obj image, double radius, Obj sampling_obj, bool light_background) {
+    auto a = b::as_array(image);
+    if (a.dtype().kind() == 'c')
+        throw nb::value_error("complex valued input is not supported");
+    if (a.ndim() == 0)
+        throw nb::value_error("rolling_ball_parabolic requires at least 1 dimension");
+    const auto py_shape = shape(a);
+    std::vector<std::size_t> sizes(py_shape.begin(), py_shape.end());
+    const auto sampling = parse_rb_sampling(sampling_obj, sizes.size());
+    const bool use_f32 = a.dtype().kind() == 'f' && a.itemsize() <= 4;
+    if (use_f32) {
+        auto img = b::as_c_array<float>(a);
+        auto out = b::alloc_c_array<float>(py_shape);
+        {
+            b::optional_gil_release release(img.size() >= 4096);
+            slimcv::rolling_ball_parabolic_into(img.data(), out.mutable_data(), sizes, radius, sampling, light_background);
+        }
+        return out.attr("astype")(a.attr("dtype"), "copy"_a = false);
+    }
+    auto img = b::as_c_array<double>(a);
+    auto out = b::alloc_c_array<double>(py_shape);
+    {
+        b::optional_gil_release release(img.size() >= 4096);
+        slimcv::rolling_ball_parabolic_into(img.data(), out.mutable_data(), sizes, radius, sampling, light_background);
+    }
+    return out.attr("astype")(a.attr("dtype"), "copy"_a = false);
+}
+Obj rolling_ball_fast(Obj image, double radius, Obj shrink_obj, bool light_background, bool nansafe, Obj workers_obj) {
+    auto a = b::as_array(image);
+    if (a.dtype().kind() == 'c')
+        throw nb::value_error("complex valued input is not supported");
+    if (a.ndim() == 0)
+        throw nb::value_error("rolling_ball_fast requires at least 1 dimension");
+    const auto py_shape = shape(a);
+    std::vector<std::size_t> sizes(py_shape.begin(), py_shape.end());
+    const int shrink = shrink_obj.is_none() ? 0 : nb::cast<int>(shrink_obj);
+    if (!shrink_obj.is_none() && shrink < 1)
+        throw nb::value_error("shrink_factor must be >= 1 or None");
+    const int worker_count = workers_obj.is_none() ? b::current_workers() : nb::cast<int>(workers_obj);
+    const bool use_f32 = a.dtype().kind() == 'f' && a.itemsize() <= 4;
+    if (use_f32) {
+        auto img = b::as_c_array<float>(a);
+        auto out = b::alloc_c_array<float>(py_shape);
+        {
+            b::optional_gil_release release(img.size() >= 4096);
+            slimcv::rolling_ball_fast_into(img.data(), out.mutable_data(), sizes, radius, shrink,
+                                           light_background, nansafe, worker_count);
+        }
+        return out.attr("astype")(a.attr("dtype"), "copy"_a = false);
+    }
+    auto img = b::as_c_array<double>(a);
+    auto out = b::alloc_c_array<double>(py_shape);
+    {
+        b::optional_gil_release release(img.size() >= 4096);
+        slimcv::rolling_ball_fast_into(img.data(), out.mutable_data(), sizes, radius, shrink,
+                                       light_background, nansafe, worker_count);
+    }
+    return out.attr("astype")(a.attr("dtype"), "copy"_a = false);
+}
 Obj denoise_bilateral(Obj image, Obj window, Obj color_sigma, double spatial, int bins, const std::string& mode,
                       double cval, Obj axis) {
     auto n = np();
@@ -260,16 +328,17 @@ int spatial_rank(Obj image, Obj axis, const char* name) {
         unsupported(name);
     return rank - int(!axis.is_none());
 }
-Obj denoise_nl_means(Obj image, int patch, int distance, double h, bool fast, double sigma, bool, Obj axis) {
+Obj denoise_nl_means(Obj image, int patch, int distance, double h, bool fast, double sigma, bool preserve_range,
+                     Obj axis) {
     if (!fast)
         unsupported("denoise_nl_means");
     return checked(core().attr("restoration_nl_means")(image, spatial_rank(image, axis, "denoise_nl_means"),
-                                                       patch, distance, h, sigma),
+                                                       patch, distance, h, sigma, preserve_range),
                    "denoise_nl_means")
         .attr("squeeze")();
 }
 Obj denoise_wavelet(Obj image, Obj sigma, const std::string& wavelet, const std::string& mode, Obj levels,
-                    bool ycbcr, const std::string& method, bool, Obj axis) {
+                    bool ycbcr, const std::string& method, bool rescale_sigma, Obj axis) {
     int rank = spatial_rank(image, axis, "denoise_wavelet"), length = wavelet == "db2" ? 4 : 2;
     if ((rank != 1 && rank != 2) || ycbcr || (length == 2 && wavelet != "db1" && wavelet != "haar") ||
         (mode != "soft" && mode != "hard") || (method != "BayesShrink" && method != "VisuShrink"))
@@ -284,7 +353,8 @@ Obj denoise_wavelet(Obj image, Obj sigma, const std::string& wavelet, const std:
         unsupported("denoise_wavelet");
     return checked(core().attr("restoration_wavelet")(image, rank, length, count,
                                                       sigma.is_none() ? 0. : nb::cast<double>(sigma),
-                                                      sigma.is_none(), mode == "soft", method == "BayesShrink"),
+                                                      sigma.is_none(), mode == "soft", method == "BayesShrink",
+                                                      rescale_sigma),
                    "denoise_wavelet");
 }
 Obj estimate_sigma(Obj image, bool average, Obj axis) {
@@ -329,6 +399,11 @@ void bind_api_restoration(nb::module_& m) {
     sub.def("rolling_ball", &rolling_ball, "image"_a, nb::kw_only(), "radius"_a = 100, "kernel"_a = nb::none(),
             "nansafe"_a = false, "num_threads"_a.none().sig("<DEPRECATED>") = deprecated,
             "workers"_a.none().sig("None") = deprecated);
+    sub.def("rolling_ball_parabolic", &rolling_ball_parabolic, "image"_a, nb::kw_only(),
+            "radius"_a = 100.0, "sampling"_a = nb::none(), "light_background"_a = false);
+    sub.def("rolling_ball_fast", &rolling_ball_fast, "image"_a, nb::kw_only(),
+            "radius"_a = 100.0, "shrink_factor"_a = nb::none(), "light_background"_a = false,
+            "nansafe"_a = false, "workers"_a = nb::none());
     sub.def("denoise_bilateral", &denoise_bilateral, "image"_a, "win_size"_a = nb::none(),
             "sigma_color"_a = nb::none(), "sigma_spatial"_a = 1, "bins"_a = 10000, "mode"_a = "constant",
             "cval"_a = 0, nb::kw_only(), "channel_axis"_a = nb::none());
@@ -346,9 +421,18 @@ void bind_api_restoration(nb::module_& m) {
             "filter_epsilon"_a = nb::none());
     sub.def("unwrap_phase", &unwrap_phase, "image"_a, "wrap_around"_a = false, "rng"_a = nb::none());
     bind_api_restoration_extra(sub);
-    sub.attr("__all__") = nb::cast(std::vector<std::string>{
+    nb::list names;
+    for (const char* name : {
         "denoise_tv_chambolle", "denoise_tv_bregman", "ball_kernel", "ellipsoid_kernel", "rolling_ball",
+        "rolling_ball_parabolic", "rolling_ball_fast",
         "denoise_bilateral", "calibrate_denoiser", "cycle_spin", "denoise_invariant", "denoise_nl_means",
         "denoise_wavelet", "estimate_sigma", "inpaint_biharmonic", "richardson_lucy", "unsupervised_wiener",
-        "unwrap_phase", "wiener"});
+        "unwrap_phase", "wiener"}) {
+        names.append(name);
+    }
+    bind_enhance_restoration(sub, names);
+    bind_deconv_restoration(sub, names);
+    bind_bm3d_sr_restoration(sub, names);
+    sub.attr("__all__") = names;
+    slimcv::bind_api::register_restoration_comp_photo_ext(sub);
 }

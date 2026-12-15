@@ -269,40 +269,60 @@ template<class T> std::size_t build_tree(const T* values,const MaxTreeImageND& i
         }
     }
     const auto neighbors=neighborhood(image,connectivity);
-    const auto relax_interior=[&](std::int64_t p) {
-        for(std::size_t k=0;k<neighbors.size;++k) {
-            const auto q=p+neighbors.neighbors[k].flat;
-            if(parent[q]<0)continue;
-            // Advance as well as shorten the path. Only the internal scratch
-            // forest changes; its representative and parent writes stay fixed.
-            const auto root=representative(roots,q);
-            if(root!=p){roots[root]=p;parent[root]=p;}
+    std::unique_ptr<std::uint8_t[]> rank_storage(new std::uint8_t[n]);
+    auto* const rank=rank_storage.get();
+    std::unique_ptr<std::int64_t[]> owned_lowest;
+    std::int64_t* lowest=w.sort_scratch.data;
+    if(!lowest) {
+        owned_lowest=std::make_unique_for_overwrite<std::int64_t[]>(n);
+        lowest=owned_lowest.get();
+    }
+    const auto unite_neighbor=[&](std::int64_t p,std::int64_t& zp,std::int64_t q) {
+        if(parent[q]<0)return;
+        // Advance as well as shorten the path; union-by-rank guarantees
+        // worst-case O(N alpha(N)) while lowest[root] preserves exact ties.
+        const auto zq=representative(roots,q);
+        if(zq!=zp) {
+            parent[lowest[zq]]=p;
+            if(rank[zp]<rank[zq]) {
+                roots[zp]=zq;
+                lowest[zq]=p;
+                zp=zq;
+            } else {
+                roots[zq]=zp;
+                if(rank[zp]==rank[zq])++rank[zp];
+            }
         }
     };
-    const auto rank=image.shape.size();
+    const auto relax_interior=[&](std::int64_t p) {
+        lowest[p]=p;rank[p]=0;
+        std::int64_t zp=p;
+        for(std::size_t k=0;k<neighbors.size;++k)
+            unite_neighbor(p,zp,p+neighbors.neighbors[k].flat);
+    };
+    const auto tree_rank=image.shape.size();
     const auto relax_boundary=[&](std::int64_t p,const std::array<std::int64_t,4>& position) {
+        lowest[p]=p;rank[p]=0;
+        std::int64_t zp=p;
         unsigned faces=0;
-        for(std::size_t d=0;d<rank;++d) {
+        for(std::size_t d=0;d<tree_rank;++d) {
             if(!position[d])faces|=1u<<(2*d);
             if(std::size_t(position[d]+1)==image.shape[d])faces|=2u<<(2*d);
         }
         for(std::size_t k=0;k<neighbors.size;++k) {
             const auto& neighbor=neighbors.neighbors[k];
             if(faces&neighbor.faces)continue;
-            const auto q=p+neighbor.flat;
-            if(parent[q]<0)continue;
-            const auto root=representative(roots,q);
-            if(root!=p){roots[root]=p;parent[root]=p;}
+            unite_neighbor(p,zp,p+neighbor.flat);
         }
     };
-    if(rank==1) {
+    if(tree_rank==1) {
         for(std::size_t index=n;index-->0;) {
             const auto p=order[index];parent[p]=roots[p]=p;
             if(p>0 && std::size_t(p+1)<n)relax_interior(p);
             else relax_boundary(p,{{p}});
         }
     } else if(n<=std::size_t(std::numeric_limits<std::int32_t>::max())) {
-        if(rank==2) {
+        if(tree_rank==2) {
             const auto s0=static_cast<std::uint32_t>(image.shape[0]);
             const auto s1=static_cast<std::uint32_t>(image.shape[1]);
             const FastDiv31 div1(image.shape[1]);
@@ -314,7 +334,7 @@ template<class T> std::size_t build_tree(const T* values,const MaxTreeImageND& i
                 if(r0>0 && r0+1u<s0 && r1>0 && r1+1u<s1) relax_interior(p);
                 else relax_boundary(p,{{std::int64_t(r0),std::int64_t(r1),0}});
             }
-        } else if(rank==3) {
+        } else if(tree_rank==3) {
             const auto s0=static_cast<std::uint32_t>(image.shape[0]);
             const auto s1=static_cast<std::uint32_t>(image.shape[1]);
             const auto s2=static_cast<std::uint32_t>(image.shape[2]);
@@ -347,7 +367,7 @@ template<class T> std::size_t build_tree(const T* values,const MaxTreeImageND& i
             const auto p=order[index];parent[p]=roots[p]=p;
             const auto position=coordinates(std::size_t(p),image);
             bool interior=true;
-            for(std::size_t k=0;k<rank;++k)interior=interior && position[k]>0 && std::size_t(position[k]+1)<image.shape[k];
+            for(std::size_t k=0;k<tree_rank;++k)interior=interior && position[k]>0 && std::size_t(position[k]+1)<image.shape[k];
             if(interior) relax_interior(p);
             else relax_boundary(p,position);
         }

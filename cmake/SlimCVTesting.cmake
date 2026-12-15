@@ -90,6 +90,7 @@ if(SLIMCV_OPENMP)
         TARGET test_draw_ellipse_perimeter_native
         TEST_NAME draw_ellipse_perimeter_point_order
         SOURCES tests/cpp/test_draw_ellipse_perimeter.cpp
+        UNDEBUG
         ARGS --point-order-only
     )
 endif()
@@ -156,6 +157,7 @@ endforeach()
 
 slimcv_add_native_test(NAME draw_coordinates_native INCLUDE_SRC UNDEBUG FP_MODE STRICT_ROUNDING)
 slimcv_add_native_test(NAME moments_hu_native INCLUDE_SRC UNDEBUG FP_MODE STRICT_ROUNDING)
+slimcv_add_native_test(NAME distance_transform_native INCLUDE_SRC UNDEBUG FP_MODE STRICT_ROUNDING)
 
 # Scalar-pair tests emitting normal/scalar binary outputs.
 foreach(_pair_spec IN ITEMS
@@ -241,9 +243,14 @@ slimcv_add_native_test(NAME pipeline_cost_native UNDEBUG FP_MODE STRICT WITH_SCA
 slimcv_add_native_test(NAME pipeline_tuning_native UNDEBUG FP_MODE STRICT)
 slimcv_add_native_test(NAME pipeline_gpu_native UNDEBUG FP_MODE STRICT)
 if(SLIMCV_CUDA)
-    target_compile_definitions(test_pipeline_gpu_native PRIVATE SLIMCV_PIPELINE_CUDA=1)
     target_link_libraries(test_pipeline_gpu_native PRIVATE CUDA::cuda_driver)
 endif()
+slimcv_add_native_test(NAME pipeline_dag_ext_native UNDEBUG FP_MODE STRICT)
+slimcv_add_native_test(NAME gpu_backends_native UNDEBUG FP_MODE STRICT)
+slimcv_add_native_test(NAME gpu_dispatch_native UNDEBUG FP_MODE STRICT)
+slimcv_add_native_test(NAME gpu_hooks_native UNDEBUG FP_MODE STRICT)
+slimcv_add_native_test(NAME vulkan_hooks_native UNDEBUG FP_MODE STRICT)
+slimcv_add_native_test(NAME gpu_heavy_kernels_native UNDEBUG FP_MODE STRICT)
 slimcv_add_native_test(NAME pipeline_resources_native UNDEBUG FP_MODE STRICT_ROUNDING)
 slimcv_add_native_test(NAME pipeline_batch_native UNDEBUG FP_MODE STRICT_ROUNDING WITH_SCALAR_PAIR)
 slimcv_add_native_test(NAME worker_scope_native UNDEBUG)
@@ -257,7 +264,8 @@ add_dependencies(pipeline_checks
     test_pipeline_native test_pipeline_image_native test_pipeline_ir_native
     test_pipeline_compiler_native test_pipeline_tiles_native test_pipeline_vector_native
     test_pipeline_cost_native test_pipeline_tuning_native test_pipeline_gpu_native
-    test_pipeline_resources_native test_pipeline_batch_native test_worker_scope_native)
+    test_pipeline_dag_ext_native test_pipeline_resources_native test_pipeline_batch_native
+    test_worker_scope_native)
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64"
    AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
@@ -275,16 +283,23 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake_consumer/reconstruction_source_oracle.cmake")
-slimcv_add_native_test(NAME reconstruction_native ARGS "${SLIMCV_RECONSTRUCTION_SOURCE_ORACLE}")
+slimcv_add_native_test(NAME reconstruction_native UNDEBUG ARGS "${SLIMCV_RECONSTRUCTION_SOURCE_ORACLE}")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake_consumer/max_tree_source_oracle.cmake")
-slimcv_add_native_test(NAME max_tree_native ARGS "${SLIMCV_MAX_TREE_SOURCE_ORACLE}")
+slimcv_add_native_test(NAME max_tree_native UNDEBUG ARGS "${SLIMCV_MAX_TREE_SOURCE_ORACLE}")
 
-slimcv_add_native_test(NAME max_tree_stages_native INCLUDE_SRC)
-slimcv_add_native_test(NAME pixel_ops_native FP_MODE STRICT)
-slimcv_add_native_test(NAME rank_decisions_native WITH_AVX2_DEF)
-slimcv_add_native_test(NAME metrics_native WITH_AVX2_DEF)
-slimcv_add_native_test(TARGET test_graph_algebra_proof TEST_NAME graph_algebra_proof_native)
+slimcv_add_native_test(NAME max_tree_stages_native INCLUDE_SRC UNDEBUG)
+slimcv_add_native_test(NAME pixel_ops_native UNDEBUG FP_MODE STRICT)
+slimcv_add_native_test(NAME rank_decisions_native UNDEBUG WITH_AVX2_DEF)
+slimcv_add_native_test(NAME metrics_native UNDEBUG WITH_AVX2_DEF)
+slimcv_add_native_test(NAME stereo_native UNDEBUG WITH_AVX2_DEF)
+slimcv_add_native_test(NAME optical_flow_fast_native UNDEBUG WITH_AVX2_DEF)
+slimcv_add_native_test(NAME tracking_native UNDEBUG WITH_AVX2_DEF)
+slimcv_add_native_test(NAME features_modern_native UNDEBUG WITH_AVX2_DEF)
+slimcv_add_native_test(NAME wavelets_native UNDEBUG WITH_AVX2_DEF)
+slimcv_add_native_test(TARGET test_graph_algebra_proof TEST_NAME graph_algebra_proof_native UNDEBUG)
+
+slimcv_add_native_test(NAME pde_deconv_native UNDEBUG)
 
 foreach(_plain_unit IN ITEMS
         tv_bregman_native
@@ -326,6 +341,51 @@ foreach(_plain_unit IN ITEMS
         frangi_native
         meijering_native
         windowed_resample_native
-        image_layout_stats_native)
-    slimcv_add_native_test(NAME ${_plain_unit})
+        image_layout_stats_native
+        fft_convolve_native
+        linalg_lie_native
+        remap_native
+        spatial_index_native
+        usac_native
+        fast_filters_native
+        sparse_linalg_native
+        optimize_native
+        maxflow_eikonal_native
+        calib3d_native
+        detectors_fiducials_native
+        enhance_reg_native
+        grabcut_hierarchies_native
+        contours_snic_native
+        vision3d_native
+        ba_stitch_native
+        registration_nonrigid_native
+        vision3d_mesh_native
+        diff_track_native
+        geom_morph_native
+        bm3d_sr_native
+        topo_affine_native
+        color_isp_native
+        tomo_rad_native
+        calib3d_slam_native
+        vision3d_recon_native
+        codecs_png_jpeg_native
+        codecs_tiff_hdr_native
+        mot_video_native
+        geom2d_ops_native
+        document_dewarp_native
+        simd_portable_native
+        calib3d_sfm_native
+        vision3d_reg_native
+        vision3d_mesh_ops_native
+        vision3d_gsplat_native
+        comp_photo_native
+        warp_vectorize_native
+        detectors_c6_native)
+    slimcv_add_native_test(NAME ${_plain_unit} UNDEBUG)
 endforeach()
+
+slimcv_add_native_test(NAME c_abi_native SOURCES tests/test_c_abi_native.c UNDEBUG)
+set_target_properties(test_c_abi_native PROPERTIES
+    C_STANDARD 99
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF)

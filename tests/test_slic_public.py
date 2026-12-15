@@ -103,7 +103,11 @@ def test_slic_boundary_uses_public_policy(kind):
     elif kind == 'subclass':
         image = image.view(ArraySubclass)
     elif kind == 'mask':
-        options['mask'] = image > 1.
+        mask = image > 1.
+        options['mask'] = mask
+        expected = pytest.importorskip("skimage.segmentation").slic(image, **options)
+        np.testing.assert_array_equal(slic(image, **options), expected)
+        return
     else:
         image = frame((3, 10, 12), np.uint8)
         options['channel_axis'] = 0

@@ -1,9 +1,11 @@
+import { isOptionsObject } from '../helpers.js';
 import {
   NDArray,
   asNDArray,
   readOutputArray,
   translateWasmError,
   withInputBuffer,
+  withOptionalInputBuffer,
 } from '../ndarray.js';
 import { AnyTypedArray, DTypeName, SlimCVWasmModule } from '../types.js';
 
@@ -27,6 +29,41 @@ export interface OpticalFlowTvl1Options {
   dtype?: DTypeName;
 }
 
+export interface OpticalFlowPyrLkOptions {
+  win_size?: number | readonly [number, number];
+  max_level?: number;
+  max_iters?: number;
+  eps?: number;
+  min_eig_threshold?: number;
+  fb_threshold?: number | null;
+}
+
+export interface OpticalFlowDisOptions {
+  preset?: 'ultrafast' | 'fast' | 'medium';
+  finest_scale?: number | null;
+  patch_size?: number;
+  patch_stride?: number | null;
+  grad_descent_iters?: number;
+  variational_refinement_iters?: number;
+  alpha?: number;
+  delta?: number;
+  gamma?: number;
+}
+
+export interface FindTransformEccOptions {
+  motion_type?: 'translation' | 'euclidean' | 'affine' | 'homography';
+  max_iters?: number;
+  eps?: number;
+  gauss_filt_size?: number;
+}
+
+export interface FourierMellinResult {
+  angle: number;
+  scale: number;
+  shift: NDArray;
+  matrix: NDArray;
+}
+
 export interface PhaseCrossCorrelationOptions {
   upsample_factor?: number;
   space?: 'real' | 'fourier';
@@ -35,6 +72,53 @@ export interface PhaseCrossCorrelationOptions {
   moving_mask?: ArrayLikeInput | null;
   overlap_ratio?: number;
   normalization?: 'phase' | null;
+}
+
+export interface RegisterMattesMiOptions {
+  transform?: 'translation' | 'rigid' | 'affine' | string;
+  num_bins?: number;
+  levels?: number;
+  max_iters?: number;
+  tol?: number;
+}
+
+export interface RegisterMattesMiResult {
+  matrix: NDArray;
+  mi: number;
+  warped: NDArray;
+  converged: boolean;
+}
+
+export interface RegisterBsplineFfdOptions {
+  grid_spacing?: number;
+  metric?: 'ssd' | 'ncc' | 'mi' | string;
+  reg_weight?: number;
+  levels?: number;
+  max_iters?: number;
+}
+
+export interface RegisterDemonsOptions {
+  diffeomorphic?: boolean;
+  sigma_fluid?: number;
+  sigma_diff?: number;
+  levels?: number;
+  max_iters?: number;
+  max_step?: number;
+}
+
+export interface RegisterSynOptions {
+  sigma_grad?: number;
+  sigma_total?: number;
+  levels?: number;
+  max_iters?: number;
+  step_size?: number;
+}
+
+export interface RegisterSynResult {
+  warped_moving: NDArray;
+  warped_fixed: NDArray;
+  forward_flow: NDArray;
+  inverse_flow: NDArray;
 }
 
 function resolveFlowFloat32(dtype?: DTypeName): boolean {
@@ -649,9 +733,429 @@ export function createRegistrationModule(mod: SlimCVWasmModule) {
     );
   }
 
+  function optical_flow_pyrlk(
+    prev_img: ArrayLikeInput,
+    next_img: ArrayLikeInput,
+    prev_pts: ArrayLikeInput,
+    next_pts_or_opts: ArrayLikeInput | OpticalFlowPyrLkOptions | null = null,
+    options: OpticalFlowPyrLkOptions = {},
+  ): [NDArray, NDArray, NDArray] {
+    let next_pts: ArrayLikeInput | null = null;
+    let opts = options;
+    if (isOptionsObject(next_pts_or_opts)) {
+      opts = next_pts_or_opts as OpticalFlowPyrLkOptions;
+    } else {
+      next_pts = next_pts_or_opts;
+    }
+    const {
+      win_size = [21, 21],
+      max_level = 3,
+      max_iters = 30,
+      eps = 0.01,
+      min_eig_threshold = 1e-4,
+      fb_threshold = null,
+    } = opts;
+    const [winW, winH] = typeof win_size === 'number' ? [win_size, win_size] : win_size;
+    if (!Number.isInteger(winW) || !Number.isInteger(winH) || winW < 1 || winW > 1024 || winH < 1 || winH > 1024) {
+      throw new Error('win_size entries must be integers in 1..1024');
+    }
+    if (max_level < 0 || max_iters < 1) {
+      throw new Error('max_level must be >= 0 and max_iters must be >= 1');
+    }
+    if (!Number.isFinite(eps) || eps < 0 || !Number.isFinite(min_eig_threshold) || min_eig_threshold < 0) {
+      throw new Error('eps and min_eig_threshold must be finite and non-negative');
+    }
+    if (fb_threshold !== null && fb_threshold !== undefined && (!Number.isFinite(fb_threshold) || fb_threshold < 0)) {
+      throw new Error('fb_threshold must be finite and non-negative');
+    }
+    const fbVal = fb_threshold === null || fb_threshold === undefined ? -1.0 : fb_threshold;
+    try {
+      return withInputBuffer(mod, prev_img, (pPtr, pDt, pSh) =>
+        withInputBuffer(mod, next_img, (nPtr, nDt, nSh) =>
+          withInputBuffer(mod, prev_pts, (ptsPtr, ptsDt, ptsSh) =>
+            withOptionalInputBuffer(mod, next_pts, (gPtr, gDt, gSh, gArr) => {
+              const res = mod.registration_optical_flow_pyrlk(
+                pPtr, pDt, pSh,
+                nPtr, nDt, nSh,
+                ptsPtr, ptsDt, ptsSh,
+                gArr !== null,
+                gPtr, gDt, gSh,
+                winW | 0, winH | 0, max_level | 0, max_iters | 0,
+                eps, min_eig_threshold, fbVal,
+              );
+              try {
+                return [
+                  readOutputArray(mod, res.next_pts),
+                  readOutputArray(mod, res.status),
+                  readOutputArray(mod, res.err),
+                ];
+              } finally {
+                res.delete();
+              }
+            }),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function optical_flow_dis(
+    prev_img: ArrayLikeInput,
+    next_img: ArrayLikeInput,
+    options: OpticalFlowDisOptions = {},
+  ): NDArray {
+    const {
+      preset = 'fast',
+      finest_scale = null,
+      patch_size = 8,
+      patch_stride = null,
+      grad_descent_iters = 16,
+      variational_refinement_iters = 5,
+      alpha = 20.0,
+      delta = 5.0,
+      gamma = 10.0,
+    } = options;
+    if (finest_scale !== null && finest_scale !== undefined && finest_scale < 0) {
+      throw new Error('finest_scale must be >= 0');
+    }
+    if (patch_size < 2) {
+      throw new Error('patch_size must be >= 2');
+    }
+    if (patch_stride !== null && patch_stride !== undefined && patch_stride < 1) {
+      throw new Error('patch_stride must be >= 1');
+    }
+    if (grad_descent_iters < 0 || variational_refinement_iters < 0) {
+      throw new Error('iteration counts must be non-negative');
+    }
+    if (
+      !Number.isFinite(alpha) || alpha < 0 ||
+      !Number.isFinite(delta) || delta < 0 ||
+      !Number.isFinite(gamma) || gamma < 0
+    ) {
+      throw new Error('alpha, delta, and gamma must be finite and non-negative');
+    }
+    try {
+      return withInputBuffer(mod, prev_img, (pPtr, pDt, pSh) =>
+        withInputBuffer(mod, next_img, (nPtr, nDt, nSh) =>
+          readOutputArray(
+            mod,
+            mod.registration_optical_flow_dis(
+              pPtr, pDt, pSh,
+              nPtr, nDt, nSh,
+              preset,
+              finest_scale ?? -1,
+              patch_size | 0,
+              patch_stride ?? -1,
+              grad_descent_iters | 0,
+              variational_refinement_iters | 0,
+              alpha, delta, gamma,
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function find_transform_ecc(
+    template_image: ArrayLikeInput,
+    input_image: ArrayLikeInput,
+    warp_or_opts: ArrayLikeInput | FindTransformEccOptions | null = null,
+    options: FindTransformEccOptions = {},
+  ): [number, NDArray] {
+    let warp_matrix: ArrayLikeInput | null = null;
+    let opts = options;
+    if (isOptionsObject(warp_or_opts)) {
+      opts = warp_or_opts as FindTransformEccOptions;
+    } else {
+      warp_matrix = warp_or_opts;
+    }
+    const {
+      motion_type = 'affine',
+      max_iters = 50,
+      eps = 1e-6,
+      gauss_filt_size = 5,
+    } = opts;
+    try {
+      return withInputBuffer(mod, template_image, (tPtr, tDt, tSh) =>
+        withInputBuffer(mod, input_image, (iPtr, iDt, iSh) =>
+          withOptionalInputBuffer(mod, warp_matrix, (wPtr, wDt, wSh) => {
+            const res = mod.registration_find_transform_ecc(
+              tPtr, tDt, tSh,
+              iPtr, iDt, iSh,
+              wPtr, wDt, wSh,
+              motion_type, max_iters | 0, eps, gauss_filt_size | 0,
+            );
+            try {
+              const cc = res.cc;
+              const mat = readOutputArray(mod, res.warp_matrix);
+              return [cc, mat];
+            } finally {
+              res.delete();
+            }
+          }),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function fourier_mellin(
+    ref: ArrayLikeInput,
+    mov: ArrayLikeInput,
+  ): FourierMellinResult {
+    try {
+      return withInputBuffer(mod, ref, (rPtr, rDt, rSh) =>
+        withInputBuffer(mod, mov, (mPtr, mDt, mSh) => {
+          const res = mod.registration_fourier_mellin(rPtr, rDt, rSh, mPtr, mDt, mSh);
+          try {
+            return {
+              angle: res.angle,
+              scale: res.scale,
+              shift: readOutputArray(mod, res.shift),
+              matrix: readOutputArray(mod, res.matrix),
+            };
+          } finally {
+            res.delete();
+          }
+        }),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function deleteWasmArrays(...arrs: any[]): void {
+    for (const a of arrs) {
+      try {
+        a?.delete?.();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
+
+  function register_mattes_mi(
+    fixed: ArrayLikeInput,
+    moving: ArrayLikeInput,
+    options: RegisterMattesMiOptions = {},
+  ): RegisterMattesMiResult {
+    const {
+      transform = 'rigid',
+      num_bins = 32,
+      levels = 3,
+      max_iters = 100,
+      tol = 1e-6,
+    } = options;
+    if (!Number.isInteger(num_bins) || num_bins < 6) {
+      throw new Error('num_bins must be an integer >= 6');
+    }
+    if (!Number.isInteger(levels) || levels < 1 || !Number.isInteger(max_iters) || max_iters < 1) {
+      throw new Error('levels and max_iters must be integers >= 1');
+    }
+    if (!Number.isFinite(tol) || tol <= 0) {
+      throw new Error('tol must be positive and finite');
+    }
+    try {
+      const res = withInputBuffer(mod, fixed, (fPtr, fDt, fSh) =>
+        withInputBuffer(mod, moving, (mPtr, mDt, mSh) =>
+          mod.registration_register_mattes_mi(
+            fPtr, fDt, fSh,
+            mPtr, mDt, mSh,
+            transform,
+            num_bins | 0,
+            levels | 0,
+            max_iters | 0,
+            tol,
+          ),
+        ),
+      );
+      try {
+        return {
+          matrix: readOutputArray(mod, res.matrix),
+          mi: Number(res.mi),
+          warped: readOutputArray(mod, res.warped),
+          converged: Boolean(res.converged),
+        };
+      } catch (err) {
+        deleteWasmArrays(res.matrix, res.warped);
+        throw err;
+      }
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function register_bspline_ffd(
+    fixed: ArrayLikeInput,
+    moving: ArrayLikeInput,
+    options: RegisterBsplineFfdOptions = {},
+  ): [NDArray, NDArray, NDArray] {
+    const {
+      grid_spacing = 16,
+      metric = 'ssd',
+      reg_weight = 0.01,
+      levels = 3,
+      max_iters = 60,
+    } = options;
+    if (!Number.isInteger(grid_spacing) || grid_spacing < 2) {
+      throw new Error('grid_spacing must be an integer >= 2');
+    }
+    if (!Number.isFinite(reg_weight) || reg_weight < 0) {
+      throw new Error('reg_weight must be finite and non-negative');
+    }
+    if (!Number.isInteger(levels) || levels < 1 || !Number.isInteger(max_iters) || max_iters < 1) {
+      throw new Error('levels and max_iters must be integers >= 1');
+    }
+    try {
+      const res = withInputBuffer(mod, fixed, (fPtr, fDt, fSh) =>
+        withInputBuffer(mod, moving, (mPtr, mDt, mSh) =>
+          mod.registration_register_bspline_ffd(
+            fPtr, fDt, fSh,
+            mPtr, mDt, mSh,
+            grid_spacing | 0,
+            metric,
+            reg_weight,
+            levels | 0,
+            max_iters | 0,
+          ),
+        ),
+      );
+      try {
+        return [
+          readOutputArray(mod, res.warped),
+          readOutputArray(mod, res.disp_y),
+          readOutputArray(mod, res.disp_x),
+        ];
+      } catch (err) {
+        deleteWasmArrays(res.warped, res.disp_y, res.disp_x);
+        throw err;
+      }
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function register_demons(
+    fixed: ArrayLikeInput,
+    moving: ArrayLikeInput,
+    options: RegisterDemonsOptions = {},
+  ): [NDArray, NDArray, NDArray] {
+    const {
+      diffeomorphic = true,
+      sigma_fluid = 1.0,
+      sigma_diff = 2.0,
+      levels = 3,
+      max_iters = 40,
+      max_step = 2.0,
+    } = options;
+    if (
+      !Number.isFinite(sigma_fluid) || sigma_fluid < 0 ||
+      !Number.isFinite(sigma_diff) || sigma_diff < 0 ||
+      !Number.isFinite(max_step) || max_step <= 0
+    ) {
+      throw new Error('sigma_fluid, sigma_diff must be >= 0 and max_step must be > 0');
+    }
+    if (!Number.isInteger(levels) || levels < 1 || !Number.isInteger(max_iters) || max_iters < 1) {
+      throw new Error('levels and max_iters must be integers >= 1');
+    }
+    try {
+      const res = withInputBuffer(mod, fixed, (fPtr, fDt, fSh) =>
+        withInputBuffer(mod, moving, (mPtr, mDt, mSh) =>
+          mod.registration_register_demons(
+            fPtr, fDt, fSh,
+            mPtr, mDt, mSh,
+            Boolean(diffeomorphic),
+            sigma_fluid,
+            sigma_diff,
+            levels | 0,
+            max_iters | 0,
+            max_step,
+          ),
+        ),
+      );
+      try {
+        return [
+          readOutputArray(mod, res.warped),
+          readOutputArray(mod, res.disp_y),
+          readOutputArray(mod, res.disp_x),
+        ];
+      } catch (err) {
+        deleteWasmArrays(res.warped, res.disp_y, res.disp_x);
+        throw err;
+      }
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function register_syn(
+    fixed: ArrayLikeInput,
+    moving: ArrayLikeInput,
+    options: RegisterSynOptions = {},
+  ): RegisterSynResult {
+    const {
+      sigma_grad = 3.0,
+      sigma_total = 0.5,
+      levels = 3,
+      max_iters = 30,
+      step_size = 0.25,
+    } = options;
+    if (
+      !Number.isFinite(sigma_grad) || sigma_grad < 0 ||
+      !Number.isFinite(sigma_total) || sigma_total < 0 ||
+      !Number.isFinite(step_size) || step_size <= 0
+    ) {
+      throw new Error('sigma_grad, sigma_total must be >= 0 and step_size must be > 0');
+    }
+    if (!Number.isInteger(levels) || levels < 1 || !Number.isInteger(max_iters) || max_iters < 1) {
+      throw new Error('levels and max_iters must be integers >= 1');
+    }
+    try {
+      const res = withInputBuffer(mod, fixed, (fPtr, fDt, fSh) =>
+        withInputBuffer(mod, moving, (mPtr, mDt, mSh) =>
+          mod.registration_register_syn(
+            fPtr, fDt, fSh,
+            mPtr, mDt, mSh,
+            sigma_grad,
+            sigma_total,
+            levels | 0,
+            max_iters | 0,
+            step_size,
+          ),
+        ),
+      );
+      try {
+        return {
+          warped_moving: readOutputArray(mod, res.warped_moving),
+          warped_fixed: readOutputArray(mod, res.warped_fixed),
+          forward_flow: readOutputArray(mod, res.forward_flow),
+          inverse_flow: readOutputArray(mod, res.inverse_flow),
+        };
+      } catch (err) {
+        deleteWasmArrays(res.warped_moving, res.warped_fixed, res.forward_flow, res.inverse_flow);
+        throw err;
+      }
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
+    find_transform_ecc,
+    fourier_mellin,
+    optical_flow_dis,
     optical_flow_ilk,
     optical_flow_tvl1,
+    optical_flow_pyrlk,
     phase_cross_correlation,
+    register_bspline_ffd,
+    register_demons,
+    register_mattes_mi,
+    register_syn,
   };
 }

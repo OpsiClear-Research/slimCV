@@ -1756,8 +1756,18 @@ public:
         first_high_ = static_cast<std::int32_t>(mesh_.vertices.size());
     }
 
+    struct SeamNormalAdd {
+        std::int32_t vertex;
+        std::array<float, 3> a, b;
+    };
+
+    const std::vector<std::int32_t>& low_plane() const { return low_; }
+    const std::vector<std::int32_t>& high_plane() const { return high_; }
+    std::int32_t first_high() const { return first_high_; }
+
     void append(const double* v, Triangulation tiling, std::size_t x, std::size_t y,
-                std::size_t z, std::size_t slab_base) {
+                std::size_t z, std::size_t slab_base,
+                std::vector<SeamNormalAdd>* seam_adds = nullptr) {
         const auto limits = std::minmax_element(v, v + 8);
         const auto range = static_cast<float>(*limits.second - *limits.first);
         double weights[8];
@@ -1821,9 +1831,20 @@ public:
                     const auto aw = static_cast<float>(wa);
                     const auto bw = static_cast<float>(wb);
                     const int ai = a ^ ((a & 2) >> 1), bi = b ^ ((b & 2) >> 1);
+                    const std::array<float, 3> ga{
+                        static_cast<float>(gradients[ai][0] * aw),
+                        static_cast<float>(gradients[ai][1] * aw),
+                        static_cast<float>(gradients[ai][2] * aw)};
+                    const std::array<float, 3> gb{
+                        static_cast<float>(gradients[bi][0] * bw),
+                        static_cast<float>(gradients[bi][1] * bw),
+                        static_cast<float>(gradients[bi][2] * bw)};
+                    if (seam_adds && edge < 4) {
+                        seam_adds->push_back({index, ga, gb});
+                    }
                     for (int d = 0; d < 3; ++d) {
-                        mesh_.normals[index][d] += static_cast<float>(gradients[ai][d] * aw);
-                        mesh_.normals[index][d] += static_cast<float>(gradients[bi][d] * bw);
+                        mesh_.normals[index][d] += ga[d];
+                        mesh_.normals[index][d] += gb[d];
                     }
                 }
                 face[corner] = index;
@@ -1910,15 +1931,12 @@ MarchingCubesMesh marching_cubes(const float* volume, std::array<std::size_t, 3>
     const auto cells_y = (ny - 1) / step;
     const auto slab_width = cells_x + 1;
     const auto slab_height = cells_y + 1;
-    std::optional<Slab> slab; // Uniform or fully masked volumes never need edge storage.
     const auto dy = nx * step, dz = nx * ny * step;
     const std::size_t offsets[]{0, step, dy + step, dy, dz, dz + step, dz + dy + step, dz + dy};
     // Rolling 2D bitmask slabs classify each sampled voxel once and skip up to
     // 64 uniform cells per bitwise test while visiting active cells in (z,y,x) order.
     const auto words_x = (slab_width + 63) / 64 + 1;
     const auto cell_words = (cells_x + 63) / 64;
-    std::vector<std::uint64_t> plane_lo(slab_height * words_x, 0);
-    std::vector<std::uint64_t> plane_hi(slab_height * words_x, 0);
     const auto classify_plane = [&](std::size_t z, std::vector<std::uint64_t>& bits) {
         const float* base = volume + z * ny * nx;
         for (std::size_t iy = 0; iy < slab_height; ++iy) {
@@ -1945,10 +1963,10 @@ MarchingCubesMesh marching_cubes(const float* volume, std::array<std::size_t, 3>
             dst[words_x - 1] = 0;
         }
     };
-    classify_plane(0, plane_lo);
-    for (std::size_t z = 0; z < nz - step; z += step) {
-        if (slab) slab->advance();
-        classify_plane(z + step, plane_hi);
+    const auto process_slab = [&](std::size_t z, const std::vector<std::uint64_t>& plane_lo,
+                                  const std::vector<std::uint64_t>& plane_hi,
+                                  std::optional<Slab>& slab, MarchingCubesMesh& target_mesh,
+                                  std::vector<Slab::SeamNormalAdd>* seam_adds) {
         std::size_t slab_row = 0;
         for (std::size_t iy = 0; iy < cells_y; ++iy, slab_row += 3 * slab_width) {
             const auto y = iy * step;
@@ -1987,12 +2005,120 @@ MarchingCubesMesh marching_cubes(const float* volume, std::array<std::size_t, 3>
                     double v[8];
                     for (int i = 0; i < 8; ++i) v[i] = cell[offsets[i]] - level;
                     const auto triangles = select_tiling(v, index, classic);
-                    if (!slab) slab.emplace(slab_width, slab_height, step, mesh);
-                    slab->append(v, triangles, x, y, z, slab_row + ix * 3);
+                    if (!slab) slab.emplace(slab_width, slab_height, step, target_mesh);
+                    slab->append(v, triangles, x, y, z, slab_row + ix * 3, seam_adds);
                 }
             }
         }
-        plane_lo.swap(plane_hi);
+    };
+
+    const auto num_slabs = (nz - 1) / step;
+    const int workers = detail::active_workers(nx * ny * nz);
+    const int team = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(workers), num_slabs));
+    if (team <= 1) {
+        std::optional<Slab> slab;
+        std::vector<std::uint64_t> plane_lo(slab_height * words_x, 0);
+        std::vector<std::uint64_t> plane_hi(slab_height * words_x, 0);
+        classify_plane(0, plane_lo);
+        for (std::size_t z = 0; z < nz - step; z += step) {
+            if (slab) slab->advance();
+            classify_plane(z + step, plane_hi);
+            process_slab(z, plane_lo, plane_hi, slab, mesh, nullptr);
+            plane_lo.swap(plane_hi);
+        }
+    } else {
+        struct SlabChunk {
+            bool active = false;
+            MarchingCubesMesh mesh;
+            std::vector<std::int32_t> first_low_edges;
+            std::vector<std::int32_t> last_high_edges;
+            std::int32_t last_first_high = 0;
+            std::vector<Slab::SeamNormalAdd> seam_adds;
+        };
+        std::vector<SlabChunk> chunks(static_cast<std::size_t>(team));
+        detail::partition(num_slabs, team, [&](std::size_t sb, std::size_t se, std::size_t id) {
+            if (sb >= se) return;
+            auto& chunk = chunks[id];
+            chunk.active = true;
+            std::optional<Slab> slab;
+            std::vector<std::uint64_t> plane_lo(slab_height * words_x, 0);
+            std::vector<std::uint64_t> plane_hi(slab_height * words_x, 0);
+            classify_plane(sb * step, plane_lo);
+            for (std::size_t sz = sb; sz < se; ++sz) {
+                const auto z = sz * step;
+                if (slab) slab->advance();
+                classify_plane(z + step, plane_hi);
+                process_slab(z, plane_lo, plane_hi, slab, chunk.mesh,
+                             (sz == sb && id > 0) ? &chunk.seam_adds : nullptr);
+                if (sz == sb && id > 0 && slab) {
+                    chunk.first_low_edges = slab->low_plane();
+                }
+                plane_lo.swap(plane_hi);
+            }
+            if (slab) {
+                chunk.last_high_edges = slab->high_plane();
+                chunk.last_first_high = slab->first_high();
+            }
+        });
+
+        const auto seam_slots = slab_width * slab_height * 3;
+        std::vector<std::int32_t> prev_high_global(seam_slots, -1);
+        for (auto& chunk : chunks) {
+            if (!chunk.active) continue;
+            if (chunk.mesh.vertices.empty()) {
+                std::fill(prev_high_global.begin(), prev_high_global.end(), -1);
+                continue;
+            }
+            const auto old_global_count = mesh.vertices.size();
+            const auto local_count = chunk.mesh.vertices.size();
+            std::vector<std::int32_t> vertex_map(local_count, -1);
+            if (!chunk.first_low_edges.empty()) {
+                for (std::size_t slot = 0; slot < seam_slots; ++slot) {
+                    const auto gv = prev_high_global[slot];
+                    const auto lv = chunk.first_low_edges[slot];
+                    if (gv >= 0 && lv >= 0) {
+                        vertex_map[static_cast<std::size_t>(lv)] = gv;
+                    }
+                }
+            }
+            for (std::size_t lv = 0; lv < local_count; ++lv) {
+                if (vertex_map[lv] < 0) {
+                    if (mesh.vertices.size() >= static_cast<std::size_t>(INT32_MAX)) {
+                        throw std::overflow_error("marching cubes vertex index exceeds int32");
+                    }
+                    vertex_map[lv] = static_cast<std::int32_t>(mesh.vertices.size());
+                    mesh.vertices.push_back(chunk.mesh.vertices[lv]);
+                    mesh.normals.push_back(chunk.mesh.normals[lv]);
+                    mesh.values.push_back(chunk.mesh.values[lv]);
+                } else {
+                    const auto gv = static_cast<std::size_t>(vertex_map[lv]);
+                    mesh.values[gv] = std::max(mesh.values[gv], chunk.mesh.values[lv]);
+                }
+            }
+            for (const auto& add : chunk.seam_adds) {
+                const auto gv = vertex_map[static_cast<std::size_t>(add.vertex)];
+                if (static_cast<std::size_t>(gv) < old_global_count) {
+                    for (int d = 0; d < 3; ++d) {
+                        mesh.normals[static_cast<std::size_t>(gv)][d] += add.a[d];
+                        mesh.normals[static_cast<std::size_t>(gv)][d] += add.b[d];
+                    }
+                }
+            }
+            mesh.faces.reserve(mesh.faces.size() + chunk.mesh.faces.size());
+            for (auto face : chunk.mesh.faces) {
+                for (auto& v : face) v = vertex_map[static_cast<std::size_t>(v)];
+                mesh.faces.push_back(face);
+            }
+            std::fill(prev_high_global.begin(), prev_high_global.end(), -1);
+            if (!chunk.last_high_edges.empty()) {
+                for (std::size_t slot = 0; slot < seam_slots; ++slot) {
+                    const auto lv = chunk.last_high_edges[slot];
+                    if (lv >= chunk.last_first_high) {
+                        prev_high_global[slot] = vertex_map[static_cast<std::size_t>(lv)];
+                    }
+                }
+            }
+        }
     }
     const auto count = mesh.normals.size();
     detail::partition(count, detail::active_workers(count), [&](auto begin, auto end, auto) {

@@ -1,4 +1,5 @@
 #include "slimcv/gabor_filter.hpp"
+#include "slimcv/convolve.hpp"
 #include "checked_math.hpp"
 #include "border_index.hpp"
 #include "separable_stencil.hpp"
@@ -70,18 +71,27 @@ using PrepareRows = void (*)(const void*,double*,std::size_t,std::size_t,std::si
                              const std::vector<std::ptrdiff_t>&,PixelType,double,int);
 using StoreRow = void (*)(void*,std::size_t,const double*,std::size_t);
 
-bool try_convolve_separable(const void* image,void* real,void* imaginary,PixelType type,
-    std::size_t height,std::size_t width,const std::vector<double>& kr,const std::vector<double>& ki,
-    bool single,std::size_t kh,std::size_t kw,GaussianBorder border,double cval,StoreRow store_row) {
-    if(!std::isfinite(cval))return false;
-    const auto count=height*width;
+bool all_finite_image(const void* image,PixelType type,std::size_t count) {
+    if(type==PixelType::uint8)return true;
     if(type==PixelType::float32) {
         const auto* src=static_cast<const float*>(image);
         for(std::size_t i=0;i<count;++i)if(!std::isfinite(src[i]))return false;
-    } else if(type==PixelType::float64) {
+        return true;
+    }
+    if(type==PixelType::float64) {
         const auto* src=static_cast<const double*>(image);
         for(std::size_t i=0;i<count;++i)if(!std::isfinite(src[i]))return false;
-    } else return false;
+        return true;
+    }
+    return false;
+}
+
+bool try_convolve_separable(const void* image,void* real,void* imaginary,PixelType type,
+    std::size_t height,std::size_t width,const std::vector<double>& kr,const std::vector<double>& ki,
+    bool single,std::size_t kh,std::size_t kw,GaussianBorder border,double cval,StoreRow store_row,bool verified_finite) {
+    if(!std::isfinite(cval))return false;
+    const auto count=height*width;
+    if(!verified_finite && !all_finite_image(image,type,count))return false;
 
     double peak=0.;
     for(std::size_t i=0;i<kh*kw;++i)peak=std::max(peak,std::max(std::abs(kr[i]),std::abs(ki[i])));
@@ -145,18 +155,49 @@ bool try_convolve_separable(const void* image,void* real,void* imaginary,PixelTy
             }
         }
     }
-    if(!v_sep && !h_sep)return false;
+
+    // Case 3: K(y, x) = (vy_re[y] + i * vy_im[y]) * (hx_re[x] + i * hx_im[x]) (general oblique rank-1 when sigma_x == sigma_y)
+    bool c_sep=false;
+    if(!v_sep && !h_sep) {
+        std::size_t py=0,px=0;double best_mag2=0.;
+        for(std::size_t y=0;y<kh;++y) {
+            for(std::size_t x=0;x<kw;++x) {
+                const double r=kr[y*kw+x],im=ki[y*kw+x];
+                const double mag2=r*r+im*im;
+                if(mag2>best_mag2){best_mag2=mag2;py=y;px=x;}
+            }
+        }
+        if(best_mag2>0.) {
+            const double dr=kr[py*kw+px],di=ki[py*kw+px];
+            for(std::size_t x=0;x<kw;++x){hx_re[x]=kr[py*kw+x];hx_im[x]=ki[py*kw+x];}
+            c_sep=true;
+            for(std::size_t y=0;y<kh && c_sep;++y) {
+                const double kry=kr[y*kw+px],kiy=ki[y*kw+px];
+                vy_re[y]=(kry*dr+kiy*di)/best_mag2;
+                vy_im[y]=(kiy*dr-kry*di)/best_mag2;
+                for(std::size_t x=0;x<kw;++x) {
+                    const double pr=vy_re[y]*hx_re[x]-vy_im[y]*hx_im[x];
+                    const double pi=vy_re[y]*hx_im[x]+vy_im[y]*hx_re[x];
+                    if(std::abs(pr-kr[y*kw+x])>tol || std::abs(pi-ki[y*kw+x])>tol) {
+                        c_sep=false;break;
+                    }
+                }
+            }
+        }
+    }
+    if(!v_sep && !h_sep && !c_sep)return false;
 
     const auto pitch=width+kw-1;
     std::vector<std::ptrdiff_t> xmap(pitch),ymap(height+kh-1);
     detail::fill_border_map(xmap,-std::ptrdiff_t(kw/2),width,border);
     detail::fill_border_map(ymap,-std::ptrdiff_t(kh/2),height,border);
-    std::vector<double> temp(count);
-    const auto work=count*(kh+2*kw);
+    const auto work=count*((c_sep ? 2 : 1)*(kh+kw)+kw);
     const int workers=detail::active_workers(work);
     const bool is_f32=(type==PixelType::float32);
+    const bool is_u8=(type==PixelType::uint8);
 
     if(v_sep) {
+        std::vector<double> temp(count);
         double sum_vy=0.;
         for(double v:vy)sum_vy+=v;
         const double cval2=cval*sum_vy;
@@ -173,6 +214,9 @@ bool try_convolve_separable(const void* image,void* real,void* imaginary,PixelTy
                     if(row<0)continue;
                     if(is_f32) {
                         const auto* src=static_cast<const float*>(image)+std::size_t(row)*width;
+                        for(std::size_t x=0;x<width;++x)dst[x]+=w*double(src[x]);
+                    } else if(is_u8) {
+                        const auto* src=static_cast<const std::uint8_t*>(image)+std::size_t(row)*width;
                         for(std::size_t x=0;x<width;++x)dst[x]+=w*double(src[x]);
                     } else {
                         const auto* src=static_cast<const double*>(image)+std::size_t(row)*width;
@@ -210,7 +254,8 @@ bool try_convolve_separable(const void* image,void* real,void* imaginary,PixelTy
                 if(store_row){store_row(real,y*width,r,width);store_row(imaginary,y*width,im,width);}
             }
         });
-    } else {
+    } else if(h_sep) {
+        std::vector<double> temp(count);
         double sum_hx=0.;
         for(double h:hx)sum_hx+=h;
         const double cval2=cval*sum_hx;
@@ -224,6 +269,11 @@ bool try_convolve_separable(const void* image,void* real,void* imaginary,PixelTy
             for(auto y=begin;y<end;++y) {
                 if(is_f32) {
                     const auto* src=static_cast<const float*>(image)+y*width;
+                    for(std::size_t x=0;x<radius;++x)line[x]=xmap[x]<0 ? cval : double(src[std::size_t(xmap[x])]);
+                    for(std::size_t x=0;x<width;++x)line[radius+x]=double(src[x]);
+                    for(std::size_t x=radius+width;x<pitch;++x)line[x]=xmap[x]<0 ? cval : double(src[std::size_t(xmap[x])]);
+                } else if(is_u8) {
+                    const auto* src=static_cast<const std::uint8_t*>(image)+y*width;
                     for(std::size_t x=0;x<radius;++x)line[x]=xmap[x]<0 ? cval : double(src[std::size_t(xmap[x])]);
                     for(std::size_t x=0;x<width;++x)line[radius+x]=double(src[x]);
                     for(std::size_t x=radius+width;x<pitch;++x)line[x]=xmap[x]<0 ? cval : double(src[std::size_t(xmap[x])]);
@@ -266,6 +316,165 @@ bool try_convolve_separable(const void* image,void* real,void* imaginary,PixelTy
                 if(store_row){store_row(real,y*width,r,width);store_row(imaginary,y*width,im,width);}
             }
         });
+    } else {
+        std::vector<double> temp_re(count),temp_im(count);
+        double sum_vr=0.,sum_vi=0.;
+        for(std::size_t ky=0;ky<kh;++ky){sum_vr+=vy_re[ky];sum_vi+=vy_im[ky];}
+        const double cval2_re=cval*sum_vr,cval2_im=cval*sum_vi;
+        detail::partition(height,workers,[&](std::size_t begin,std::size_t end,std::size_t){
+            for(auto y=begin;y<end;++y) {
+                auto* dst_re=temp_re.data()+y*width;
+                auto* dst_im=temp_im.data()+y*width;
+                double cr=0.,ci=0.;
+                for(std::size_t ky=0;ky<kh;++ky)if(ymap[y+ky]<0){cr+=vy_re[ky]*cval;ci+=vy_im[ky]*cval;}
+                std::fill_n(dst_re,width,cr);std::fill_n(dst_im,width,ci);
+                for(std::size_t ky=0;ky<kh;++ky) {
+                    const auto row=ymap[y+ky];
+                    if(row<0)continue;
+                    const double wr=vy_re[ky],wi=vy_im[ky];
+                    if(wr==0. && wi==0.)continue;
+                    if(is_f32) {
+                        const auto* src=static_cast<const float*>(image)+std::size_t(row)*width;
+                        for(std::size_t x=0;x<width;++x){const double v=double(src[x]);dst_re[x]+=wr*v;dst_im[x]+=wi*v;}
+                    } else if(is_u8) {
+                        const auto* src=static_cast<const std::uint8_t*>(image)+std::size_t(row)*width;
+                        for(std::size_t x=0;x<width;++x){const double v=double(src[x]);dst_re[x]+=wr*v;dst_im[x]+=wi*v;}
+                    } else {
+                        const auto* src=static_cast<const double*>(image)+std::size_t(row)*width;
+                        for(std::size_t x=0;x<width;++x){const double v=src[x];dst_re[x]+=wr*v;dst_im[x]+=wi*v;}
+                    }
+                }
+            }
+        });
+        struct Tap {std::size_t k;double re,im;};
+        std::vector<Tap> htaps;
+        htaps.reserve(kw);
+        for(std::size_t kx=0;kx<kw;++kx)if(hx_re[kx]!=0. || hx_im[kx]!=0.)htaps.push_back({kx,hx_re[kx],hx_im[kx]});
+        const auto radius=kw/2;
+        detail::partition(height,workers,[&](std::size_t begin,std::size_t end,std::size_t){
+            std::vector<double> line_re(pitch),line_im(pitch);
+            std::vector<double> rbuf(store_row ? width : 0),ibuf(store_row ? width : 0);
+            for(auto y=begin;y<end;++y) {
+                const auto* src_re=temp_re.data()+y*width;
+                const auto* src_im=temp_im.data()+y*width;
+                for(std::size_t x=0;x<radius;++x) {
+                    const auto xm=xmap[x];
+                    line_re[x]=xm<0 ? cval2_re : src_re[std::size_t(xm)];
+                    line_im[x]=xm<0 ? cval2_im : src_im[std::size_t(xm)];
+                }
+                std::copy_n(src_re,width,line_re.data()+radius);
+                std::copy_n(src_im,width,line_im.data()+radius);
+                for(std::size_t x=radius+width;x<pitch;++x) {
+                    const auto xm=xmap[x];
+                    line_re[x]=xm<0 ? cval2_re : src_re[std::size_t(xm)];
+                    line_im[x]=xm<0 ? cval2_im : src_im[std::size_t(xm)];
+                }
+                auto* r=store_row ? rbuf.data() : static_cast<double*>(real)+y*width;
+                auto* im=store_row ? ibuf.data() : static_cast<double*>(imaginary)+y*width;
+                std::fill_n(r,width,0.);std::fill_n(im,width,0.);
+                for(const auto& t:htaps) {
+                    const auto* sr=line_re.data()+t.k;
+                    const auto* si=line_im.data()+t.k;
+                    const double hr=t.re,hi=t.im;
+                    for(std::size_t x=0;x<width;++x) {
+                        const double lr=sr[x],li=si[x];
+                        r[x]+=hr*lr-hi*li;
+                        im[x]+=hr*li+hi*lr;
+                    }
+                }
+                if(store_row){store_row(real,y*width,r,width);store_row(imaginary,y*width,im,width);}
+            }
+        });
+    }
+    return true;
+}
+
+bool try_convolve_fft(const void* image,void* real,void* imaginary,PixelType type,
+    std::size_t height,std::size_t width,const void* kernel,bool single,
+    std::size_t kh,std::size_t kw,const std::vector<double>& kr,const std::vector<double>& ki,
+    double cval,StoreRow store_row) {
+    const auto count=height*width,kc=kh*kw;
+    std::vector<double> k_re(kc),k_im(kc);
+    const double eps=std::numeric_limits<double>::epsilon();
+    const auto weight=[&](std::size_t index){return single ? double(static_cast<const float*>(kernel)[index]) : static_cast<const double*>(kernel)[index];};
+    for(std::size_t i=0;i<kc;++i) {
+        const double r=weight(2*i),im=weight(2*i+1);
+        k_re[i]=std::abs(r)>eps ? r : 0.;
+        k_im[i]=std::abs(im)>eps ? im : 0.;
+    }
+    std::vector<double> img_buf;
+    const double* img_ptr=nullptr;
+    if(type==PixelType::float64) {
+        img_ptr=static_cast<const double*>(image);
+    } else {
+        img_buf.resize(count);
+        const auto* src=static_cast<const float*>(image);
+        detail::partition(count,detail::active_workers(count),[&](std::size_t begin,std::size_t end,std::size_t){
+            for(auto i=begin;i<end;++i)img_buf[i]=double(src[i]);
+        });
+        img_ptr=img_buf.data();
+    }
+    const bool direct_f64=(type==PixelType::float64) && real!=image && imaginary!=image;
+    std::vector<double> out_re(direct_f64 ? 0 : count),out_im(direct_f64 ? 0 : count);
+    double* dst_re=direct_f64 ? static_cast<double*>(real) : out_re.data();
+    double* dst_im=direct_f64 ? static_cast<double*>(imaginary) : out_im.data();
+    const std::size_t s1[2]{height,width},s2[2]{kh,kw};
+    if(count>4*kc) {
+        oaconvolve_into(img_ptr,s1,k_re.data(),s2,dst_re,ConvolveMode::same);
+        oaconvolve_into(img_ptr,s1,k_im.data(),s2,dst_im,ConvolveMode::same);
+    } else {
+        fftconvolve_into(img_ptr,s1,k_re.data(),s2,dst_re,ConvolveMode::same);
+        fftconvolve_into(img_ptr,s1,k_im.data(),s2,dst_im,ConvolveMode::same);
+    }
+    if(cval!=0.) {
+        const std::size_t stride=kw+1;
+        std::vector<double> ps_r((kh+1)*stride,0.),ps_i((kh+1)*stride,0.);
+        for(std::size_t y=0;y<kh;++y) {
+            double row_r=0.,row_i=0.;
+            for(std::size_t x=0;x<kw;++x) {
+                row_r+=kr[y*kw+x];row_i+=ki[y*kw+x];
+                ps_r[(y+1)*stride+(x+1)]=ps_r[y*stride+(x+1)]+row_r;
+                ps_i[(y+1)*stride+(x+1)]=ps_i[y*stride+(x+1)]+row_i;
+            }
+        }
+        const double total_r=ps_r[kh*stride+kw],total_i=ps_i[kh*stride+kw];
+        const std::size_t rh=kh/2,rw=kw/2;
+        const auto add_boundary=[&](std::size_t y,std::size_t x) {
+            const std::size_t ky_lo=y<rh ? rh-y : 0;
+            const std::size_t ky_hi=std::min(kh,height+rh-y);
+            const std::size_t kx_lo=x<rw ? rw-x : 0;
+            const std::size_t kx_hi=std::min(kw,width+rw-x);
+            double in_r=0.,in_i=0.;
+            if(ky_lo<ky_hi && kx_lo<kx_hi) {
+                in_r=ps_r[ky_hi*stride+kx_hi]-ps_r[ky_lo*stride+kx_hi]-ps_r[ky_hi*stride+kx_lo]+ps_r[ky_lo*stride+kx_lo];
+                in_i=ps_i[ky_hi*stride+kx_hi]-ps_i[ky_lo*stride+kx_hi]-ps_i[ky_hi*stride+kx_lo]+ps_i[ky_lo*stride+kx_lo];
+            }
+            dst_re[y*width+x]+=cval*(total_r-in_r);
+            dst_im[y*width+x]+=cval*(total_i-in_i);
+        };
+        detail::partition(height,detail::active_workers(count),[&](std::size_t begin,std::size_t end,std::size_t){
+            for(auto y=begin;y<end;++y) {
+                if(y<rh || y+rh>=height) {
+                    for(std::size_t x=0;x<width;++x)add_boundary(y,x);
+                } else {
+                    const std::size_t x_left=std::min(rw,width);
+                    for(std::size_t x=0;x<x_left;++x)add_boundary(y,x);
+                    const std::size_t x_right=width>rw ? std::max(x_left,width-rw) : width;
+                    for(std::size_t x=x_right;x<width;++x)add_boundary(y,x);
+                }
+            }
+        });
+    }
+    if(store_row) {
+        detail::partition(height,detail::active_workers(count),[&](std::size_t begin,std::size_t end,std::size_t){
+            for(auto y=begin;y<end;++y) {
+                store_row(real,y*width,dst_re+y*width,width);
+                store_row(imaginary,y*width,dst_im+y*width,width);
+            }
+        });
+    } else if(!direct_f64) {
+        std::copy_n(dst_re,count,static_cast<double*>(real));
+        std::copy_n(dst_im,count,static_cast<double*>(imaginary));
     }
     return true;
 }
@@ -278,17 +487,25 @@ void convolve(const void* image,void* real,void* imaginary,PixelType type,
     const auto padded_count=multiply(height,pitch);
     struct Weight {std::size_t y,x;double real,imaginary;};std::vector<Weight> weights;
     const auto kc=multiply(kh,kw);weights.reserve(kc);
-    const bool check_sep=!collision && (type==PixelType::float32 || type==PixelType::float64) && kh>=5 && kw>=5;
-    std::vector<double> kr(check_sep ? kc : 0),ki(check_sep ? kc : 0);
+    const bool check_sep=!collision && (type==PixelType::float32 || type==PixelType::float64 || type==PixelType::uint8) && kh>=5 && kw>=5;
+    const bool check_fft=!collision && border==GaussianBorder::constant && std::isfinite(cval) && kc>128 &&
+                         (type==PixelType::float32 || type==PixelType::float64);
+    const bool fill_k=check_sep || check_fft;
+    std::vector<double> kr(fill_k ? kc : 0),ki(fill_k ? kc : 0);
     const auto weight=[&](std::size_t index){return single ? double(static_cast<const float*>(kernel)[index]) : static_cast<const double*>(kernel)[index];};
     for(std::size_t y=0;y<kh;++y)for(std::size_t x=0;x<kw;++x){
         const auto offset=2*(kc-1-(y*kw+x));auto r=weight(offset),i=weight(offset+1);
         r=std::abs(r)>std::numeric_limits<double>::epsilon() ? r : 0.;
         i=std::abs(i)>std::numeric_limits<double>::epsilon() ? i : 0.;
-        if(check_sep){kr[y*kw+x]=r;ki[y*kw+x]=i;}
+        if(fill_k){kr[y*kw+x]=r;ki[y*kw+x]=i;}
         if(r!=0 || i!=0)weights.push_back({y,x,r,i});
     }
-    if(check_sep && try_convolve_separable(image,real,imaginary,type,height,width,kr,ki,single,kh,kw,border,cval,store_row))
+    const bool finite_checked=(check_sep || check_fft) && all_finite_image(image,type,count);
+    if(check_sep && finite_checked &&
+       try_convolve_separable(image,real,imaginary,type,height,width,kr,ki,single,kh,kw,border,cval,store_row,true))
+        return;
+    if(check_fft && finite_checked &&
+       try_convolve_fft(image,real,imaginary,type,height,width,kernel,single,kh,kw,kr,ki,cval,store_row))
         return;
     const auto work=count>std::numeric_limits<std::size_t>::max()/std::max(std::size_t(1),weights.size()) ? std::numeric_limits<std::size_t>::max() : count*std::max(std::size_t(1),weights.size());
     const auto workers=detail::active_workers(work);

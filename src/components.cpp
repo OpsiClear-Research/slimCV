@@ -230,9 +230,12 @@ template<class Index> Index root(Index* forest,Index node) {
     }
     return node;
 }
-template<class Index> void unite(Index* forest,Index first,Index second) {
+template<class Index> void unite(Index* forest,std::uint8_t* rank,Index first,Index second) {
     first=root(forest,first);second=root(forest,second);
-    if(first<second)forest[std::size_t(second)]=first;else if(second<first)forest[std::size_t(first)]=second;
+    if(first==second)return;
+    if(rank[std::size_t(first)]<rank[std::size_t(second)])std::swap(first,second);
+    forest[std::size_t(second)]=first;
+    if(rank[std::size_t(first)]==rank[std::size_t(second)])++rank[std::size_t(first)];
 }
 template<class Index> Index canonical(Index* forest,Index node,std::size_t& count) {
     auto end=node;
@@ -254,14 +257,16 @@ template<class Index> Index canonical(Index* forest,Index node,std::size_t& coun
 #endif
 
 template<class Index>
-SLIMCV_COMPONENTS_NOINLINE std::size_t finish_label_2d(std::uint32_t* forest,Index* output,std::size_t count) {
-    // Union links always point to an earlier run, whose final ID is ready
-    // when reached in C order. Only run starts have initialized parents.
-    std::uint32_t number=0;
+SLIMCV_COMPONENTS_NOINLINE std::size_t finish_label_2d(std::int32_t* forest,Index* output,std::size_t count) {
+    std::size_t number=0;
+    std::int32_t previous_id=0,previous_label=0;
     for(std::size_t i=0;i<count;++i) {
-        const auto id=std::uint32_t(output[i]);
-        if(id==i+1)forest[id]=forest[id]==id ? ++number : forest[forest[id]];
-        output[i]=Index(forest[id]);
+        const auto id=std::int32_t(output[i]);
+        if(id!=previous_id) {
+            previous_id=id;
+            previous_label=id ? canonical(forest,id,number) : std::int32_t{0};
+        }
+        output[i]=Index(previous_label);
     }
     return number;
 }
@@ -303,9 +308,11 @@ SLIMCV_COMPONENTS_NOINLINE std::size_t finish_label_binary_2d(
 template<class Input,class Index> std::size_t label_2d(const Input* input,Index* output,
     std::size_t rows,std::size_t width,Input background,bool has_background,bool diagonal,bool vectorized) {
     const auto count=rows*width;
-    std::unique_ptr<std::uint32_t[]> storage(new std::uint32_t[count+1]);
+    std::unique_ptr<std::int32_t[]> storage(new std::int32_t[count+1]);
+    std::unique_ptr<std::uint8_t[]> rank_storage(new std::uint8_t[count+1]);
     auto* const forest=storage.get();
-    forest[0]=0;
+    auto* const rank=rank_storage.get();
+    forest[0]=0;rank[0]=0;
     auto* ids=output;
     auto* keys=input;
     for(std::size_t y=0;y<rows;++y,ids+=width,keys+=width) {
@@ -318,8 +325,8 @@ template<class Input,class Index> std::size_t label_2d(const Input* input,Index*
             if(has_background && value==background) {
                 fill(ids+x,length,Index{0},vectorized);
             } else {
-                const auto id=std::uint32_t(ids-output+x+1);
-                forest[id]=id;
+                const auto id=std::int32_t(ids-output+x+1);
+                forest[id]=id;rank[id]=0;
                 fill(ids+x,length,Index(id),vectorized);
                 if(previous_keys) {
                     auto left=x-std::size_t(diagonal && x>0);
@@ -329,9 +336,8 @@ template<class Input,class Index> std::size_t label_2d(const Input* input,Index*
                             ++left;
                             continue;
                         }
-                        const auto previous=std::uint32_t(previous_ids[left]);
-                        if(forest[id]==id)forest[id]=root(forest,previous);
-                        else if(previous!=forest[id])unite(forest,id,previous);
+                        const auto previous=std::int32_t(previous_ids[left]);
+                        unite(forest,rank,id,previous);
                         left+=equal_prefix(previous_ids+left,right-left,Index(previous),vectorized);
                     }
                 }
@@ -349,7 +355,9 @@ std::size_t label_binary_2d(const Input* input,Index* output,std::size_t rows,
     const auto count=((rows+1)/2)*columns;
     std::unique_ptr<std::uint8_t[]> masks(new std::uint8_t[count]);
     std::unique_ptr<std::int32_t[]> parents(new std::int32_t[count+1]);
+    std::unique_ptr<std::uint8_t[]> rank_storage(new std::uint8_t[count+1]);
     auto* forest=parents.get();
+    auto* rank=rank_storage.get();
     // Under 8-connectivity all foreground pixels in a 2x2 block are
     // connected. Only blocks with touching edge or corner pixels unite.
     for(std::size_t y=0;y<rows;y+=2) {
@@ -365,14 +373,14 @@ std::size_t label_binary_2d(const Input* input,Index* output,std::size_t rows,
             masks[block]=std::uint8_t(mask);
             if(!mask)continue;
             const auto id=std::int32_t(block+1);
-            forest[id]=id;
-            if(x && (mask&5) && (masks[block-1]&10))unite(forest,id,id-1);
+            forest[id]=id;rank[id]=0;
+            if(x && (mask&5) && (masks[block-1]&10))unite(forest,rank,id,id-1);
             if(y && (mask&3)) {
                 const auto above=block-columns;
                 const auto up=std::int32_t(above+1);
-                if(masks[above]&12)unite(forest,id,up);
-                if(x && (mask&1) && (masks[above-1]&8))unite(forest,id,up-1);
-                if(x+2<width && (mask&2) && (masks[above+1]&4))unite(forest,id,up+1);
+                if(masks[above]&12)unite(forest,rank,id,up);
+                if(x && (mask&1) && (masks[above-1]&8))unite(forest,rank,id,up-1);
+                if(x+2<width && (mask&2) && (masks[above+1]&4))unite(forest,rank,id,up+1);
             }
         }
     }
@@ -396,8 +404,8 @@ template<class Index> struct BoolRun {
 };
 
 template<class Index>
-void connect_bool_rows(const BoolRun<Index>* runs, Index* parents, Index previous,
-                       Index previous_end, Index current, Index end, Index shift, Index margin) {
+void connect_bool_rows(const BoolRun<Index>* runs, Index* parents, std::uint8_t* rank, Index* min_run,
+                       Index previous, Index previous_end, Index current, Index end, Index shift, Index margin) {
     while (previous < previous_end && current < end) {
         const auto above = runs[previous];
         const auto here = runs[current];
@@ -407,7 +415,14 @@ void connect_bool_rows(const BoolRun<Index>* runs, Index* parents, Index previou
         } else if (here.end + margin <= above.begin + shift) {
             ++current;
         } else {
-            unite(parents, previous, current);
+            auto a = root(parents, previous), b = root(parents, current);
+            if (a != b) {
+                const auto m = std::min(min_run[a], min_run[b]);
+                if (rank[a] < rank[b]) std::swap(a, b);
+                parents[b] = a;
+                min_run[a] = m;
+                if (rank[a] == rank[b]) ++rank[a];
+            }
             // Equal ends can advance both: the next run in either row
             // starts at least one column past this shared end.
             previous += above_end <= here.end;
@@ -463,14 +478,17 @@ BoolRuns<Index> build_bool_runs(const std::uint8_t* input, const std::vector<std
     BoolRuns<Index> result{std::make_unique_for_overwrite<BoolRun<Index>[]>(run_end),
                           std::make_unique_for_overwrite<Index[]>(run_end),
                           std::make_unique_for_overwrite<Index[]>(rows + 1), run_end};
+    auto dsu = std::make_unique_for_overwrite<Index[]>(run_end);
+    auto rank = std::make_unique_for_overwrite<std::uint8_t[]>(run_end);
+    auto min_run = std::make_unique_for_overwrite<Index[]>(run_end);
     result.row_starts[rows] = run_end;
     const auto connect_predecessors = [&](std::size_t y, Index current, Index end,
                                           std::size_t strip_start, bool seam) {
         if (current == end) return;
         const auto connect = [&](std::size_t previous, bool diagonal) {
             if ((previous < strip_start) != seam) return;
-            connect_bool_rows(result.runs.get(), result.parents.get(), result.row_starts[previous],
-                              result.row_starts[previous + 1], current, end,
+            connect_bool_rows(result.runs.get(), dsu.get(), rank.get(), min_run.get(),
+                              result.row_starts[previous], result.row_starts[previous + 1], current, end,
                               static_cast<Index>((y - previous) * width), static_cast<Index>(diagonal));
         };
         if (plan.axes.size() == 1) {
@@ -505,7 +523,9 @@ BoolRuns<Index> build_bool_runs(const std::uint8_t* input, const std::vector<std
                         }
                         result.runs[next] = {static_cast<Index>(offset + left),
                                              static_cast<Index>(offset + w * 64 + end)};
-                        result.parents[next] = next;
+                        dsu[next] = next;
+                        min_run[next] = next;
+                        rank[next] = 0;
                         ++next;
                         if (end == 64) break;
                         bits &= UINT64_MAX << end;
@@ -522,6 +542,8 @@ BoolRuns<Index> build_bool_runs(const std::uint8_t* input, const std::vector<std
         for (auto y = begin; y < end; ++y)
             connect_predecessors(y, result.row_starts[y], result.row_starts[y + 1], begin, true);
     }
+    for (Index id = 1; id < run_end; ++id)
+        result.parents[id] = min_run[root(dsu.get(), id)];
     return result;
 }
 
@@ -600,7 +622,9 @@ template<class Input,class Index> std::size_t label(const Input* input,Index* ou
     // Only foreground run starts enter the forest. Each is initialized
     // before its first union, so background and interior slots need no fill.
     std::unique_ptr<Index[]> storage(new Index[count+1]);
+    std::unique_ptr<std::uint8_t[]> rank_storage(new std::uint8_t[count+1]);
     auto* const forest=storage.get();
+    auto* const rank=rank_storage.get();
     const auto is_background=[&](Input value){return has_background && value==background;};
     auto connect=[&](std::size_t row,std::size_t first,std::size_t last,Input value,Index id,
                      const Neighbor& neighbor) {
@@ -615,7 +639,7 @@ template<class Input,class Index> std::size_t label(const Input* input,Index* ou
                 continue;
             }
             const auto previous=previous_ids[x];
-            if(previous)unite(forest,id,previous);
+            if(previous)unite(forest,rank,id,previous);
             x+=equal_prefix(previous_ids+x,right-x,previous,vectorized);
         }
     };
@@ -625,13 +649,13 @@ template<class Input,class Index> std::size_t label(const Input* input,Index* ou
             while(i<end) {
                 const auto value=input[i];const auto length=equal_prefix(input+i,end-i,value,vectorized);
                 if(is_background(value))fill(output+i,length,Index{0},vectorized);
-                else {const auto id=Index(i+1);forest[std::size_t(id)]=id;fill(output+i,length,id,vectorized);}
+                else {const auto id=Index(i+1);forest[std::size_t(id)]=id;rank[std::size_t(id)]=0;fill(output+i,length,id,vectorized);}
                 i+=length;
             }
         });
         for(const auto& interval:intervals)
             if(interval.begin && interval.begin<interval.end && !is_background(input[interval.begin]) && input[interval.begin]==input[interval.begin-1])
-                unite(forest,output[interval.begin],output[interval.begin-1]);
+                unite(forest,rank,output[interval.begin],output[interval.begin-1]);
     } else {
     // Whole rows belong to one worker. Local union operations never touch
     // another worker's roots; all cross-tile equivalences wait for the join.
@@ -654,7 +678,7 @@ template<class Input,class Index> std::size_t label(const Input* input,Index* ou
                 const auto value=input[row*width+x];const auto length=equal_prefix(input+row*width+x,width-x,value,vectorized);
                 if(is_background(value))fill(output+row*width+x,length,Index{0},vectorized);
                 else {
-                    const auto id=Index(row*width+x+1);forest[std::size_t(id)]=id;
+                    const auto id=Index(row*width+x+1);forest[std::size_t(id)]=id;rank[std::size_t(id)]=0;
                     fill(output+row*width+x,length,id,vectorized);
                     if(small_plan) {
                         for(std::size_t j=0;j<nearby_count;++j)connect(row,x,x+length,value,id,*nearby[j]);

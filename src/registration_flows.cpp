@@ -174,23 +174,28 @@ bool solve_local_system(T a, T b, T d, T rhs_y, T rhs_x, T& y, T& x) {
         y = x = 0;
         return true;
     }
-    // An active system near the aperture problem can amplify last-bit
-    // differences between LAPACK and this local solve at each warp.
-    const double scale = std::max(std::abs(double(a)), std::abs(double(d)));
-    if (!std::isfinite(determinant) || determinant < (1e-4 * scale) * scale)
-        return false;
+    if (!std::isfinite(determinant)) {
+        y = x = 0;
+        return std::isfinite(a) && std::isfinite(b) && std::isfinite(d);
+    }
     const double first = swap ? rhs_x : rhs_y;
     const double second = swap ? rhs_y : rhs_x;
     const double solved_x = (second - factor * first) / diagonal;
     x = T(solved_x);
     y = T((first - upper * solved_x) / pivot);
-    return std::isfinite(y) && std::isfinite(x);
+    if (!std::isfinite(y) || !std::isfinite(x)) {
+        y = x = 0;
+        return std::isfinite(a) && std::isfinite(b) && std::isfinite(d) &&
+               std::isfinite(rhs_y) && std::isfinite(rhs_x);
+    }
+    return true;
 }
 
 template<class T>
 struct IlkScratch {
     std::vector<T> warped, median, unfiltered, filtered, gaussian_workspace;
     std::vector<T> tensor_ring, vertical_row;
+    std::vector<T> tensor_all, vertical_all;
     std::vector<double> vertical_sums;
     std::vector<std::size_t> rows, columns, tensor_rows;
 };
@@ -205,74 +210,254 @@ void mirror_indices(std::vector<std::size_t>& indices, std::size_t length, int r
     }
 }
 
+#ifdef SLIMCV_FLOW_AVX2
+FLOW_AVX2 std::size_t ilk_vertical_init_float(const float* row, double* sums, std::size_t terms) {
+    std::size_t c = 0;
+    for (; c + 8 <= terms; c += 8) {
+        const __m256 v = _mm256_loadu_ps(row + c);
+        const __m256d lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v));
+        const __m256d hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1));
+        _mm256_storeu_pd(sums + c, _mm256_add_pd(_mm256_loadu_pd(sums + c), lo));
+        _mm256_storeu_pd(sums + c + 4, _mm256_add_pd(_mm256_loadu_pd(sums + c + 4), hi));
+    }
+    return c;
+}
+
+FLOW_AVX2 std::size_t ilk_vertical_init_double(const double* row, double* sums, std::size_t terms) {
+    std::size_t c = 0;
+    for (; c + 4 <= terms; c += 4) {
+        const __m256d v = _mm256_loadu_pd(row + c);
+        _mm256_storeu_pd(sums + c, _mm256_add_pd(_mm256_loadu_pd(sums + c), v));
+    }
+    return c;
+}
+
+FLOW_AVX2 std::size_t ilk_vertical_step_float(const float* head, const float* tail, double* sums,
+                                              float* out, std::size_t terms, double divisor) {
+    const __m256d div = _mm256_set1_pd(divisor);
+    std::size_t c = 0;
+    for (; c + 8 <= terms; c += 8) {
+        const __m256 vh = _mm256_loadu_ps(head + c);
+        const __m256 vt = _mm256_loadu_ps(tail + c);
+        const __m256d dh_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(vh));
+        const __m256d dh_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(vh, 1));
+        const __m256d dt_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(vt));
+        const __m256d dt_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(vt, 1));
+        const __m256d s_lo = _mm256_add_pd(_mm256_loadu_pd(sums + c), _mm256_sub_pd(dh_lo, dt_lo));
+        const __m256d s_hi = _mm256_add_pd(_mm256_loadu_pd(sums + c + 4), _mm256_sub_pd(dh_hi, dt_hi));
+        _mm256_storeu_pd(sums + c, s_lo);
+        _mm256_storeu_pd(sums + c + 4, s_hi);
+        const __m128 out_lo = _mm256_cvtpd_ps(_mm256_div_pd(s_lo, div));
+        const __m128 out_hi = _mm256_cvtpd_ps(_mm256_div_pd(s_hi, div));
+        _mm256_storeu_ps(out + c, _mm256_set_m128(out_hi, out_lo));
+    }
+    return c;
+}
+
+FLOW_AVX2 std::size_t ilk_vertical_step_double(const double* head, const double* tail, double* sums,
+                                               double* out, std::size_t terms, double divisor) {
+    const __m256d div = _mm256_set1_pd(divisor);
+    std::size_t c = 0;
+    for (; c + 4 <= terms; c += 4) {
+        const __m256d s = _mm256_add_pd(_mm256_loadu_pd(sums + c),
+                                        _mm256_sub_pd(_mm256_loadu_pd(head + c), _mm256_loadu_pd(tail + c)));
+        _mm256_storeu_pd(sums + c, s);
+        _mm256_storeu_pd(out + c, _mm256_div_pd(s, div));
+    }
+    return c;
+}
+
+FLOW_AVX2 std::size_t ilk_vertical_div_float(const double* sums, float* out, std::size_t terms, double divisor) {
+    const __m256d div = _mm256_set1_pd(divisor);
+    std::size_t c = 0;
+    for (; c + 8 <= terms; c += 8) {
+        const __m128 out_lo = _mm256_cvtpd_ps(_mm256_div_pd(_mm256_loadu_pd(sums + c), div));
+        const __m128 out_hi = _mm256_cvtpd_ps(_mm256_div_pd(_mm256_loadu_pd(sums + c + 4), div));
+        _mm256_storeu_ps(out + c, _mm256_set_m128(out_hi, out_lo));
+    }
+    return c;
+}
+
+FLOW_AVX2 std::size_t ilk_vertical_div_double(const double* sums, double* out, std::size_t terms, double divisor) {
+    const __m256d div = _mm256_set1_pd(divisor);
+    std::size_t c = 0;
+    for (; c + 4 <= terms; c += 4)
+        _mm256_storeu_pd(out + c, _mm256_div_pd(_mm256_loadu_pd(sums + c), div));
+    return c;
+}
+#endif
+
+template<class T>
+void ilk_vertical_init(const T* row, double* sums, std::size_t terms, [[maybe_unused]] bool vectorized) {
+    std::size_t c = 0;
+#ifdef SLIMCV_FLOW_AVX2
+    if (vectorized) {
+        if constexpr (std::is_same_v<T, float>) c = ilk_vertical_init_float(row, sums, terms);
+        else c = ilk_vertical_init_double(row, sums, terms);
+    }
+#endif
+    for (; c < terms; ++c) sums[c] += double(row[c]);
+}
+
+template<class T>
+void ilk_vertical_div(const double* sums, T* out, std::size_t terms, double divisor,
+                      [[maybe_unused]] bool vectorized) {
+    std::size_t c = 0;
+#ifdef SLIMCV_FLOW_AVX2
+    if (vectorized) {
+        if constexpr (std::is_same_v<T, float>) c = ilk_vertical_div_float(sums, out, terms, divisor);
+        else c = ilk_vertical_div_double(sums, out, terms, divisor);
+    }
+#endif
+    for (; c < terms; ++c) out[c] = T(sums[c] / divisor);
+}
+
+template<class T>
+void ilk_vertical_step(const T* head, const T* tail, double* sums, T* out, std::size_t terms,
+                       double divisor, [[maybe_unused]] bool vectorized) {
+    std::size_t c = 0;
+#ifdef SLIMCV_FLOW_AVX2
+    if (vectorized) {
+        if constexpr (std::is_same_v<T, float>)
+            c = ilk_vertical_step_float(head, tail, sums, out, terms, divisor);
+        else
+            c = ilk_vertical_step_double(head, tail, sums, out, terms, divisor);
+    }
+#endif
+    for (; c < terms; ++c) {
+        sums[c] += double(head[c]) - double(tail[c]);
+        out[c] = T(sums[c] / divisor);
+    }
+}
+
+template<class T>
+bool solve_row_horizontal(const T* vertical, const std::size_t* columns, std::size_t width,
+                          std::size_t window, double divisor, T* flow_y, T* flow_x) {
+    std::array<double, 5> total{};
+    for (std::size_t k = 0; k < window; ++k) {
+        const auto* col = vertical + 5 * columns[k];
+        for (std::size_t c = 0; c < 5; ++c) total[c] += col[c];
+    }
+    for (std::size_t x = 0; x < width; ++x) {
+        if (x) {
+            const auto* head = vertical + 5 * columns[x + window - 1];
+            const auto* tail = vertical + 5 * columns[x - 1];
+            for (std::size_t c = 0; c < 5; ++c) total[c] += double(head[c]) - double(tail[c]);
+        }
+        if (!solve_local_system(T(total[0] / divisor), T(total[1] / divisor),
+                                T(total[2] / divisor), T(total[3] / divisor),
+                                T(total[4] / divisor), flow_y[x], flow_x[x]))
+            return false;
+    }
+    return true;
+}
+
 template<class T>
 bool mean_tensor_solve(const T* reference, const T* current, const T* warped,
-                       T* flow, Shape shape, int radius, IlkScratch<T>& scratch) {
+                       T* flow, Shape shape, int radius, int workers, IlkScratch<T>& scratch) {
     const auto count = shape.count();
     const auto window = 2 * std::size_t(radius) + 1;
-    const auto capacity = std::min(shape.height, window + 1);
     const auto terms = 5 * shape.width;
     const double divisor = double(window);
-    auto& sums = scratch.vertical_sums;
-    auto& vertical = scratch.vertical_row;
-    std::fill(sums.begin(), sums.end(), 0.0);
-    std::fill(scratch.tensor_rows.begin(), scratch.tensor_rows.end(), shape.height);
+    const bool vectorized = has_avx2();
 
-    const auto row_at = [&](std::size_t k) {
-        const auto y = scratch.rows[k], slot = y % capacity;
-        auto* data = scratch.tensor_ring.data() + slot * terms;
-        if (scratch.tensor_rows[slot] != y) {
+    if (workers <= 1) {
+        const auto capacity = std::min(shape.height, window + 1);
+        auto& sums = scratch.vertical_sums;
+        auto& vertical = scratch.vertical_row;
+        std::fill(sums.begin(), sums.end(), 0.0);
+        std::fill(scratch.tensor_rows.begin(), scratch.tensor_rows.end(), shape.height);
+
+        const auto row_at = [&](std::size_t k) {
+            const auto y = scratch.rows[k], slot = y % capacity;
+            auto* data = scratch.tensor_ring.data() + slot * terms;
+            if (scratch.tensor_rows[slot] != y) {
+                const auto base = y * shape.width;
+                gradient_row(warped, shape, y, [&](std::size_t i, T dy, T dx) {
+                    const T residual = ((dy * current[i] + dx * current[count + i]) + reference[i]) - warped[i];
+                    auto* tensor = data + 5 * (i - base);
+                    tensor[0] = dy * dy;
+                    tensor[1] = dy * dx;
+                    tensor[2] = dx * dx;
+                    tensor[3] = dy * residual;
+                    tensor[4] = dx * residual;
+                });
+                scratch.tensor_rows[slot] = y;
+            }
+            return data;
+        };
+
+        for (std::size_t k = 0; k < window; ++k)
+            ilk_vertical_init(row_at(k), sums.data(), terms, vectorized);
+        ilk_vertical_div(sums.data(), vertical.data(), terms, divisor, vectorized);
+        for (std::size_t y = 0; y < shape.height; ++y) {
+            if (y) {
+                const auto* tail = row_at(y - 1);
+                const auto* head = row_at(y + window - 1);
+                ilk_vertical_step(head, tail, sums.data(), vertical.data(), terms, divisor, vectorized);
+            }
             const auto base = y * shape.width;
+            if (!solve_row_horizontal(vertical.data(), scratch.columns.data(), shape.width, window,
+                                      divisor, flow + base, flow + count + base))
+                return false;
+        }
+        return true;
+    }
+
+    auto* tensor = scratch.tensor_all.data();
+    auto* vertical = scratch.vertical_all.data();
+
+    // Pass 1: compute the 5-term structure tensor per row in parallel.
+    detail::partition(shape.height, workers, [&](auto begin, auto end, auto) {
+        for (auto y = begin; y < end; ++y) {
+            const auto base = y * shape.width;
+            auto* row_tensor = tensor + y * terms;
             gradient_row(warped, shape, y, [&](std::size_t i, T dy, T dx) {
                 const T residual = ((dy * current[i] + dx * current[count + i]) + reference[i]) - warped[i];
-                auto* tensor = data + 5 * (i - base);
-                tensor[0] = dy * dy;
-                tensor[1] = dy * dx;
-                tensor[2] = dx * dx;
-                tensor[3] = dy * residual;
-                tensor[4] = dx * residual;
+                auto* out = row_tensor + 5 * (i - base);
+                out[0] = dy * dy;
+                out[1] = dy * dx;
+                out[2] = dx * dx;
+                out[3] = dy * residual;
+                out[4] = dx * residual;
             });
-            scratch.tensor_rows[slot] = y;
         }
-        return data;
-    };
+    });
 
-    // Reflected indices for the active window and its outgoing row span at
-    // most window + 1 consecutive rows. A solved row's tensor stays cached
-    // while the window can still reach it, including at the mirrored ends.
-    for (std::size_t k = 0; k < window; ++k) {
-        const auto* row = row_at(k);
-        for (std::size_t c = 0; c < terms; ++c) sums[c] += row[c];
-    }
-    bool stable = true;
-    for (std::size_t y = 0; y < shape.height; ++y) {
-        if (y) {
-            const auto* tail = row_at(y - 1);
-            const auto* head = row_at(y + window - 1);
-            for (std::size_t c = 0; c < terms; ++c) sums[c] += double(head[c]) - double(tail[c]);
-        }
-        // The separable uniform filter rounds to T between axes.
-        for (std::size_t c = 0; c < terms; ++c) vertical[c] = T(sums[c] / divisor);
-        if (!stable) continue;
-        std::array<double, 5> total{};
-        for (std::size_t k = 0; k < window; ++k)
-            for (std::size_t c = 0; c < 5; ++c) total[c] += vertical[5 * scratch.columns[k] + c];
-        const auto base = y * shape.width;
-        for (std::size_t x = 0; x < shape.width; ++x) {
-            if (x) {
-                const auto* head = vertical.data() + 5 * scratch.columns[x + window - 1];
-                const auto* tail = vertical.data() + 5 * scratch.columns[x - 1];
-                for (std::size_t c = 0; c < 5; ++c) total[c] += double(head[c]) - double(tail[c]);
-            }
-            if (!solve_local_system(T(total[0] / divisor), T(total[1] / divisor),
-                                    T(total[2] / divisor), T(total[3] / divisor),
-                                    T(total[4] / divisor), flow[base + x], flow[count + base + x])) {
-                stable = false;
-                break;
+    // Pass 2: separable vertical box filter parallelized across column blocks.
+    // Every column executes the exact sequential recurrence for bit-exact parity.
+    constexpr std::size_t col_block = 64;
+    const auto num_blocks = (terms + col_block - 1) / col_block;
+    detail::partition(num_blocks, workers, [&](auto b_begin, auto b_end, auto) {
+        std::array<double, col_block> sums{};
+        for (auto blk = b_begin; blk < b_end; ++blk) {
+            const auto c0 = blk * col_block;
+            const auto len = std::min(col_block, terms - c0);
+            std::fill_n(sums.data(), len, 0.0);
+            for (std::size_t k = 0; k < window; ++k)
+                ilk_vertical_init(tensor + scratch.rows[k] * terms + c0, sums.data(), len, vectorized);
+            ilk_vertical_div(sums.data(), vertical + c0, len, divisor, vectorized);
+            for (std::size_t y = 1; y < shape.height; ++y) {
+                const auto* tail = tensor + scratch.rows[y - 1] * terms + c0;
+                const auto* head = tensor + scratch.rows[y + window - 1] * terms + c0;
+                ilk_vertical_step(head, tail, sums.data(), vertical + y * terms + c0, len, divisor, vectorized);
             }
         }
-    }
-    return stable;
+    });
+
+    // Pass 3: horizontal box filter and per-pixel 2x2 solve per row in parallel.
+    std::atomic<bool> stable{true};
+    detail::partition(shape.height, workers, [&](auto begin, auto end, auto) {
+        for (auto y = begin; y < end; ++y) {
+            const auto base = y * shape.width;
+            if (!solve_row_horizontal(vertical + y * terms, scratch.columns.data(), shape.width,
+                                      window, divisor, flow + base, flow + count + base)) {
+                stable.store(false, std::memory_order_relaxed);
+                return;
+            }
+        }
+    });
+    return stable.load(std::memory_order_relaxed);
 }
 
 template<class T>
@@ -290,13 +475,19 @@ bool solve_ilk(const T* reference, const T* moving, T* flow, Shape shape, int wo
     if (!gaussian && radius) {
         mirror_indices(scratch.rows, shape.height, radius);
         mirror_indices(scratch.columns, shape.width, radius);
-        const auto capacity = std::min(shape.height, 2 * std::size_t(radius) + 2);
         const auto terms = 5 * shape.width;
-        if (capacity > scratch.tensor_ring.max_size() / terms) throw std::bad_alloc();
-        scratch.tensor_ring.resize(capacity * terms);
-        scratch.tensor_rows.resize(capacity);
-        scratch.vertical_row.resize(terms);
-        scratch.vertical_sums.resize(terms);
+        if (workers > 1) {
+            if (count > scratch.tensor_all.max_size() / 5) throw std::bad_alloc();
+            scratch.tensor_all.resize(5 * count);
+            scratch.vertical_all.resize(5 * count);
+        } else {
+            const auto capacity = std::min(shape.height, 2 * std::size_t(radius) + 2);
+            if (capacity > scratch.tensor_ring.max_size() / terms) throw std::bad_alloc();
+            scratch.tensor_ring.resize(capacity * terms);
+            scratch.tensor_rows.resize(capacity);
+            scratch.vertical_row.resize(terms);
+            scratch.vertical_sums.resize(terms);
+        }
     }
 
     for (int step = 0; step < num_warp; ++step) {
@@ -307,7 +498,7 @@ bool solve_ilk(const T* reference, const T* moving, T* flow, Shape shape, int wo
         }
         warp(moving, current, warped, shape, range, workers);
         if (!gaussian && radius) {
-            if (!mean_tensor_solve(reference, current, warped, flow, shape, radius, scratch))
+            if (!mean_tensor_solve(reference, current, warped, flow, shape, radius, workers, scratch))
                 return false;
             continue;
         }

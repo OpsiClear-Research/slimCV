@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -234,51 +236,75 @@ void localize(const Dog<T>& dog, const ScaleSpace<T>& space, const SiftOptions& 
                 if (r || c) neighbors[n++] = r * row + c * col + s;
     bool any = false;
     const std::array<int, 3> limits{dog.height - 1, dog.width - 1, dog.scales - 1};
-    for (int r = 1; r < limits[0]; ++r) {
-        const T* pixel = dog.at(r, 1, 0);
-        for (int c = 1; c < limits[1]; ++c, pixel += col) {
-            for (int s = 1; s < limits[2]; ++s) {
-                const auto* center = pixel + s;
-                const T value_at_center = *center;
-                if (std::abs(value_at_center) < screening_contrast) continue;
-                const T first_neighbor = center[neighbors[0]];
-                if (value_at_center == first_neighbor) continue;
-                const bool minimum = value_at_center < first_neighbor;
-                const auto fails = [&](auto offset) {
-                    return minimum ? center[offset] <= value_at_center : center[offset] >= value_at_center;
-                };
-                // Adjacent scales are contiguous in memory and can reject
-                // candidates before reading from other pixels.
-                if (fails(-1) || fails(1) ||
-                    std::any_of(neighbors.begin() + 1, neighbors.end(), fails)) continue;
-                any = true;
-                std::array<int, 3> key{r, c, s};
-                Refinement<T> fit{};
-                for (int attempt = 0; attempt < 5; ++attempt) {
-                    center = dog.at(key[0], key[1], key[2]);
-                    fit = refine(center, row, col);
-                    if (attempt == 4) break;
-                    const auto previous = key;
-                    for (int axis = 0; axis < 3; ++axis) {
-                        if (fit.off[axis] > T(0.6) && key[axis] + 1 < limits[axis]) ++key[axis];
-                        if (fit.off[axis] < T(-0.6) && key[axis] - 1 > 0) --key[axis];
+    const int row_count = limits[0] - 1;
+    if (row_count <= 0) return;
+
+    const auto scan_rows = [&](int r_begin, int r_end, std::vector<SiftKeypoint>& out_keys, bool& out_any) {
+        for (int r = r_begin; r < r_end; ++r) {
+            const T* pixel = dog.at(r, 1, 0);
+            for (int c = 1; c < limits[1]; ++c, pixel += col) {
+                for (int s = 1; s < limits[2]; ++s) {
+                    const auto* center = pixel + s;
+                    const T value_at_center = *center;
+                    if (std::abs(value_at_center) < screening_contrast) continue;
+                    const T first_neighbor = center[neighbors[0]];
+                    if (value_at_center == first_neighbor) continue;
+                    const bool minimum = value_at_center < first_neighbor;
+                    const auto fails = [&](auto offset) {
+                        return minimum ? center[offset] <= value_at_center : center[offset] >= value_at_center;
+                    };
+                    // Adjacent scales are contiguous in memory and can reject
+                    // candidates before reading from other pixels.
+                    if (fails(-1) || fails(1) ||
+                        std::any_of(neighbors.begin() + 1, neighbors.end(), fails)) continue;
+                    out_any = true;
+                    std::array<int, 3> key{r, c, s};
+                    Refinement<T> fit{};
+                    for (int attempt = 0; attempt < 5; ++attempt) {
+                        center = dog.at(key[0], key[1], key[2]);
+                        fit = refine(center, row, col);
+                        if (attempt == 4) break;
+                        const auto previous = key;
+                        for (int axis = 0; axis < 3; ++axis) {
+                            if (fit.off[axis] > T(0.6) && key[axis] + 1 < limits[axis]) ++key[axis];
+                            if (fit.off[axis] < T(-0.6) && key[axis] - 1 > 0) --key[axis];
+                        }
+                        if (key == previous) break;
                     }
-                    if (key == previous) break;
+                    if (!std::all_of(fit.off.begin(), fit.off.end(),
+                                     [](T x) { return std::abs(x) < T(0.6); })) continue;
+                    T value = center[0];
+                    for (int axis = 0; axis < 3; ++axis) value += T(0.5) * fit.gradient[axis] * fit.off[axis];
+                    if (!(std::abs(value) > T(contrast))) continue;
+                    const T trace = fit.h00 + fit.h11;
+                    const T determinant = fit.h00 * fit.h11 - fit.h01 * fit.h01;
+                    if (determinant == T(0) || !(std::abs(trace * trace / determinant) <= edge)) continue;
+                    const double y = T((key[0] + double(fit.off[0])) * delta);
+                    const double x = T((key[1] + double(fit.off[1])) * delta);
+                    const double sigma = space.sigma(key[2], fit.off[2], delta);
+                    if (y - sigma > 0 && x - sigma > 0 && y + sigma < height && x + sigma < width)
+                        out_keys.push_back({y, x, sigma, 0, key[2], octave});
                 }
-                if (!std::all_of(fit.off.begin(), fit.off.end(),
-                                 [](T x) { return std::abs(x) < T(0.6); })) continue;
-                T value = center[0];
-                for (int axis = 0; axis < 3; ++axis) value += T(0.5) * fit.gradient[axis] * fit.off[axis];
-                if (!(std::abs(value) > T(contrast))) continue;
-                const T trace = fit.h00 + fit.h11;
-                const T determinant = fit.h00 * fit.h11 - fit.h01 * fit.h01;
-                if (determinant == T(0) || !(std::abs(trace * trace / determinant) <= edge)) continue;
-                const double y = T((key[0] + double(fit.off[0])) * delta);
-                const double x = T((key[1] + double(fit.off[1])) * delta);
-                const double sigma = space.sigma(key[2], fit.off[2], delta);
-                if (y - sigma > 0 && x - sigma > 0 && y + sigma < height && x + sigma < width)
-                    keys.push_back({y, x, sigma, 0, key[2], octave});
             }
+        }
+    };
+
+    const int workers = detail::active_workers(dog.values.size());
+    if (workers <= 1) {
+        scan_rows(1, limits[0], keys, any);
+    } else {
+        std::vector<std::vector<SiftKeypoint>> local_keys(static_cast<std::size_t>(workers));
+        std::vector<std::uint8_t> local_any(static_cast<std::size_t>(workers), 0);
+        detail::partition(static_cast<std::size_t>(row_count), workers,
+            [&](std::size_t begin, std::size_t end, std::size_t worker) {
+                bool w_any = false;
+                scan_rows(int(begin) + 1, int(end) + 1, local_keys[worker], w_any);
+                local_any[worker] = w_any ? 1 : 0;
+            });
+        for (int w = 0; w < workers; ++w) {
+            any = any || (local_any[static_cast<std::size_t>(w)] != 0);
+            const auto& chunk = local_keys[static_cast<std::size_t>(w)];
+            keys.insert(keys.end(), chunk.begin(), chunk.end());
         }
     }
     promoted = promoted || !any;
@@ -428,28 +454,44 @@ bool descriptor(const ScaleOctave<T>& octave, const SiftOptions& p, double delta
             const auto [dr, dc] = gradients.at(c);
             const T theta = std::atan2(dc, dr) - T(key.orientation);
             const T magnitude = std::sqrt(dr * dr + dc * dc) * T(exp_y * exp_x[c - box.c0]);
+            T phi = theta - T(tau) * std::floor(theta * T(1.0 / tau));
+            if (phi < T(0)) phi += T(tau);
+            if (phi >= T(tau)) phi -= T(tau);
+            const int approx = std::clamp(int(phi * angular), 0, p.n_ori - 1);
+            const int candidates[3] = {
+                approx == 0 ? p.n_ori - 1 : approx - 1,
+                approx,
+                approx + 1 == p.n_ori ? 0 : approx + 1,
+            };
             int bin = 0;
             T nearest = std::numeric_limits<T>::infinity();
-            for (int j = 0; j < p.n_ori; ++j) {
+            for (int j : candidates) {
                 T distance = angles[j] - theta;
                 if (distance > T(tau)) distance -= T(tau);
                 else if (distance < T(0)) distance += T(tau);
-                if (distance < nearest) {
+                if (distance < nearest || (distance == nearest && j < bin)) {
                     bin = j;
                     nearest = distance;
                 }
             }
             const int next = bin + 1 == p.n_ori ? 0 : bin + 1;
-            std::array<int, max_spatial_bins> offsets;
-            std::array<T, max_spatial_bins> horizontal;
+            const int j_mid = int(std::floor((xr - spatial[0]) * inverse + T(0.5)));
+            const int j_lo = std::max(0, j_mid - 1);
+            const int j_hi = std::min(p.n_hist - 1, j_mid + 1);
+            std::array<int, 3> offsets;
+            std::array<T, 3> horizontal;
             int used = 0;
-            for (int j = 0; j < p.n_hist; ++j) {
+            for (int j = j_lo; j <= j_hi; ++j) {
                 const T u = std::abs(spatial[j] - xr);
                 if (u > spacing) continue;
                 offsets[used] = j * p.n_ori;
                 horizontal[used++] = 1 - inverse * u;
             }
-            for (int i = 0; i < p.n_hist; ++i) {
+            if (!used) continue;
+            const int i_mid = int(std::floor((yr - spatial[0]) * inverse + T(0.5)));
+            const int i_lo = std::max(0, i_mid - 1);
+            const int i_hi = std::min(p.n_hist - 1, i_mid + 1);
+            for (int i = i_lo; i <= i_hi; ++i) {
                 const T v = std::abs(spatial[i] - yr);
                 if (v > spacing) continue;
                 const T vertical = 1 - inverse * v;
@@ -546,8 +588,24 @@ SiftResult detect(const void* image, int height, int width, PixelType type,
         dog.update(octave);
         localize(dog, space, p, height, width, o, result.keypoints, result.promoted_positions);
         const double delta = std::ldexp(1.0 / p.upsampling, o);
-        for (auto j = first; j < result.keypoints.size(); ++j)
-            orientations(octave, p, delta, result.keypoints[j], extra, hist.data(), smooth.data());
+        const std::size_t n_keys = result.keypoints.size() - first;
+        const int ori_workers = n_keys >= 16 ? detail::worker_limit() : 1;
+        if (ori_workers <= 1) {
+            for (auto j = first; j < result.keypoints.size(); ++j)
+                orientations(octave, p, delta, result.keypoints[j], extra, hist.data(), smooth.data());
+        } else {
+            std::vector<std::vector<SiftKeypoint>> local_extra(static_cast<std::size_t>(ori_workers));
+            detail::partition(n_keys, ori_workers,
+                [&](std::size_t begin, std::size_t end, std::size_t worker) {
+                    std::array<T, max_bins> local_hist, local_smooth;
+                    auto& out_extra = local_extra[worker];
+                    for (std::size_t idx = begin; idx < end; ++idx)
+                        orientations(octave, p, delta, result.keypoints[first + idx], out_extra,
+                                     local_hist.data(), local_smooth.data());
+                });
+            for (auto& chunk : local_extra)
+                extra.insert(extra.end(), chunk.begin(), chunk.end());
+        }
         if (describe) {
             append_descriptors(result.keypoints, first, result.descriptors, octave, delta);
             append_descriptors(extra, extra_first, extra_descriptors, octave, delta);
@@ -621,6 +679,84 @@ std::vector<std::uint8_t> sift_extract(const void* image, int height, int width,
         : extract<double>(image, height, width, type, options, octaves, keys, zero_norm);
     if (descriptor_has_zero_norm) *descriptor_has_zero_norm = zero_norm;
     return output;
+}
+
+namespace {
+template<class In, class Out>
+void root_normalize_typed(const In* src, Out* dst, std::size_t n_descriptors, std::size_t cols) {
+    std::atomic<bool> valid{true};
+    detail::partition(n_descriptors, detail::active_workers(n_descriptors * cols),
+        [&](std::size_t begin, std::size_t end, std::size_t) {
+            for (std::size_t row = begin; row < end; ++row) {
+                if (!valid.load(std::memory_order_relaxed)) return;
+                const In* in_row = src + row * cols;
+                Out* out_row = dst + row * cols;
+                double l1_sum = 0.0;
+                for (std::size_t c = 0; c < cols; ++c) {
+                    const double v = static_cast<double>(in_row[c]);
+                    if (!std::isfinite(v) || v < 0.0) {
+                        valid.store(false, std::memory_order_relaxed);
+                        return;
+                    }
+                    l1_sum += v;
+                }
+                if (!(l1_sum > 0.0) || !std::isfinite(l1_sum)) {
+                    std::fill_n(out_row, cols, Out(0));
+                } else {
+                    const double inv_sum = 1.0 / l1_sum;
+                    for (std::size_t c = 0; c < cols; ++c)
+                        out_row[c] = Out(std::sqrt(static_cast<double>(in_row[c]) * inv_sum));
+                }
+            }
+        });
+    if (!valid.load(std::memory_order_relaxed))
+        throw std::invalid_argument("RootSIFT requires finite nonnegative descriptors");
+}
+} // namespace
+
+void sift_root_normalize_into(const void* descriptors, void* output,
+                              std::size_t n_descriptors, std::size_t cols,
+                              PixelType source_type, PixelType target_type) {
+    if (n_descriptors == 0 || cols == 0) return;
+    if (!descriptors || !output)
+        throw std::invalid_argument("RootSIFT requires non-null buffers");
+    if (n_descriptors > std::numeric_limits<std::size_t>::max() / cols)
+        throw std::overflow_error("RootSIFT descriptor dimensions overflow");
+    const std::size_t count = n_descriptors * cols;
+    const std::size_t src_elem = pixel_size(source_type);
+    const std::size_t dst_elem = pixel_size(target_type);
+    if (count > std::numeric_limits<std::size_t>::max() / std::max(src_elem, dst_elem))
+        throw std::overflow_error("RootSIFT byte size overflow");
+    const auto src_begin = reinterpret_cast<std::uintptr_t>(descriptors);
+    const auto dst_begin = reinterpret_cast<std::uintptr_t>(output);
+    const auto src_end = src_begin + count * src_elem;
+    const auto dst_end = dst_begin + count * dst_elem;
+    if (src_begin < dst_end && dst_begin < src_end)
+        throw std::invalid_argument("RootSIFT output overlaps input");
+
+    if (target_type == PixelType::float32) {
+        auto* dst = static_cast<float*>(output);
+        if (source_type == PixelType::uint8)
+            root_normalize_typed(static_cast<const std::uint8_t*>(descriptors), dst, n_descriptors, cols);
+        else if (source_type == PixelType::float32)
+            root_normalize_typed(static_cast<const float*>(descriptors), dst, n_descriptors, cols);
+        else if (source_type == PixelType::float64)
+            root_normalize_typed(static_cast<const double*>(descriptors), dst, n_descriptors, cols);
+        else
+            throw std::invalid_argument("Unsupported RootSIFT source type");
+    } else if (target_type == PixelType::float64) {
+        auto* dst = static_cast<double*>(output);
+        if (source_type == PixelType::uint8)
+            root_normalize_typed(static_cast<const std::uint8_t*>(descriptors), dst, n_descriptors, cols);
+        else if (source_type == PixelType::float32)
+            root_normalize_typed(static_cast<const float*>(descriptors), dst, n_descriptors, cols);
+        else if (source_type == PixelType::float64)
+            root_normalize_typed(static_cast<const double*>(descriptors), dst, n_descriptors, cols);
+        else
+            throw std::invalid_argument("Unsupported RootSIFT source type");
+    } else {
+        throw std::invalid_argument("Unsupported RootSIFT target type");
+    }
 }
 
 } // namespace slimcv

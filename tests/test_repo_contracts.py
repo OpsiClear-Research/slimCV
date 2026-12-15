@@ -190,11 +190,13 @@ def test_zero_python_logic_thin_nanobind_surface():
     import slimcv
     assert not hasattr(slimcv, "set_fallback_enabled")
     assert not hasattr(slimcv, "FallbackWarning")
+    ext_spec = json.loads((ROOT / "spec" / "extensions.json").read_text(encoding="utf-8"))
     submodules = (
         "color", "data", "draw", "exposure", "feature", "filters", "future", "graph",
         "io", "measure", "metrics", "morphology", "registration", "restoration",
         "segmentation", "transform", "util",
         "filters.rank", "filters.rank.generic", "filters.rank.bilateral",
+        *ext_spec.get("modules", ()),
     )
     for sub in submodules:
         mod = importlib.import_module(f"slimcv.{sub}")
@@ -322,8 +324,21 @@ def test_api_spec_minimal_tree_and_locators():
             if m_cls:
                 stub_apis.add(f"{mod_name}.{m_cls.group(1)}")
 
+    ext_spec_path = ROOT / "spec" / "extensions.json"
+    assert ext_spec_path.is_file(), "Missing spec/extensions.json"
+    ext_spec = json.loads(ext_spec_path.read_text(encoding="utf-8"))
+    ext_entries = ext_spec["entries"]
+    ext_required = {"api", "kind", "signature", "cpp_header", "wasm_supported", "test"}
+    for e in ext_entries:
+        assert ext_required <= set(e), e.get("api")
+        assert (ROOT / e["cpp_header"]).is_file(), f"Missing cpp_header {e['cpp_header']!r} for {e['api']}"
+        test_rel = e["test"].split("::", 1)[0]
+        assert (ROOT / test_rel).is_file(), f"Missing extension test locator {e['test']!r} for {e['api']}"
+
     expected_apis = {e["api"] for e in entries}
-    assert stub_apis == expected_apis
+    ext_apis = {e["api"] for e in ext_entries}
+    assert expected_apis.isdisjoint(ext_apis), f"Overlap between api.json and extensions.json: {expected_apis & ext_apis}"
+    assert stub_apis == expected_apis | ext_apis
 
     heavy_re = re.compile(
         r'module_::import_\(\s*"(skimage|scipy|matplotlib|dask|networkx|sklearn|PIL|imageio)\b'

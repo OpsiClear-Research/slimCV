@@ -6,14 +6,83 @@ import {
   readOutputArray,
   readOutputArrayList,
   toVecDouble,
+  translateWasmError,
   createWasmCaller,
   withInputBuffer,
   withOptionalInputBuffer,
 } from '../ndarray.js';
-import { mulberry32Float } from '../helpers.js';
+import { isOptionsObject, mulberry32Float } from '../helpers.js';
 import { AnyTypedArray, SlimCVWasmModule } from '../types.js';
 
 export type ArrayInput = NDArray | AnyTypedArray | Uint8ClampedArray | any[];
+
+export type ContourMode = 'external' | 'list' | 'ccomp' | 'tree';
+export type ContourMethod = 'none' | 'simple';
+
+export interface FindContoursHierarchyOptions {
+  mode?: ContourMode;
+  method?: ContourMethod;
+}
+
+export interface PersistentHomologyOptions {
+  max_dim?: number | null;
+  persistence_threshold?: number;
+}
+
+export interface PersistentHomologyResult {
+  pairs: NDArray;
+  offsets: NDArray;
+  diagrams: NDArray[];
+  h0: NDArray;
+  h1?: NDArray;
+  h2?: NDArray;
+  [key: string]: NDArray | NDArray[] | undefined;
+}
+
+export interface RadiomicsGlrlmOptions {
+  mask?: ArrayInput | null;
+  levels?: number;
+  distances?: number | readonly number[];
+}
+
+export interface RadiomicsGlrlmResult {
+  matrix: NDArray;
+  sre: number;
+  lre: number;
+  gln: number;
+  rln: number;
+  rp: number;
+}
+
+export interface RadiomicsGlszmOptions {
+  mask?: ArrayInput | null;
+  levels?: number;
+}
+
+export interface RadiomicsGlszmResult {
+  matrix: NDArray;
+  sze: number;
+  lze: number;
+  gln: number;
+  zsn: number;
+  zp: number;
+}
+
+export interface RadiomicsNgtdmOptions {
+  mask?: ArrayInput | null;
+  levels?: number;
+  distance?: number;
+}
+
+export interface RadiomicsNgtdmResult {
+  s: NDArray;
+  p: NDArray;
+  coarseness: number;
+  contrast: number;
+  busyness: number;
+  complexity: number;
+  strength: number;
+}
 
 function makeSeededRng(rng?: number | (() => number) | null): () => number {
   if (typeof rng === 'function') return rng;
@@ -1104,6 +1173,60 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     );
   }
 
+  function find_contours_hierarchy(
+    image: ArrayInput,
+    modeOrOpts: ContourMode | FindContoursHierarchyOptions = 'tree',
+    methodArg: ContourMethod = 'simple',
+  ): [NDArray[], NDArray] {
+    let mode: ContourMode = 'tree';
+    let method: ContourMethod = methodArg;
+    if (isOptionsObject(modeOrOpts)) {
+      mode = modeOrOpts.mode ?? 'tree';
+      method = modeOrOpts.method ?? methodArg;
+    } else {
+      mode = modeOrOpts;
+    }
+
+    const { points, offsets, hierarchy } = callWasm(() =>
+      withInputBuffer(mod, image, (ptr, dt, sh) => {
+        const res = mod.measure_find_contours_hierarchy(ptr, dt, sh, mode, method);
+        let pts: NDArray;
+        let offs: NDArray;
+        try {
+          pts = readOutputArray(mod, res.points);
+        } catch (err) {
+          try { res.offsets?.delete?.(); } catch {}
+          try { res.hierarchy?.delete?.(); } catch {}
+          throw err;
+        }
+        try {
+          offs = readOutputArray(mod, res.offsets);
+        } catch (err) {
+          try { res.hierarchy?.delete?.(); } catch {}
+          throw err;
+        }
+        const hier = readOutputArray(mod, res.hierarchy);
+        return { points: pts, offsets: offs, hierarchy: hier };
+      })
+    );
+
+    const offData = offsets.data as Int32Array;
+    const ptsData = points.data as Int32Array;
+    const k = Math.max(0, offData.length - 1);
+    const contours = new Array<NDArray>(k);
+    for (let i = 0; i < k; ++i) {
+      const start = offData[i];
+      const end = offData[i + 1];
+      const nPts = end - start;
+      const buf = new Int32Array(nPts * 2);
+      if (nPts > 0) {
+        buf.set(ptsData.subarray(start * 2, end * 2));
+      }
+      contours[i] = new NDArray(buf, [nPts, 2], 'int32');
+    }
+    return [contours, hierarchy];
+  }
+
   function intersection_coeff(image0_mask: ArrayInput, image1_mask: ArrayInput, mask: ArrayInput | null = null): number {
     return callWasm(() =>
       withInputBuffer(mod, image0_mask, (ptr0, dt0, sh0) =>
@@ -2181,17 +2304,353 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     return table;
   }
 
+  function unpackUsacResult(res: { ok: boolean; model: any; inliers: any }): [NDArray, NDArray] {
+    let modelRead = false;
+    try {
+      const model = readOutputArray(mod, res.model);
+      modelRead = true;
+      const inliers = readOutputArray(mod, res.inliers);
+      return [model, inliers];
+    } catch (err) {
+      if (!modelRead) {
+        try {
+          res.inliers?.delete?.();
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      throw err;
+    }
+  }
+
+  function usac_homography(
+    src: ArrayInput,
+    dst: ArrayInput,
+    threshold = 3.0,
+    confidence = 0.99,
+    max_iterations = 5000,
+    method = 'magsac++',
+    sampler = 'prosac',
+    seed = 42,
+  ): [NDArray, NDArray] {
+    try {
+      return withInputBuffer(mod, src, (sPtr, sDt, sSh) =>
+        withInputBuffer(mod, dst, (dPtr, dDt, dSh) =>
+          unpackUsacResult(
+            mod.measure_usac_homography(
+              sPtr, sDt, sSh, dPtr, dDt, dSh,
+              threshold, confidence, max_iterations, method, sampler, seed,
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function usac_fundamental(
+    src: ArrayInput,
+    dst: ArrayInput,
+    threshold = 3.0,
+    confidence = 0.99,
+    max_iterations = 5000,
+    method = 'magsac++',
+    sampler = 'prosac',
+    seed = 42,
+  ): [NDArray, NDArray] {
+    try {
+      return withInputBuffer(mod, src, (sPtr, sDt, sSh) =>
+        withInputBuffer(mod, dst, (dPtr, dDt, dSh) =>
+          unpackUsacResult(
+            mod.measure_usac_fundamental(
+              sPtr, sDt, sSh, dPtr, dDt, dSh,
+              threshold, confidence, max_iterations, method, sampler, seed,
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function usac_essential(
+    pts1: ArrayInput,
+    pts2: ArrayInput,
+    threshold = 3.0,
+    confidence = 0.99,
+    max_iterations = 5000,
+    method = 'magsac++',
+    sampler = 'prosac',
+    seed = 42,
+  ): [NDArray, NDArray] {
+    try {
+      return withInputBuffer(mod, pts1, (p1Ptr, p1Dt, p1Sh) =>
+        withInputBuffer(mod, pts2, (p2Ptr, p2Dt, p2Sh) =>
+          unpackUsacResult(
+            mod.measure_usac_essential(
+              p1Ptr, p1Dt, p1Sh, p2Ptr, p2Dt, p2Sh,
+              threshold, confidence, max_iterations, method, sampler, seed,
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function usac_affine(
+    src: ArrayInput,
+    dst: ArrayInput,
+    threshold = 3.0,
+    confidence = 0.99,
+    max_iterations = 5000,
+    method = 'magsac++',
+    sampler = 'prosac',
+    seed = 42,
+  ): [NDArray, NDArray] {
+    try {
+      return withInputBuffer(mod, src, (sPtr, sDt, sSh) =>
+        withInputBuffer(mod, dst, (dPtr, dDt, dSh) =>
+          unpackUsacResult(
+            mod.measure_usac_affine(
+              sPtr, sDt, sSh, dPtr, dDt, dSh,
+              threshold, confidence, max_iterations, method, sampler, seed,
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function usac_plane(
+    pts: ArrayInput,
+    threshold = 3.0,
+    confidence = 0.99,
+    max_iterations = 5000,
+    method = 'magsac++',
+    sampler = 'prosac',
+    seed = 42,
+  ): [NDArray, NDArray] {
+    try {
+      return withInputBuffer(mod, pts, (pPtr, pDt, pSh) =>
+        unpackUsacResult(
+          mod.measure_usac_plane(
+            pPtr, pDt, pSh, threshold, confidence, max_iterations, method, sampler, seed,
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function usac_line(
+    pts: ArrayInput,
+    threshold = 3.0,
+    confidence = 0.99,
+    max_iterations = 5000,
+    method = 'magsac++',
+    sampler = 'prosac',
+    seed = 42,
+  ): [NDArray, NDArray] {
+    try {
+      return withInputBuffer(mod, pts, (pPtr, pDt, pSh) =>
+        unpackUsacResult(
+          mod.measure_usac_line(
+            pPtr, pDt, pSh, threshold, confidence, max_iterations, method, sampler, seed,
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function persistent_homology(
+    image: ArrayInput,
+    optionsOrMaxDim?: PersistentHomologyOptions | number | null,
+    persistence_threshold = 0.0,
+  ): PersistentHomologyResult {
+    let maxDim: number | null | undefined = null;
+    let thresh = persistence_threshold;
+    if (isOptionsObject(optionsOrMaxDim)) {
+      maxDim = optionsOrMaxDim.max_dim ?? null;
+      thresh = Number(optionsOrMaxDim.persistence_threshold ?? 0.0);
+    } else {
+      maxDim = optionsOrMaxDim ?? null;
+    }
+
+    const maxDimInt = maxDim === null || maxDim === undefined ? -1 : Math.trunc(maxDim);
+    if (maxDim !== null && maxDim !== undefined && (maxDimInt < 0 || maxDimInt > 16)) {
+      throw new Error('persistent_homology: max_dim must be in [0, 16]');
+    }
+
+    return callWasm(() =>
+      withInputBuffer(mod, image, (ptr, dt, sh) => {
+        const res = mod.measure_persistent_homology(ptr, dt, sh, maxDimInt, thresh);
+        const pairs = readOutputArray(mod, res.pairs);
+        const offsets = readOutputArray(mod, res.offsets);
+        const offData = offsets.data as Int32Array;
+        const pairsData = pairs.data as Float64Array;
+        const numDims = Math.max(0, offData.length - 1);
+        const diagrams: NDArray[] = new Array(numDims);
+        const out: PersistentHomologyResult = {
+          pairs,
+          offsets,
+          diagrams,
+          h0: new NDArray(new Float64Array(0), [0, 2], 'float64'),
+        };
+        for (let k = 0; k < numDims; ++k) {
+          const start = offData[k];
+          const end = offData[k + 1];
+          const count = Math.max(0, end - start);
+          const diag = new NDArray(pairsData.slice(start * 2, end * 2), [count, 2], 'float64');
+          diagrams[k] = diag;
+          out[`h${k}`] = diag;
+        }
+        return out;
+      }),
+    );
+  }
+
+  function betti_numbers(
+    image: ArrayInput,
+    _options?: Record<string, any>,
+  ): number[] {
+    return callWasm(() =>
+      withInputBuffer(mod, image, (ptr, dt, sh) => {
+        const arr = readOutputArray(mod, mod.measure_betti_numbers(ptr, dt, sh));
+        return Array.from(arr.data as Int32Array);
+      }),
+    );
+  }
+
+  function radiomics_glrlm(
+    image: ArrayInput,
+    options: RadiomicsGlrlmOptions = {},
+  ): RadiomicsGlrlmResult {
+    const mask = options.mask ?? null;
+    const levels = options.levels ?? 32;
+    const rawDistances = options.distances;
+    let distances: number[];
+    if (rawDistances === undefined || rawDistances === null) {
+      distances = [1];
+    } else if (typeof rawDistances === 'number') {
+      distances = [rawDistances];
+    } else {
+      distances = Array.from(rawDistances, (d) => Number(d));
+      if (distances.length === 0) {
+        throw new Error('distances cannot be empty');
+      }
+    }
+    const hasMask = mask !== null && mask !== undefined;
+    return callWasm(() => {
+      const distVec = toVecDouble(mod, distances);
+      try {
+        return withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
+          withOptionalInputBuffer(mod, mask, (mPtr, mDt, mSh) => {
+            const res = mod.measure_radiomics_glrlm(
+              iPtr, iDt, iSh,
+              mPtr, mDt, mSh,
+              hasMask,
+              levels | 0,
+              distVec,
+            );
+            return {
+              matrix: readOutputArray(mod, res.matrix),
+              sre: res.sre,
+              lre: res.lre,
+              gln: res.gln,
+              rln: res.rln,
+              rp: res.rp,
+            };
+          }),
+        );
+      } finally {
+        distVec.delete();
+      }
+    });
+  }
+
+  function radiomics_glszm(
+    image: ArrayInput,
+    options: RadiomicsGlszmOptions = {},
+  ): RadiomicsGlszmResult {
+    const mask = options.mask ?? null;
+    const levels = options.levels ?? 32;
+    const hasMask = mask !== null && mask !== undefined;
+    return callWasm(() =>
+      withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
+        withOptionalInputBuffer(mod, mask, (mPtr, mDt, mSh) => {
+          const res = mod.measure_radiomics_glszm(
+            iPtr, iDt, iSh,
+            mPtr, mDt, mSh,
+            hasMask,
+            levels | 0,
+          );
+          return {
+            matrix: readOutputArray(mod, res.matrix),
+            sze: res.sze,
+            lze: res.lze,
+            gln: res.gln,
+            zsn: res.zsn,
+            zp: res.zp,
+          };
+        }),
+      ),
+    );
+  }
+
+  function radiomics_ngtdm(
+    image: ArrayInput,
+    options: RadiomicsNgtdmOptions = {},
+  ): RadiomicsNgtdmResult {
+    const mask = options.mask ?? null;
+    const levels = options.levels ?? 32;
+    const distance = options.distance ?? 1;
+    const hasMask = mask !== null && mask !== undefined;
+    return callWasm(() =>
+      withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
+        withOptionalInputBuffer(mod, mask, (mPtr, mDt, mSh) => {
+          const res = mod.measure_radiomics_ngtdm(
+            iPtr, iDt, iSh,
+            mPtr, mDt, mSh,
+            hasMask,
+            levels | 0,
+            distance | 0,
+          );
+          return {
+            s: readOutputArray(mod, res.s),
+            p: readOutputArray(mod, res.p),
+            coarseness: res.coarseness,
+            contrast: res.contrast,
+            busyness: res.busyness,
+            complexity: res.complexity,
+            strength: res.strength,
+          };
+        }),
+      ),
+    );
+  }
+
   return {
     CircleModel,
     EllipseModel,
     LineModelND,
     RansacModelProtocol,
     approximate_polygon,
+    betti_numbers,
     block_reduce,
     blur_effect,
     centroid,
     euler_number,
     find_contours,
+    find_contours_hierarchy,
     grid_points_in_poly,
     inertia_tensor,
     inertia_tensor_eigvals,
@@ -2210,12 +2669,22 @@ export function createMeasureModule(mod: SlimCVWasmModule) {
     pearson_corr_coeff,
     perimeter,
     perimeter_crofton,
+    persistent_homology,
     points_in_poly,
     profile_line,
+    radiomics_glrlm,
+    radiomics_glszm,
+    radiomics_ngtdm,
     ransac,
     regionprops,
     regionprops_table,
     shannon_entropy,
     subdivide_polygon,
+    usac_affine,
+    usac_essential,
+    usac_fundamental,
+    usac_homography,
+    usac_line,
+    usac_plane,
   };
 }

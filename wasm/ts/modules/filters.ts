@@ -20,6 +20,41 @@ import { AnyTypedArray, BorderMode, DTypeName, SlimCVWasmModule } from '../types
 
 export type ArrayLikeInput = NDArray | AnyTypedArray | Uint8ClampedArray | any[];
 
+export type AnisotropicDiffusionMethod = 'pm_g1' | 'g1' | 'pm_g2' | 'g2' | 'ced' | 'weickert';
+export type AnisotropicDiffusionScheme = 'aos' | 'explicit';
+export type DomainTransformMode = 'rf' | 'nc' | 'ic';
+
+export interface AnisotropicDiffusionOptions {
+  method?: AnisotropicDiffusionMethod;
+  kappa?: number;
+  num_iter?: number;
+  tau?: number;
+  sigma?: number;
+  rho?: number;
+  scheme?: AnisotropicDiffusionScheme;
+}
+
+export interface DomainTransformOptions {
+  sigma_s?: number;
+  sigma_r?: number;
+  num_iter?: number;
+  mode?: DomainTransformMode;
+  guide?: ArrayLikeInput | null;
+}
+
+export interface SteerablePyramidOptions {
+  num_scales?: number;
+  num_orientations?: number;
+  return_reconstructed?: boolean;
+}
+
+export interface SteerablePyramidResult {
+  highpass: NDArray;
+  bands: NDArray[][];
+  lowpass: NDArray;
+  reconstructed?: NDArray;
+}
+
 function expandAxisValues<T>(val: T | T[], ndim: number, name: string): T[] {
   if (Array.isArray(val)) {
     if (val.length !== ndim) {
@@ -1896,6 +1931,72 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     );
   }
 
+  function convolve(
+    image: ArrayLikeInput,
+    weights: ArrayLikeInput,
+    mode: BorderMode = 'reflect',
+    cval = 0.0,
+  ): NDArray {
+    return withInputBuffer(mod, image, (ptr, dt, sh) =>
+      withInputBuffer(mod, weights, (kPtr, kDt, kSh) => {
+        try {
+          return readOutputArray(mod, mod.filters_convolve_nd(ptr, dt, sh, kPtr, kDt, kSh, mode, cval, true));
+        } catch (err) {
+          throw translateWasmError(mod, err);
+        }
+      }),
+    );
+  }
+
+  function correlate(
+    image: ArrayLikeInput,
+    weights: ArrayLikeInput,
+    mode: BorderMode = 'reflect',
+    cval = 0.0,
+  ): NDArray {
+    return withInputBuffer(mod, image, (ptr, dt, sh) =>
+      withInputBuffer(mod, weights, (kPtr, kDt, kSh) => {
+        try {
+          return readOutputArray(mod, mod.filters_convolve_nd(ptr, dt, sh, kPtr, kDt, kSh, mode, cval, false));
+        } catch (err) {
+          throw translateWasmError(mod, err);
+        }
+      }),
+    );
+  }
+
+  function fftconvolve(
+    in1: ArrayLikeInput,
+    in2: ArrayLikeInput,
+    mode: 'full' | 'same' | 'valid' = 'full',
+  ): NDArray {
+    return withInputBuffer(mod, in1, (p1, dt1, sh1) =>
+      withInputBuffer(mod, in2, (p2, dt2, sh2) => {
+        try {
+          return readOutputArray(mod, mod.filters_fftconvolve_nd(p1, dt1, sh1, p2, dt2, sh2, mode, false));
+        } catch (err) {
+          throw translateWasmError(mod, err);
+        }
+      }),
+    );
+  }
+
+  function oaconvolve(
+    in1: ArrayLikeInput,
+    in2: ArrayLikeInput,
+    mode: 'full' | 'same' | 'valid' = 'full',
+  ): NDArray {
+    return withInputBuffer(mod, in1, (p1, dt1, sh1) =>
+      withInputBuffer(mod, in2, (p2, dt2, sh2) => {
+        try {
+          return readOutputArray(mod, mod.filters_fftconvolve_nd(p1, dt1, sh1, p2, dt2, sh2, mode, true));
+        } catch (err) {
+          throw translateWasmError(mod, err);
+        }
+      }),
+    );
+  }
+
   function rank_order(image: ArrayLikeInput): [NDArray, NDArray] {
     return withInputBuffer(mod, image, (ptr, dt, sh) => {
       try {
@@ -2606,25 +2707,266 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     generic: rankGeneric,
   };
 
+  function uniform_filter(
+    image: ArrayLikeInput,
+    size: number | number[] = 3,
+    mode: BorderMode = 'reflect',
+    cval = 0,
+  ): NDArray {
+    const arr = asNDArray(image);
+    const sizes = Array.isArray(size) ? size : [size];
+    const vecSize = toVecDouble(mod, sizes);
+    try {
+      return withInputBuffer(mod, arr, (ptr, dt, sh) => {
+        const out = mod.exposed_uniform_filter(ptr, dt, sh, vecSize, mode, cval);
+        try {
+          return readOutputArray(mod, out);
+        } finally {
+          out.delete?.();
+        }
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vecSize.delete();
+    }
+  }
+
+  function gaussian_iir(
+    image: ArrayLikeInput,
+    sigma: number | number[] = 1.0,
+    order = 0,
+    method: 'young_van_vliet' | 'yvv' | 'deriche' = 'young_van_vliet',
+    options: {
+      channel_axis?: number | null;
+      out?: NDArray | null;
+    } = {},
+  ): NDArray {
+    const arr = asNDArray(image);
+    const sigmas = expandWithChannelAxis(sigma, arr.ndim, options.channel_axis ?? null, 'sigma');
+    const vecSigmas = toVecDouble(mod, sigmas);
+    try {
+      return withInputBuffer(mod, arr, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.filters_gaussian_iir(ptr, dt, sh, vecSigmas, order, method),
+          options.out ?? undefined,
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vecSigmas.delete();
+    }
+  }
+
+  function guided_filter(
+    guide: ArrayLikeInput,
+    src: ArrayLikeInput,
+    radius = 4,
+    eps = 0.01,
+    options: { subsample?: number } = {},
+  ): NDArray {
+    const subsample = options.subsample ?? 1;
+    try {
+      return withInputBuffer(mod, asNDArray(guide), (gPtr, gDt, gSh) =>
+        withInputBuffer(mod, asNDArray(src), (sPtr, sDt, sSh) =>
+          readOutputArray(
+            mod,
+            mod.filters_guided_filter(gPtr, gDt, gSh, sPtr, sDt, sSh, radius, eps, subsample),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function bilateral_grid(
+    image: ArrayLikeInput,
+    sigma_spatial = 4.0,
+    sigma_range = 0.1,
+  ): NDArray {
+    try {
+      return withInputBuffer(mod, asNDArray(image), (ptr, dt, sh) =>
+        readOutputArray(mod, mod.filters_bilateral_grid(ptr, dt, sh, sigma_spatial, sigma_range)),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function permutohedral_filter(
+    features: ArrayLikeInput,
+    values: ArrayLikeInput,
+    spatial_std = 1.0,
+  ): NDArray {
+    try {
+      return withInputBuffer(mod, asNDArray(features), (fPtr, fDt, fSh) =>
+        withInputBuffer(mod, asNDArray(values), (vPtr, vDt, vSh) =>
+          readOutputArray(
+            mod,
+            mod.filters_permutohedral_filter(fPtr, fDt, fSh, vPtr, vDt, vSh, spatial_std),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function anisotropic_diffusion(
+    image: ArrayLikeInput,
+    options: AnisotropicDiffusionOptions = {},
+  ): NDArray {
+    const {
+      method = 'pm_g2',
+      kappa = 0.1,
+      num_iter = 20,
+      tau = 0.25,
+      sigma = 1.0,
+      rho = 4.0,
+      scheme = 'aos',
+    } = options;
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.filters_anisotropic_diffusion(
+            ptr, dt, sh,
+            method, Number(kappa), Math.trunc(num_iter), Number(tau), Number(sigma), Number(rho), scheme,
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function domain_transform(
+    image: ArrayLikeInput,
+    options: DomainTransformOptions = {},
+  ): NDArray {
+    const {
+      sigma_s = 10.0,
+      sigma_r = 0.2,
+      num_iter = 3,
+      mode = 'rf',
+      guide = null,
+    } = options;
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        withOptionalInputBuffer(mod, guide, (gPtr, gDt, gSh) =>
+          readOutputArray(
+            mod,
+            mod.filters_domain_transform(
+              ptr, dt, sh,
+              Number(sigma_s), Number(sigma_r), Math.trunc(num_iter), mode,
+              gPtr, gDt, gSh,
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function steerable_pyramid(
+    image: ArrayLikeInput,
+    options: SteerablePyramidOptions = {},
+  ): SteerablePyramidResult {
+    const {
+      num_scales = 3,
+      num_orientations = 4,
+      return_reconstructed = false,
+    } = options;
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) => {
+        const box = mod.filters_steerable_pyramid(
+          ptr, dt, sh,
+          Math.trunc(num_scales), Math.trunc(num_orientations), Boolean(return_reconstructed),
+        );
+        let highpass: NDArray;
+        let flatBands: NDArray[];
+        let lowpass: NDArray;
+        try {
+          highpass = readOutputArray(mod, box.highpass);
+        } catch (err) {
+          try { box.bands?.delete?.(); } catch {}
+          try { box.lowpass?.delete?.(); } catch {}
+          try { box.reconstructed?.delete?.(); } catch {}
+          throw err;
+        }
+        try {
+          flatBands = readOutputArrayList(mod, box.bands);
+        } catch (err) {
+          try { box.lowpass?.delete?.(); } catch {}
+          try { box.reconstructed?.delete?.(); } catch {}
+          throw err;
+        }
+        try {
+          lowpass = readOutputArray(mod, box.lowpass);
+        } catch (err) {
+          try { box.reconstructed?.delete?.(); } catch {}
+          throw err;
+        }
+        let reconstructed: NDArray | undefined;
+        if (box.hasReconstructed) {
+          reconstructed = readOutputArray(mod, box.reconstructed);
+        } else {
+          try { box.reconstructed?.delete?.(); } catch {}
+        }
+        const nScales = box.numScales;
+        const nOrients = box.numOrientations;
+        const bands: NDArray[][] = [];
+        for (let s = 0; s < nScales; ++s) {
+          bands.push(flatBands.slice(s * nOrients, (s + 1) * nOrients));
+        }
+        const result: SteerablePyramidResult = {
+          highpass,
+          bands,
+          lowpass,
+        };
+        if (reconstructed !== undefined) {
+          result.reconstructed = reconstructed;
+        }
+        return result;
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
     LPIFilter2D,
+    anisotropic_diffusion,
     apply_hysteresis_threshold,
+    bilateral_grid,
     butterworth,
+    convolve,
+    correlate,
     correlate_sparse,
     difference_of_gaussians,
+    domain_transform,
     farid,
     farid_h,
     farid_v,
+    fftconvolve,
     filter_forward,
     filter_inverse,
     frangi,
     gabor,
     gabor_kernel,
     gaussian,
+    gaussian_iir,
+    guided_filter,
     hessian,
     laplace,
     median,
     meijering,
+    oaconvolve,
+    permutohedral_filter,
     prewitt,
     prewitt_h,
     prewitt_v,
@@ -2639,6 +2981,7 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     sobel,
     sobel_h,
     sobel_v,
+    steerable_pyramid,
     threshold_isodata,
     threshold_li,
     threshold_local,
@@ -2650,6 +2993,7 @@ export function createFiltersModule(mod: SlimCVWasmModule) {
     threshold_sauvola,
     threshold_triangle,
     threshold_yen,
+    uniform_filter,
     unsharp_mask,
     wiener,
     window,

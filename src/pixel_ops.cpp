@@ -303,21 +303,22 @@ void composite_mask(const T* a, const T* b, const Mask* mask, T* out,
 template<ChannelOp Op>
 double blend_mode(double a, double b) {
     if constexpr (Op == ChannelOp::multiply) return a * b;
-    if constexpr (Op == ChannelOp::screen) {
+    else if constexpr (Op == ChannelOp::screen) {
         if ((a == 1.0 && std::isfinite(b)) || (b == 1.0 && std::isfinite(a))) return 1.0;
         return a + b - a * b;
-    }
-    if constexpr (Op == ChannelOp::overlay) {
+    } else if constexpr (Op == ChannelOp::overlay) {
         return a < 0.5 ? 2.0 * a * b : (2.0 * a - 1.0) + 2.0 * (1.0 - a) * b;
-    }
-    if constexpr (Op == ChannelOp::soft_light) return a * a + 2.0 * b * a * (1.0 - a);
-    if constexpr (Op == ChannelOp::hard_light) {
+    } else if constexpr (Op == ChannelOp::soft_light) {
+        return a * a + 2.0 * b * a * (1.0 - a);
+    } else {
         return b < 0.5 ? 2.0 * a * b : (2.0 * b - 1.0) + 2.0 * (1.0 - b) * a;
     }
 }
 
 template<ChannelOp Op, class T>
 T channel_value(T a, T b, double scale, double offset) {
+    (void)scale;
+    (void)offset;
     if constexpr (Op == ChannelOp::add_sat || Op == ChannelOp::sub_sat) {
         constexpr double max_value = std::is_integral_v<T> ? integer_max<T> : 1.0;
         const double sum = Op == ChannelOp::add_sat ? double(a) + b : double(a) - b;

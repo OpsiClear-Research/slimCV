@@ -1442,6 +1442,264 @@ export function createGraphModule(mod: SlimCVWasmModule) {
     return out;
   }
 
+  function maxflow_grid(
+    source_caps: ArrayLikeInput,
+    sink_caps: ArrayLikeInput,
+    right_caps: ArrayLikeInput,
+    down_caps: ArrayLikeInput,
+    options: {
+      diag1_caps?: ArrayLikeInput | null;
+      diag2_caps?: ArrayLikeInput | null;
+    } = {},
+  ): [number, NDArray] {
+    try {
+      return withInputBuffer(mod, asNDArray(source_caps), (srcPtr, srcDt, srcSh) =>
+        withInputBuffer(mod, asNDArray(sink_caps), (snkPtr, snkDt, snkSh) =>
+          withInputBuffer(mod, asNDArray(right_caps), (rPtr, rDt, rSh) =>
+            withInputBuffer(mod, asNDArray(down_caps), (dPtr, dDt, dSh) =>
+              withOptionalInputBuffer(mod, options.diag1_caps ?? null, (d1Ptr, d1Dt, d1Sh, d1Arr) =>
+                withOptionalInputBuffer(mod, options.diag2_caps ?? null, (d2Ptr, d2Dt, d2Sh, d2Arr) => {
+                  const res = mod.graph_maxflow_grid(
+                    srcPtr, srcDt, srcSh,
+                    snkPtr, snkDt, snkSh,
+                    rPtr, rDt, rSh,
+                    dPtr, dDt, dSh,
+                    d1Ptr, d1Dt, d1Sh, d1Arr !== null,
+                    d2Ptr, d2Dt, d2Sh, d2Arr !== null,
+                  );
+                  const mask = readOutputArray(mod, res.mask);
+                  return [Number(res.flow), mask];
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function maxflow_graph(
+    n_nodes: number,
+    t_source: ArrayLikeInput,
+    t_sink: ArrayLikeInput,
+    edge_u: ArrayLikeInput,
+    edge_v: ArrayLikeInput,
+    edge_cap_uv: ArrayLikeInput,
+    edge_cap_vu: ArrayLikeInput | null = null,
+    options: { method?: 'bk' | 'push_relabel' } = {},
+  ): [number, NDArray] {
+    const method = options.method ?? 'bk';
+    try {
+      return withInputBuffer(mod, asNDArray(t_source), (tsPtr, tsDt, tsSh) =>
+        withInputBuffer(mod, asNDArray(t_sink), (ttPtr, ttDt, ttSh) =>
+          withInputBuffer(mod, asNDArray(edge_u), (euPtr, euDt, euSh) =>
+            withInputBuffer(mod, asNDArray(edge_v), (evPtr, evDt, evSh) =>
+              withInputBuffer(mod, asNDArray(edge_cap_uv), (uvPtr, uvDt, uvSh) =>
+                withOptionalInputBuffer(mod, edge_cap_vu ?? null, (vuPtr, vuDt, vuSh, vuArr) => {
+                  const res = mod.graph_maxflow_graph(
+                    n_nodes,
+                    tsPtr, tsDt, tsSh,
+                    ttPtr, ttDt, ttSh,
+                    euPtr, euDt, euSh,
+                    evPtr, evDt, evSh,
+                    uvPtr, uvDt, uvSh,
+                    vuPtr, vuDt, vuSh, vuArr !== null,
+                    method,
+                  );
+                  const mask = readOutputArray(mod, res.mask);
+                  return [Number(res.flow), mask];
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function normalizeEikonalSeedsAndValues(
+    speedShape: readonly number[],
+    seedsInput: ArrayLikeInput,
+    seedValuesInput: number | ArrayLikeInput | null | undefined,
+  ): { seedMask: NDArray; seedValuesArr: NDArray | null } {
+    const rawSeeds = asNDArray(seedsInput);
+    const sameShape =
+      rawSeeds.ndim === speedShape.length &&
+      rawSeeds.shape.every((dim, i) => dim === speedShape[i]);
+
+    const ndim = speedShape.length;
+    const total = speedShape.reduce((a, b) => a * b, 1);
+    const seedMask = NDArray.zeros([...speedShape], 'uint8');
+    const maskData = seedMask.data as Uint8Array;
+    const seedFlatOrder: number[] = [];
+
+    if (sameShape) {
+      const sData = rawSeeds.data as any;
+      for (let i = 0; i < total; ++i) {
+        if (Number(sData[i]) !== 0) {
+          maskData[i] = 1;
+          seedFlatOrder.push(i);
+        }
+      }
+    } else {
+      let kCount = 0;
+      if (rawSeeds.ndim === 1 && ndim === 1) {
+        kCount = rawSeeds.shape[0];
+      } else if (rawSeeds.ndim === 1 && rawSeeds.shape[0] === ndim) {
+        kCount = 1;
+      } else if (rawSeeds.ndim === 2 && rawSeeds.shape[1] === ndim) {
+        kCount = rawSeeds.shape[0];
+      } else {
+        throw new Error('seeds must match speed.shape or have shape (K, speed.ndim)');
+      }
+      const strides = new Array<number>(ndim).fill(1);
+      for (let d = ndim - 1; d-- > 0;) {
+        strides[d] = strides[d + 1] * speedShape[d + 1];
+      }
+      const cData = rawSeeds.data as any;
+      for (let k = 0; k < kCount; ++k) {
+        let flat = 0;
+        for (let d = 0; d < ndim; ++d) {
+          let c = Math.trunc(Number(cData[k * ndim + d]));
+          const ext = speedShape[d];
+          if (c < 0) c += ext;
+          if (c < 0 || c >= ext) {
+            throw new RangeError('seed coordinate out of bounds');
+          }
+          flat += c * strides[d];
+        }
+        maskData[flat] = 1;
+        seedFlatOrder.push(flat);
+      }
+    }
+
+    if (seedValuesInput === null || seedValuesInput === undefined) {
+      return { seedMask, seedValuesArr: null };
+    }
+
+    const svOut = NDArray.zeros([...speedShape], 'float64');
+    const svData = svOut.data as Float64Array;
+    if (typeof seedValuesInput === 'number') {
+      for (const idx of seedFlatOrder) svData[idx] = seedValuesInput;
+    } else {
+      const rawSv = asNDArray(seedValuesInput);
+      const svSameShape =
+        rawSv.ndim === speedShape.length &&
+        rawSv.shape.every((dim, i) => dim === speedShape[i]);
+      const rawSvData = rawSv.data as any;
+      if (rawSv.ndim === 0) {
+        const v = Number(rawSvData[0]);
+        for (const idx of seedFlatOrder) svData[idx] = v;
+      } else if (svSameShape) {
+        for (let i = 0; i < total; ++i) svData[i] = Number(rawSvData[i]);
+      } else if (rawSv.ndim === 1 && rawSv.shape[0] === seedFlatOrder.length) {
+        for (let k = 0; k < seedFlatOrder.length; ++k) svData[seedFlatOrder[k]] = Number(rawSvData[k]);
+      } else {
+        throw new Error('seed_values must be null, scalar, match speed.shape, or match seed count');
+      }
+    }
+    return { seedMask, seedValuesArr: svOut };
+  }
+
+  function normalizeEikonalSpacing(ndim: number, spacing: number | ArrayLikeInput | null | undefined): number[] {
+    if (spacing === null || spacing === undefined) {
+      return new Array<number>(ndim).fill(1.0);
+    }
+    if (typeof spacing === 'number') {
+      return new Array<number>(ndim).fill(spacing);
+    }
+    const arr = asNDArray(spacing);
+    if (arr.ndim === 0) {
+      return new Array<number>(ndim).fill(Number((arr.data as any)[0]));
+    }
+    if (arr.ndim === 1 && arr.shape[0] === ndim) {
+      return Array.from({ length: ndim }, (_, d) => Number((arr.data as any)[d]));
+    }
+    throw new Error('spacing must be null, scalar, or length speed.ndim');
+  }
+
+  function fast_marching(
+    speed: ArrayLikeInput,
+    seeds: ArrayLikeInput,
+    options: {
+      seed_values?: number | ArrayLikeInput | null;
+      spacing?: number | ArrayLikeInput | null;
+    } = {},
+  ): NDArray {
+    const spdArr = asNDArray(speed);
+    const { seedMask, seedValuesArr } = normalizeEikonalSeedsAndValues(
+      spdArr.shape, seeds, options.seed_values,
+    );
+    const spacingArr = normalizeEikonalSpacing(spdArr.ndim, options.spacing);
+    const vecSpacing = toVecDouble(mod, spacingArr);
+    try {
+      return withInputBuffer(mod, spdArr, (spdPtr, spdDt, spdSh) =>
+        withInputBuffer(mod, seedMask, (seedPtr, seedDt, seedSh) =>
+          withOptionalInputBuffer(mod, seedValuesArr, (svPtr, svDt, svSh, svArr) =>
+            readOutputArray(
+              mod,
+              mod.graph_fast_marching(
+                spdPtr, spdDt, spdSh,
+                seedPtr, seedDt, seedSh,
+                svPtr, svDt, svSh, svArr !== null,
+                vecSpacing,
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vecSpacing.delete();
+    }
+  }
+
+  function fast_sweeping(
+    speed: ArrayLikeInput,
+    seeds: ArrayLikeInput,
+    options: {
+      seed_values?: number | ArrayLikeInput | null;
+      spacing?: number | ArrayLikeInput | null;
+      tol?: number;
+      max_iters?: number;
+    } = {},
+  ): NDArray {
+    const spdArr = asNDArray(speed);
+    const { seedMask, seedValuesArr } = normalizeEikonalSeedsAndValues(
+      spdArr.shape, seeds, options.seed_values,
+    );
+    const spacingArr = normalizeEikonalSpacing(spdArr.ndim, options.spacing);
+    const vecSpacing = toVecDouble(mod, spacingArr);
+    const tol = options.tol ?? 1e-9;
+    const max_iters = options.max_iters ?? 50;
+    try {
+      return withInputBuffer(mod, spdArr, (spdPtr, spdDt, spdSh) =>
+        withInputBuffer(mod, seedMask, (seedPtr, seedDt, seedSh) =>
+          withOptionalInputBuffer(mod, seedValuesArr, (svPtr, svDt, svSh, svArr) =>
+            readOutputArray(
+              mod,
+              mod.graph_fast_sweeping(
+                spdPtr, spdDt, spdSh,
+                seedPtr, seedDt, seedSh,
+                svPtr, svDt, svSh, svArr !== null,
+                vecSpacing, tol, max_iters,
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vecSpacing.delete();
+    }
+  }
+
   return {
     MCP,
     MCP_Connect,
@@ -1451,6 +1709,10 @@ export function createGraphModule(mod: SlimCVWasmModule) {
     central_pixel,
     cut_normalized,
     cut_threshold,
+    fast_marching,
+    fast_sweeping,
+    maxflow_graph,
+    maxflow_grid,
     merge_hierarchical,
     pixel_graph,
     rag_boundary,

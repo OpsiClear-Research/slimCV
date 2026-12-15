@@ -17,15 +17,18 @@ import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
-import numpy as np
-import slimcv as cv
-
-if __package__:
-    from .pipeline_evidence import environment
-    from .pipeline_execution import _backend, dispatch, equal
-else:
-    from pipeline_evidence import environment
-    from pipeline_execution import _backend, dispatch, equal
+try:
+    import numpy as np
+    import slimcv as cv
+    if __package__:
+        from .pipeline_evidence import environment
+        from .pipeline_execution import _backend, dispatch, equal
+    else:
+        from pipeline_evidence import environment
+        from pipeline_execution import _backend, dispatch, equal
+except ImportError:  # Allow --smt Z3 checks without native slimcv/numpy installed.
+    np = None  # type: ignore[assignment]
+    cv = None  # type: ignore[assignment]
 
 
 SHAPE = (97, 61)  # Four-row CPU ring, SIMD tails and a partial CUDA ballot block.
@@ -378,16 +381,157 @@ def verify(out, *, backend='cpu', kernelverify=None, pairs=0):
     return evidence
 
 
+def verify_smt():
+    """Run Z3 SMT checks for DAG pipeline composition and guided_filter invariants."""
+    import z3  # Lazy import so CPU/CUDA schedule tools work without z3 installed.
+
+    rows = []
+
+    def check(name, violation, *, detail, witness=None, negative=False):
+        solver = z3.Solver()
+        solver.set(timeout=60000)
+        solver.add(violation)
+        answer = solver.check()
+        if answer == z3.unknown:
+            status = "UNKNOWN"
+            detail += f"; {solver.reason_unknown()}"
+        elif answer == z3.unsat:
+            status = "MISSED" if negative else "PROVED"
+            detail += " (UNSAT)"
+        else:
+            status = "CAUGHT" if negative else "FAILED"
+            detail += " (SAT)"
+            if witness:
+                detail += " " + witness(solver.model())
+        rows.append(dict(
+            name=name,
+            status=status,
+            kind="negative" if negative else "positive",
+            detail=detail,
+        ))
+
+    # 1. DAG pipeline: remap -> rgb2gray -> gaussian -> sobel > t
+    # DTypes: 0=u8, 1=f32, 2=f64, 3=boolean
+    h, w, c_in, dtype_in, remap_order, aux_dtype = z3.Ints(
+        "h w c_in dtype_in remap_order aux_dtype"
+    )
+    gauss_radius = z3.Int("gauss_radius")
+    fast_prec = z3.Bool("fast_prec")
+
+    valid_input = z3.And(
+        h >= 1, w >= 1, c_in == 3,
+        z3.Or(dtype_in == 0, dtype_in == 1, dtype_in == 2),
+        0 <= remap_order, remap_order <= 6,
+        z3.Or(aux_dtype == 1, aux_dtype == 2),
+        gauss_radius >= 0,
+    )
+    # Stage 1: remap preserves shape (h, w, 3), dtype, halo=0
+    c_1, dtype_1, halo_1 = c_in, dtype_in, z3.IntVal(0)
+    # Stage 2: rgb2gray converts 3 -> 1 channels, promotes u8 -> f64, halo=0
+    c_2 = z3.IntVal(1)
+    dtype_2 = z3.If(dtype_1 == 0, z3.IntVal(2), dtype_1)
+    halo_2 = z3.IntVal(0)
+    # Stage 3: gaussian requires fast_prec => dtype_2 == f32; preserves (h, w, 1) & dtype, halo=gauss_radius
+    valid_gauss_prec = z3.Implies(fast_prec, dtype_2 == 1)
+    c_3, dtype_3, halo_3 = c_2, dtype_2, gauss_radius
+    # Stage 4: sobel requires 1 channel & float dtype; preserves (h, w, 1) & dtype, halo=1
+    c_4, dtype_4, halo_4 = c_3, dtype_3, z3.IntVal(1)
+    # Stage 5: greater(t) produces boolean mask (h, w, 1), halo=0
+    c_5, dtype_5, halo_5 = c_4, z3.IntVal(3), z3.IntVal(0)
+
+    halo_total = halo_1 + halo_2 + halo_3 + halo_4 + halo_5
+    padded_h = h + 2 * halo_total
+    padded_w = w + 2 * halo_total
+
+    dag_ok = z3.And(
+        c_1 == 3,
+        c_2 == 1, c_3 == 1, c_4 == 1, c_5 == 1,
+        z3.Or(dtype_2 == 1, dtype_2 == 2),
+        z3.Or(dtype_3 == 1, dtype_3 == 2),
+        z3.Or(dtype_4 == 1, dtype_4 == 2),
+        dtype_5 == 3,
+        z3.Implies(dtype_in == 0, z3.And(dtype_2 == 2, z3.Not(fast_prec))),
+        halo_total >= 1,
+        h >= 1, w >= 1,
+        padded_h >= h, padded_w >= w,
+        padded_h >= 3, padded_w >= 3,
+    )
+    check(
+        "schedule.dag_remap_rgb2gray_gaussian_sobel",
+        z3.And(valid_input, valid_gauss_prec, z3.Not(dag_ok)),
+        detail="remap -> rgb2gray -> gaussian -> sobel > t preserves positive extents, float/bool dtypes, precision guard, and halo >= 1",
+    )
+
+    # 2. Fused guided_filter integral-image box variance denominator positivity & output bounds
+    i0, i1, var_raw, eps, i_min, i_max, i_cur, mean_i, p_min, p_max, mean_p = z3.Reals(
+        "i0 i1 var_raw eps i_min i_max i_cur mean_i p_min p_max mean_p"
+    )
+    mean_2 = (i0 + i1) / 2
+    var_2 = (i0 * i0 + i1 * i1) / 2 - mean_2 * mean_2
+    var_clamped = z3.If(var_raw >= 0, var_raw, z3.RealVal(0))
+    denom = var_clamped + eps
+
+    # Self-guided convex output bound (p = I) and constant-guide bound (var_I = 0)
+    a_self = var_clamped / denom
+    q_self = a_self * i_cur + (1 - a_self) * mean_i
+
+    gf_pre = z3.And(
+        eps > 0,
+        i_min <= i_cur, i_cur <= i_max,
+        i_min <= mean_i, mean_i <= i_max,
+        p_min <= mean_p, mean_p <= p_max,
+    )
+    gf_props = z3.And(
+        var_2 >= 0,
+        denom >= eps,
+        denom > 0,
+        0 <= a_self, a_self < 1,
+        i_min <= q_self, q_self <= i_max,
+        # Constant guide patch (var_raw == 0 => a == 0, q == mean_p in [p_min, p_max])
+        z3.Implies(var_raw == 0, z3.And(a_self == 0, p_min <= mean_p, mean_p <= p_max)),
+    )
+    check(
+        "schedule.guided_filter_var_eps_and_bounds",
+        z3.And(gf_pre, z3.Not(gf_props)),
+        detail="guided_filter var + eps >= eps > 0, box variance >= 0, and convex output bounds preserved",
+    )
+
+    # Negative control: eps = 0 on a constant patch yields var + eps = 0.
+    var_mut, eps_mut = z3.Reals("var_mut eps_mut")
+    check(
+        "schedule.mutant.guided_filter_zero_eps",
+        z3.And(var_mut >= 0, eps_mut >= 0, var_mut + eps_mut == 0),
+        negative=True,
+        detail="guided_filter with eps = 0 allows zero variance denominator on constant guide patch",
+        witness=lambda m: f"var={m.eval(var_mut, True)}, eps={m.eval(eps_mut, True)}",
+    )
+
+    passed = bool(rows) and all(r["status"] in ("PROVED", "CAUGHT") for r in rows)
+    return dict(tool="verify_schedule", passed=passed, checks=rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out', required=True, type=Path, help='directory for model, claim and execution evidence')
+    parser.add_argument('--out', type=Path, help='directory for model, claim and execution evidence')
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu',
                         help='CPU compares both placements; CUDA checks a forced, host-inclusive CUDA model')
     parser.add_argument('--kernelverify', type=Path, help='opt in to validation with this KernelVerify executable')
     parser.add_argument('--pairs', type=int, default=0, help='optional number of warmed alternating timing pairs')
+    parser.add_argument('--smt', action='store_true', help='run Z3 SMT checks for DAG composition and guided_filter')
+    parser.add_argument('--json', action='store_true', help='emit JSON output in --smt mode')
     args = parser.parse_args(argv)
+    if args.smt:
+        result = verify_smt()
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            for row in result['checks']:
+                print(f"{row['status']:7} {row['name']}  {row['detail']}")
+        return int(not result['passed'])
+    if args.out is None:
+        parser.error('the following arguments are required: --out')
     try:
-        evidence = verify(**vars(args))
+        evidence = verify(args.out, backend=args.backend, kernelverify=args.kernelverify, pairs=args.pairs)
     except (AssertionError, OSError, RuntimeError, ValueError) as exc:
         parser.exit(1, f'{parser.prog}: {exc}\n')
     print(json.dumps(dict(out=str(args.out), backend=args.backend, bitwise=evidence['bitwise'],

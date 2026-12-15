@@ -1,4 +1,5 @@
 #include "bind_api_feature.hpp"
+#include "slimcv/kmeans.hpp"
 
 namespace slimcv::feature_api {
 namespace {
@@ -80,8 +81,7 @@ object initialize(array a, int modes, object rng, std::string init) {
     }
     if (init != "kmeans" && init != "k-means++")
         throw nb::value_error("invalid Gaussian mixture initialization");
-    auto centers = n.attr("empty")(nb::make_tuple(modes, a.shape(1)));
-    auto indices = n.attr("arange")(rows);
+    auto centers = sb::alloc_c_array<double>({modes, a.shape(1)});
     object closest;
     for (int j = 0; j < modes; ++j) {
         Py_ssize_t idx;
@@ -111,26 +111,28 @@ object initialize(array a, int modes, object rng, std::string init) {
     }
     if (init == "k-means++")
         return resp;
-    object labels;
-    for (int iteration = 0; iteration < 300; ++iteration) {
-        auto distance = n.attr("empty")(shape);
-        for (int k = 0; k < modes; ++k) {
-            auto diff = a - centers[k];
-            distance[nb::make_tuple(all(), k)] = (diff * diff).attr("sum")(1);
-        }
-        auto next = distance.attr("argmin")(1);
-        if (iteration && truth(n.attr("array_equal")(labels, next)))
-            break;
-        labels = next;
-        for (int k = 0; k < modes; ++k) {
-            object members = a[n.attr("equal")(labels, k)];
-            if (nb::len(members))
-                centers[k] = members.attr("mean")(0);
-        }
+    auto labels = sb::alloc_c_array<std::int64_t>({rows});
+    {
+        auto cols = static_cast<std::size_t>(a.shape(1));
+        auto n_samples = static_cast<std::size_t>(rows);
+        auto k = static_cast<std::size_t>(modes);
+        const double* data_ptr = static_cast<const double*>(a.data());
+        double* centers_ptr = centers.mutable_data();
+        std::int64_t* labels_ptr = labels.mutable_data();
+        sb::optional_gil_release release(n_samples * cols >= 4096);
+        slimcv::KMeansOptions km_opts;
+        km_opts.max_iter = 300;
+        km_opts.tol = 0.0;
+        km_opts.stop_on_unchanged_labels = true;
+        slimcv::kmeans_elkan(data_ptr, n_samples, cols, k, centers_ptr, labels_ptr, km_opts);
     }
-    resp.attr("fill")(0);
-    resp[nb::make_tuple(indices, labels)] = nb::float_(1);
-    return resp;
+    auto resp_arr = sb::alloc_c_array<double>({rows, modes});
+    double* resp_ptr = resp_arr.mutable_data();
+    std::fill_n(resp_ptr, static_cast<std::size_t>(rows) * static_cast<std::size_t>(modes), 0.0);
+    const std::int64_t* lbl_ptr = labels.data();
+    for (Py_ssize_t i = 0; i < rows; ++i)
+        resp_ptr[i * modes + lbl_ptr[i]] = 1.0;
+    return resp_arr;
 }
 object learn(object descriptors, int modes, object gm_args) {
     auto n = np();

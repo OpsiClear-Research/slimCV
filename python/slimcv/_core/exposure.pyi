@@ -21,4 +21,8 @@ def is_low_contrast(image: object | None, fraction_threshold: object | None = 0.
 
 def match_histograms(image: object | None, reference: object | None, *, channel_axis: object | None = None) -> numpy.ndarray: ...
 
-__all__: tuple = ('adjust_gamma', 'adjust_log', 'adjust_sigmoid', 'rescale_intensity', 'histogram', 'cumulative_distribution', 'equalize_hist', 'equalize_adapthist', 'is_low_contrast', 'match_histograms')
+def histogram_nd(image: object, bins: object = 16, *, ranges: object | None = None, mask: object | None = None, density: bool = False) -> tuple[numpy.ndarray, list[numpy.ndarray]]: ...
+
+def backproject_histogram(image: object, hist: object, *, ranges: object | None = None, scale: float = 1.0) -> numpy.ndarray: ...
+
+__all__: tuple = ('adjust_gamma', 'adjust_log', 'adjust_sigmoid', 'rescale_intensity', 'histogram', 'cumulative_distribution', 'equalize_hist', 'equalize_adapthist', 'is_low_contrast', 'match_histograms', 'histogram_nd', 'backproject_histogram')

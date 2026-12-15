@@ -22,6 +22,15 @@ namespace slimcv::pipeline::backend::cuda {
         Mode mode; Pixel input, intermediate; int axis, avx, radius, reflect, pair_axes, fast; \
         Pixel source; int rgb, prefix; \
         double smooth[4]; int count, pack; Step steps[16]; \
+    }; \
+    struct RemapParams { \
+        Pixel src_type, map_type, dst_type; \
+        int src_h, src_w, channels, dst_h, dst_w, interp, border; \
+        double cval; \
+    }; \
+    struct BoxIirParams { \
+        Pixel type; int h, w, mode, axis, radius; \
+        double a1, a2, a3, B, M[9]; double sigma; \
     };
 SLIMCV_KERNEL_ABI
 #define SLIMCV_STRINGIFY_IMPL(...) #__VA_ARGS__
@@ -379,6 +388,589 @@ extern "C" __global__ void stencil(const void* src, void* dst, Layout layout, Pa
         const unsigned bits = __ballot_sync(0xffffffffu, x != 0);
         if (!tx && valid) static_cast<unsigned*>(dst)[(top+ty)*columns+bx] = bits;
     } else store(dst, i, layout.pixels, type, x, nan_result);
+}
+)CUDA" R"CUDA(
+__device__ bool isfinite_dev(double x) {
+    return (__double_as_longlong(x) & 0x7ff0000000000000LL) != 0x7ff0000000000000LL;
+}
+__device__ double pos_inf_dev() { return __longlong_as_double(0x7ff0000000000000LL); }
+__device__ double neg_inf_dev() { return __longlong_as_double(0xfff0000000000000ULL); }
+__device__ double qnan_dev() { return __longlong_as_double(0x7ff8000000000000LL); }
+
+__device__ double extend_2d_coord_dev(double c, int length, int border) {
+    if (border == 0) return c;
+    if (length <= 1) return 0.0;
+    const double n = double(length);
+    if (c >= 0.0 && c <= n - 1.0) return c;
+    if (border == 2) return c < 0.0 ? 0.0 : (c > n - 1.0 ? n - 1.0 : c);
+    const double period = 2.0 * n;
+    if (c < 0.0) {
+        if (c < -period) c = fmod(c, period);
+        if (c < -n) return c + period;
+        return (c > -1e-15 ? 1e-15 : -c) - 1.0;
+    }
+    c = fmod(c, period);
+    return (c >= n) ? (period - c - 1.0) : c;
+}
+
+__device__ int map_border_2d_dev(int x, int length, int border) {
+    if (x >= 0 && x < length) return x;
+    if (border == 0) return -1;
+    if (border == 2) return x < 0 ? 0 : length - 1;
+    if (length == 1) return 0;
+    const int period = 2 * length;
+    x %= period;
+    if (x < 0) x += period;
+    return x < length ? x : period - 1 - x;
+}
+
+__device__ void write_remap_dev(void* dst, Pixel type, int idx, double v) {
+    if (type == Pixel::f32) static_cast<float*>(dst)[idx] = float(v);
+    else if (type == Pixel::f64) static_cast<double*>(dst)[idx] = v;
+    else {
+        if (!(v == v) || v <= 0.0) static_cast<unsigned char*>(dst)[idx] = 0;
+        else if (v >= 255.0) static_cast<unsigned char*>(dst)[idx] = 255;
+        else static_cast<unsigned char*>(dst)[idx] = static_cast<unsigned char>(rint(v));
+    }
+}
+
+extern "C" __global__ void remap_2d_kernel(const void* src, const void* map_y, const void* map_x,
+                                            void* dst, RemapParams p) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int dst_pixels = p.dst_h * p.dst_w;
+    if (idx >= dst_pixels) return;
+    const int ch = p.channels;
+    const int row_elems = p.src_w * ch;
+    const double raw_y = p.map_type == Pixel::f64 ? static_cast<const double*>(map_y)[idx]
+                                                  : double(static_cast<const float*>(map_y)[idx]);
+    const double raw_x = p.map_type == Pixel::f64 ? static_cast<const double*>(map_x)[idx]
+                                                  : double(static_cast<const float*>(map_x)[idx]);
+    if (!isfinite_dev(raw_y) || !isfinite_dev(raw_x)) {
+        for (int k = 0; k < ch; ++k) write_remap_dev(dst, p.dst_type, idx * ch + k, p.cval);
+        return;
+    }
+    const double cy = extend_2d_coord_dev(raw_y, p.src_h, p.border);
+    const double cx = extend_2d_coord_dev(raw_x, p.src_w, p.border);
+    if (p.border == 0 && (cy < -1.0 || cy > double(p.src_h) || cx < -1.0 || cx > double(p.src_w))) {
+        for (int k = 0; k < ch; ++k) write_remap_dev(dst, p.dst_type, idx * ch + k, p.cval);
+        return;
+    }
+    if (p.interp == 0) {
+        const int iy = int(floor(cy + 0.5));
+        const int ix = int(floor(cx + 0.5));
+        const int my = map_border_2d_dev(iy, p.src_h, p.border);
+        const int mx = map_border_2d_dev(ix, p.src_w, p.border);
+        if (my < 0 || mx < 0) {
+            for (int k = 0; k < ch; ++k) write_remap_dev(dst, p.dst_type, idx * ch + k, p.cval);
+            return;
+        }
+        const int sbase = my * row_elems + mx * ch;
+        const int dbase = idx * ch;
+        for (int k = 0; k < ch; ++k) write_remap_dev(dst, p.dst_type, dbase + k, load(src, p.src_type, sbase + k));
+        return;
+    }
+    if (p.src_type == Pixel::f32 && p.dst_type == Pixel::f32 && p.map_type == Pixel::f32) {
+        const float yf = static_cast<const float*>(map_y)[idx];
+        const float xf = static_cast<const float*>(map_x)[idx];
+        if (xf >= 0.0f && xf < float(p.src_w - 1) && yf >= 0.0f && yf < float(p.src_h - 1)) {
+            const float fx = floorf(xf), fy = floorf(yf);
+            const float dx = xf - fx, dy = yf - fy;
+            const float omx = 1.0f - dx, omy = 1.0f - dy;
+            const int ix = int(fx), iy = int(fy);
+            const float* s = static_cast<const float*>(src);
+            float* d = static_cast<float*>(dst) + idx * ch;
+            const int b00 = iy * row_elems + ix * ch;
+            for (int k = 0; k < ch; ++k) {
+                const float top = omx * s[b00 + k] + dx * s[b00 + ch + k];
+                const float bot = omx * s[b00 + row_elems + k] + dx * s[b00 + row_elems + ch + k];
+                d[k] = omy * top + dy * bot;
+            }
+            return;
+        }
+    }
+    const double fy = floor(cy), fx = floor(cx);
+    const double dy = cy - fy, dx = cx - fx;
+    const double omy = 1.0 - dy, omx = 1.0 - dx;
+    const int iy = int(fy), ix = int(fx);
+    const int my0 = map_border_2d_dev(iy, p.src_h, p.border);
+    const int my1 = map_border_2d_dev(iy + 1, p.src_h, p.border);
+    const int mx0 = map_border_2d_dev(ix, p.src_w, p.border);
+    const int mx1 = map_border_2d_dev(ix + 1, p.src_w, p.border);
+    for (int k = 0; k < ch; ++k) {
+        const double v00 = (my0 < 0 || mx0 < 0) ? p.cval : load(src, p.src_type, my0 * row_elems + mx0 * ch + k);
+        const double v01 = (my0 < 0 || mx1 < 0) ? p.cval : load(src, p.src_type, my0 * row_elems + mx1 * ch + k);
+        const double v10 = (my1 < 0 || mx0 < 0) ? p.cval : load(src, p.src_type, my1 * row_elems + mx0 * ch + k);
+        const double v11 = (my1 < 0 || mx1 < 0) ? p.cval : load(src, p.src_type, my1 * row_elems + mx1 * ch + k);
+        const double val = omy * (omx * v00 + dx * v01) + dy * (omx * v10 + dx * v11);
+        write_remap_dev(dst, p.dst_type, idx * ch + k, val);
+    }
+}
+
+extern "C" __global__ void box_iir_strip_kernel(const void* src, void* dst, double* scratch, BoxIirParams p) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int n_elem = p.h * p.w;
+    if (p.mode == 0) {
+        if (p.radius <= 0) {
+            if (idx < n_elem) {
+                const double v = load(src, p.type, idx);
+                if (p.type == Pixel::f32) static_cast<float*>(dst)[idx] = float(v);
+                else static_cast<double*>(dst)[idx] = v;
+            }
+            return;
+        }
+        if (p.radius <= 64) {
+            if (idx >= n_elem) return;
+            const int y = idx / p.w, x = idx % p.w;
+            const int len = p.axis == 0 ? p.w : p.h;
+            const int pos = p.axis == 0 ? x : y;
+            const int stride = p.axis == 0 ? 1 : p.w;
+            const int base = p.axis == 0 ? y * p.w : x;
+            const int lo = pos > p.radius ? pos - p.radius : 0;
+            const int hi = pos + p.radius + 1 < len ? pos + p.radius + 1 : len;
+            double sum = 0.0;
+            for (int k = lo; k < hi; ++k) sum += load(src, p.type, base + k * stride);
+            const double val = sum / double(hi - lo);
+            if (p.type == Pixel::f32) static_cast<float*>(dst)[idx] = float(val);
+            else static_cast<double*>(dst)[idx] = val;
+            return;
+        }
+        const int n_lines = p.axis == 0 ? p.h : p.w;
+        const int len = p.axis == 0 ? p.w : p.h;
+        const int stride = p.axis == 0 ? 1 : p.w;
+        const int line_stride = p.axis == 0 ? p.w : 1;
+        if (idx >= n_lines) return;
+        const int base = idx * line_stride;
+        double sum = 0.0;
+        const int init_hi = p.radius + 1 < len ? p.radius + 1 : len;
+        for (int k = 0; k < init_hi; ++k) sum += load(src, p.type, base + k * stride);
+        for (int pos = 0; pos < len; ++pos) {
+            if (pos > 0) {
+                if (pos + p.radius < len) sum += load(src, p.type, base + (pos + p.radius) * stride);
+                if (pos - p.radius - 1 >= 0) sum -= load(src, p.type, base + (pos - p.radius - 1) * stride);
+            }
+            const int lo = pos > p.radius ? pos - p.radius : 0;
+            const int hi = pos + p.radius + 1 < len ? pos + p.radius + 1 : len;
+            const double val = sum / double(hi - lo);
+            if (p.type == Pixel::f32) static_cast<float*>(dst)[base + pos * stride] = float(val);
+            else static_cast<double*>(dst)[base + pos * stride] = val;
+        }
+        return;
+    }
+    // Young-van-Vliet 3rd-order recursive IIR Gaussian along axis (1 thread per line).
+    const int n_lines = p.axis == 0 ? p.h : p.w;
+    const int n = p.axis == 0 ? p.w : p.h;
+    const int stride = p.axis == 0 ? 1 : p.w;
+    const int line_stride = p.axis == 0 ? p.w : 1;
+    if (idx >= n_lines || n == 0) return;
+    const int base = idx * line_stride;
+    if (n == 1) {
+        const double v = load(src, p.type, base);
+        if (p.type == Pixel::f32) static_cast<float*>(dst)[base] = float(v);
+        else static_cast<double*>(dst)[base] = v;
+        return;
+    }
+    double* w = scratch + size_t(idx) * 2 * size_t(n);
+    double* w_right = w + n;
+    const double a1 = p.a1, a2 = p.a2, a3 = p.a3, B = p.B;
+    const bool large_sigma = (3.0 * p.sigma > double(n));
+    double mean_val = 0.0;
+    if (large_sigma) {
+        for (int i = 0; i < n; ++i) mean_val += load(src, p.type, base + i * stride);
+        mean_val /= double(n);
+    }
+    double init_val = large_sigma ? mean_val : load(src, p.type, base + (n - 1) * stride);
+    double ap1 = init_val, ap2 = init_val, ap3 = init_val;
+    double anti0 = 0.0, anti1 = 0.0, anti2 = 0.0;
+    for (int i = n - 1; i >= 0; --i) {
+        const double val = B * load(src, p.type, base + i * stride) + a1 * ap1 + a2 * ap2 + a3 * ap3;
+        if (i == 0) anti0 = val;
+        else if (i == 1) anti1 = val;
+        else if (i == 2) anti2 = val;
+        ap3 = ap2; ap2 = ap1; ap1 = val;
+    }
+    double wm1 = anti0, wm2 = anti1, wm3 = n > 2 ? anti2 : anti1;
+    for (int i = 0; i < n; ++i) {
+        const double val = B * load(src, p.type, base + i * stride) + a1 * wm1 + a2 * wm2 + a3 * wm3;
+        w[i] = val;
+        wm3 = wm2; wm2 = wm1; wm1 = val;
+    }
+    for (int i = 0; i < n; ++i) {
+        const double val = B * load(src, p.type, base + (n - 1 - i) * stride) + a1 * wm1 + a2 * wm2 + a3 * wm3;
+        w_right[i] = val;
+        wm3 = wm2; wm2 = wm1; wm1 = val;
+    }
+    const double u_plus = large_sigma ? mean_val : load(src, p.type, base);
+    const double s0 = w_right[n - 1] - u_plus;
+    const double s1 = w_right[n - 2] - u_plus;
+    const double s2 = (n >= 3 ? w_right[n - 3] : w[n - 1]) - u_plus;
+    double yp1 = p.M[0] * s0 + p.M[1] * s1 + p.M[2] * s2 + u_plus;
+    double yp2 = p.M[3] * s0 + p.M[4] * s1 + p.M[5] * s2 + u_plus;
+    double yp3 = p.M[6] * s0 + p.M[7] * s1 + p.M[8] * s2 + u_plus;
+    for (int i = n - 2; i >= 0; --i) {
+        const double val = B * w_right[i] + a1 * yp1 + a2 * yp2 + a3 * yp3;
+        yp3 = yp2; yp2 = yp1; yp1 = val;
+    }
+    for (int i = n - 1; i >= 0; --i) {
+        const double val = B * w[i] + a1 * yp1 + a2 * yp2 + a3 * yp3;
+        if (p.type == Pixel::f32) static_cast<float*>(dst)[base + i * stride] = float(val);
+        else static_cast<double*>(dst)[base + i * stride] = val;
+        yp3 = yp2; yp2 = yp1; yp1 = val;
+    }
+}
+
+extern "C" __global__ void parabolic_line_kernel(const void* src, void* dst, Pixel type,
+                                                  int outer, int line_len, int inner,
+                                                  double scale, int lower_envelope,
+                                                  long long* v_buf, double* z_buf) {
+    const int line = blockIdx.x * blockDim.x + threadIdx.x;
+    const int num_lines = outer * inner;
+    if (line >= num_lines || line_len <= 0) return;
+    const int base = (line / inner) * (line_len * inner) + (line % inner);
+    const int stride = inner;
+    const auto read_f = [&](int q) -> double {
+        const double val = load(src, type, base + q * stride);
+        return lower_envelope ? val : -val;
+    };
+    const auto write_out = [&](int q, double val) {
+        const double res = lower_envelope ? val : -val;
+        if (type == Pixel::f32) static_cast<float*>(dst)[base + q * stride] = float(res);
+        else static_cast<double*>(dst)[base + q * stride] = res;
+    };
+    bool has_nan = false, has_neginf = false;
+    const double ninf = neg_inf_dev(), pinf = pos_inf_dev();
+    for (int q = 0; q < line_len; ++q) {
+        const double fq = read_f(q);
+        if (fq != fq) { has_nan = true; break; }
+        if (fq == ninf) has_neginf = true;
+    }
+    if (has_nan) {
+        const double qn = qnan_dev();
+        for (int q = 0; q < line_len; ++q) {
+            if (type == Pixel::f32) static_cast<float*>(dst)[base + q * stride] = float(qn);
+            else static_cast<double*>(dst)[base + q * stride] = qn;
+        }
+        return;
+    }
+    if (has_neginf) {
+        for (int q = 0; q < line_len; ++q) write_out(q, ninf);
+        return;
+    }
+    if (scale == 0.0) {
+        double best = pinf;
+        for (int q = 0; q < line_len; ++q) {
+            const double fq = read_f(q);
+            if (fq < best) best = fq;
+        }
+        for (int q = 0; q < line_len; ++q) write_out(q, best);
+        return;
+    }
+    long long* v = v_buf + size_t(line) * size_t(line_len);
+    double* z = z_buf + size_t(line) * size_t(line_len + 1);
+    int k = 0;
+    bool has_hull = false;
+    for (int q = 0; q < line_len; ++q) {
+        const double fq = read_f(q);
+        if (fq == pinf) continue;
+        if (!has_hull) {
+            v[0] = q;
+            z[0] = ninf;
+            z[1] = pinf;
+            has_hull = true;
+            k = 0;
+            continue;
+        }
+        double s = 0.0;
+        while (true) {
+            const long long p = v[k];
+            const double fp = read_f(int(p));
+            const double dp = double(p), dq = double(q);
+            s = 0.5 * ((dq + dp) + (fq - fp) / (scale * (dq - dp)));
+            if (s > z[k] || k == 0) break;
+            --k;
+        }
+        if (s <= z[k]) {
+            v[0] = q;
+            z[0] = ninf;
+            z[1] = pinf;
+        } else {
+            ++k;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = pinf;
+        }
+    }
+    if (!has_hull) {
+        for (int q = 0; q < line_len; ++q) write_out(q, pinf);
+        return;
+    }
+    int idx = 0;
+    for (int q = 0; q < line_len; ++q) {
+        const double dq = double(q);
+        while (z[idx + 1] < dq) ++idx;
+        const int p = int(v[idx]);
+        const double diff = dq - double(p);
+        write_out(q, read_f(p) + scale * diff * diff);
+    }
+}
+)CUDA" R"CUDA(
+__device__ unsigned short sat_add_u16_dev(unsigned short a, unsigned short b) {
+    const unsigned int s = unsigned(a) + unsigned(b);
+    return static_cast<unsigned short>(s > 65535u ? 65535u : s);
+}
+
+extern "C" __global__ void sgm_pass_kernel(const unsigned short* cost, unsigned int* agg,
+                                            int height, int width, int disp_count,
+                                            int dx, int dy, unsigned short p1, unsigned short p2) {
+    extern __shared__ unsigned short smem[];
+    unsigned short* prev = smem;
+    unsigned short* curr = smem + disp_count;
+    unsigned short* red = smem + 2 * disp_count;
+    const int s = int(blockIdx.x);
+    int x0 = 0, y0 = 0;
+    if (dy == 0) {
+        if (s >= height) return;
+        y0 = s;
+        x0 = dx > 0 ? 0 : width - 1;
+    } else if (dx == 0) {
+        if (s >= width) return;
+        x0 = s;
+        y0 = dy > 0 ? 0 : height - 1;
+    } else {
+        if (s >= width + height - 1) return;
+        if (s < width) {
+            x0 = s;
+            y0 = dy > 0 ? 0 : height - 1;
+        } else {
+            x0 = dx > 0 ? 0 : width - 1;
+            y0 = (dy > 0 ? 1 : 0) + (s - width);
+        }
+    }
+    const int sx = dx > 0 ? (width - 1 - x0) : (dx < 0 ? x0 : width);
+    const int sy = dy > 0 ? (height - 1 - y0) : (dy < 0 ? y0 : height);
+    const int len = 1 + (dx == 0 ? sy : dy == 0 ? sx : (sx < sy ? sx : sy));
+    const int tid = int(threadIdx.x);
+    const int bdim = int(blockDim.x);
+
+    {
+        const int pix = y0 * width + x0;
+        const int off = pix * disp_count;
+        for (int d = tid; d < disp_count; d += bdim) {
+            const unsigned short c = cost[off + d];
+            prev[d] = c;
+            agg[off + d] += unsigned(c);
+        }
+    }
+    __syncthreads();
+
+    for (int t = 1; t < len; ++t) {
+        unsigned short local_min = 0xFFFFu;
+        for (int d = tid; d < disp_count; d += bdim) {
+            const unsigned short v = prev[d];
+            if (v < local_min) local_min = v;
+        }
+        red[tid] = local_min;
+        __syncthreads();
+        for (int stride = bdim >> 1; stride > 0; stride >>= 1) {
+            if (tid < stride && red[tid + stride] < red[tid]) red[tid] = red[tid + stride];
+            __syncthreads();
+        }
+        const unsigned short m_prev = red[0];
+        const unsigned short p2_base = sat_add_u16_dev(m_prev, p2);
+        const int x = x0 + t * dx;
+        const int y = y0 + t * dy;
+        const int off = (y * width + x) * disp_count;
+        for (int d = tid; d < disp_count; d += bdim) {
+            const unsigned short c0 = prev[d];
+            const unsigned short cl = d > 0 ? sat_add_u16_dev(prev[d - 1], p1) : 0xFFFFu;
+            const unsigned short cr = d + 1 < disp_count ? sat_add_u16_dev(prev[d + 1], p1) : 0xFFFFu;
+            unsigned short m_step = c0 < p2_base ? c0 : p2_base;
+            if (cl < m_step) m_step = cl;
+            if (cr < m_step) m_step = cr;
+            const unsigned short diff = static_cast<unsigned short>(m_step - m_prev);
+            const unsigned short val = sat_add_u16_dev(cost[off + d], diff);
+            curr[d] = val;
+            agg[off + d] += unsigned(val);
+        }
+        __syncthreads();
+        for (int d = tid; d < disp_count; d += bdim) prev[d] = curr[d];
+        __syncthreads();
+    }
+}
+
+extern "C" __global__ void tiled_knn_l2_popcnt_kernel(
+    const void* queries, int n_queries,
+    const void* database, int n_db,
+    int dim, int k, int metric,
+    long long* out_indices, double* out_distances) {
+    const int tx = int(threadIdx.x);
+    const int ty = int(threadIdx.y);
+    const int qb = int(blockIdx.x) * 16;
+    const int q_idx = qb + ty;
+
+    __shared__ double tile_dist[16][16];
+    __shared__ float sq[16][32];
+    __shared__ float sd[16][32];
+    __shared__ unsigned int hq[16][8];
+    __shared__ unsigned int hd[16][8];
+
+    double best_d[64];
+    long long best_i[64];
+    int count = 0;
+    if (tx == 0 && q_idx < n_queries) {
+        for (int c = 0; c < k; ++c) {
+            best_d[c] = pos_inf_dev();
+            best_i[c] = -1;
+        }
+    }
+
+    const float* qf = static_cast<const float*>(queries);
+    const float* df = static_cast<const float*>(database);
+    const unsigned char* qb_u8 = static_cast<const unsigned char*>(queries);
+    const unsigned char* db_u8 = static_cast<const unsigned char*>(database);
+
+    for (int db_base = 0; db_base < n_db; db_base += 16) {
+        const int bd = n_db - db_base < 16 ? (n_db - db_base) : 16;
+        if (metric == 2) {
+            unsigned int acc = 0;
+            for (int d_base = 0; d_base < dim; d_base += 32) {
+                const int remain = dim - d_base;
+                const int words = remain >= 32 ? 8 : (remain + 3) / 4;
+                if (tx < words) {
+                    unsigned int qword = 0, dword = 0;
+                    const int byte_off = d_base + tx * 4;
+                    if (q_idx < n_queries) {
+                        for (int b = 0; b < 4 && byte_off + b < dim; ++b)
+                            qword |= unsigned(qb_u8[size_t(q_idx) * dim + byte_off + b]) << (b * 8);
+                    }
+                    if (db_base + ty < n_db) {
+                        for (int b = 0; b < 4 && byte_off + b < dim; ++b)
+                            dword |= unsigned(db_u8[size_t(db_base + ty) * dim + byte_off + b]) << (b * 8);
+                    }
+                    hq[ty][tx] = qword;
+                    hd[ty][tx] = dword;
+                }
+                __syncthreads();
+                for (int w = 0; w < words; ++w) acc += __popc(hq[ty][w] ^ hd[tx][w]);
+                __syncthreads();
+            }
+            tile_dist[ty][tx] = double(acc);
+        } else {
+            float acc = 0.0f;
+            for (int d_base = 0; d_base < dim; d_base += 32) {
+                const int chunk = dim - d_base < 32 ? (dim - d_base) : 32;
+                for (int c = tx; c < chunk; c += 16) {
+                    sq[ty][c] = (q_idx < n_queries) ? qf[size_t(q_idx) * dim + d_base + c] : 0.0f;
+                    sd[ty][c] = (db_base + ty < n_db) ? df[size_t(db_base + ty) * dim + d_base + c] : 0.0f;
+                }
+                __syncthreads();
+                for (int c = 0; c < chunk; ++c) {
+                    const float diff = sq[ty][c] - sd[tx][c];
+                    acc += diff * diff;
+                }
+                __syncthreads();
+            }
+            tile_dist[ty][tx] = double(acc);
+        }
+        __syncthreads();
+
+        if (tx == 0 && q_idx < n_queries) {
+            for (int j = 0; j < bd; ++j) {
+                const double d = tile_dist[ty][j];
+                const long long idx = db_base + j;
+                if (count < k) {
+                    int pos = count++;
+                    while (pos > 0 && (d < best_d[pos - 1] || (d == best_d[pos - 1] && idx < best_i[pos - 1]))) {
+                        best_d[pos] = best_d[pos - 1];
+                        best_i[pos] = best_i[pos - 1];
+                        --pos;
+                    }
+                    best_d[pos] = d;
+                    best_i[pos] = idx;
+                } else if (d < best_d[k - 1] || (d == best_d[k - 1] && idx < best_i[k - 1])) {
+                    int pos = k - 1;
+                    while (pos > 0 && (d < best_d[pos - 1] || (d == best_d[pos - 1] && idx < best_i[pos - 1]))) {
+                        best_d[pos] = best_d[pos - 1];
+                        best_i[pos] = best_i[pos - 1];
+                        --pos;
+                    }
+                    best_d[pos] = d;
+                    best_i[pos] = idx;
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    if (tx == 0 && q_idx < n_queries) {
+        const size_t out_off = size_t(q_idx) * size_t(k);
+        for (int c = 0; c < k; ++c) {
+            out_indices[out_off + c] = best_i[c];
+            double dist = best_d[c];
+            if (metric == 0 && best_i[c] >= 0) dist = root(dist > 0.0 ? dist : 0.0);
+            out_distances[out_off + c] = dist;
+        }
+    }
+}
+
+__device__ double gmg_sample_coarse(const void* u_c, Pixel type, int rc, int cc, int hc, int wc, int dirichlet_bc) {
+    if (rc < 0 || rc >= hc || cc < 0 || cc >= wc) {
+        if (dirichlet_bc) return 0.0;
+        const int rr = rc < 0 ? 0 : (rc >= hc ? hc - 1 : rc);
+        const int cr = cc < 0 ? 0 : (cc >= wc ? wc - 1 : cc);
+        return load(u_c, type, rr * wc + cr);
+    }
+    return load(u_c, type, rc * wc + cc);
+}
+
+extern "C" __global__ void gmg_rb_smooth_kernel(
+    void* u_fine, const void* rhs_fine, const void* u_coarse, Pixel type,
+    int h, int w, int hc, int wc,
+    double alpha, double inv_h2, double inv_h2_end_r, double inv_h2_end_c,
+    int dirichlet_bc, int color) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= h * w) return;
+    const int row = idx / w;
+    const int col = idx % w;
+
+    if (color < 0) {
+        const bool r_odd = (row & 1) != 0;
+        const bool c_odd = (col & 1) != 0;
+        const int rc0 = row / 2 - (r_odd ? 0 : 1);
+        const int cc0 = col / 2 - (c_odd ? 0 : 1);
+        double corr = 0.0;
+        if (r_odd && c_odd) {
+            corr = gmg_sample_coarse(u_coarse, type, rc0, cc0, hc, wc, dirichlet_bc);
+        } else if (r_odd && !c_odd) {
+            corr = 0.5 * (gmg_sample_coarse(u_coarse, type, rc0, cc0, hc, wc, dirichlet_bc) +
+                          gmg_sample_coarse(u_coarse, type, rc0, cc0 + 1, hc, wc, dirichlet_bc));
+        } else if (!r_odd && c_odd) {
+            corr = 0.5 * (gmg_sample_coarse(u_coarse, type, rc0, cc0, hc, wc, dirichlet_bc) +
+                          gmg_sample_coarse(u_coarse, type, rc0 + 1, cc0, hc, wc, dirichlet_bc));
+        } else {
+            corr = 0.25 * (gmg_sample_coarse(u_coarse, type, rc0, cc0, hc, wc, dirichlet_bc) +
+                           gmg_sample_coarse(u_coarse, type, rc0, cc0 + 1, hc, wc, dirichlet_bc) +
+                           gmg_sample_coarse(u_coarse, type, rc0 + 1, cc0, hc, wc, dirichlet_bc) +
+                           gmg_sample_coarse(u_coarse, type, rc0 + 1, cc0 + 1, hc, wc, dirichlet_bc));
+        }
+        if (type == Pixel::f32) static_cast<float*>(u_fine)[idx] += float(corr);
+        else static_cast<double*>(u_fine)[idx] += corr;
+        return;
+    }
+
+    if (((row ^ col) & 1) != color) return;
+    double nbr = 0.0;
+    if (row > 0) nbr += load(u_fine, type, idx - w);
+    if (row + 1 < h) nbr += load(u_fine, type, idx + w);
+    if (col > 0) nbr += load(u_fine, type, idx - 1);
+    if (col + 1 < w) nbr += load(u_fine, type, idx + 1);
+    const double r_beg = (row > 0 || dirichlet_bc) ? inv_h2 : 0.0;
+    const double r_end = (row + 1 < h) ? inv_h2 : (dirichlet_bc ? inv_h2_end_r : 0.0);
+    const double c_beg = (col > 0 || dirichlet_bc) ? inv_h2 : 0.0;
+    const double c_end = (col + 1 < w) ? inv_h2 : (dirichlet_bc ? inv_h2_end_c : 0.0);
+    const double diag = alpha + r_beg + r_end + c_beg + c_end;
+    const double val = (load(rhs_fine, type, idx) + inv_h2 * nbr) / diag;
+    if (type == Pixel::f32) static_cast<float*>(u_fine)[idx] = float(val);
+    else static_cast<double*>(u_fine)[idx] = val;
 }
 )CUDA";
 #undef SLIMCV_STRINGIFY

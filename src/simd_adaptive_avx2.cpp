@@ -65,11 +65,20 @@ template<> struct V<double> {
     static R div(R a, R b) { return _mm256_div_pd(a, b); }
     static R mean(const double* p, __m256d divisor) { return div(load(p), divisor); }
 };
-template<int Phase,int K,class M> void network(typename M::R (&values)[9]) {
-    if constexpr(Phase<9) {
-        if constexpr(K<8){const auto a=values[K],b=values[K+1];values[K]=M::low(a,b);values[K+1]=M::high(a,b);network<Phase,K+2,M>(values);}
-        else network<Phase+1,(Phase+1)%2,M>(values);
-    }
+template<class M> inline typename M::R bose_nelson_median9(typename M::R (&v)[9]) {
+    const auto ex=[&](int a,int b){
+        const auto lo=M::low(v[a],v[b]);
+        v[b]=M::high(v[a],v[b]);
+        v[a]=lo;
+    };
+    ex(0,7); ex(1,2); ex(3,5); ex(4,8);
+    ex(0,2); ex(1,5); ex(3,8); ex(4,7);
+    ex(0,3); ex(1,4); ex(2,8); ex(5,7);
+    ex(3,4); ex(5,6);
+    ex(2,5); ex(4,6);
+    ex(2,3); ex(4,5);
+    ex(3,4);
+    return v[4];
 }
 template<int K,class T> void load9(const T* input,std::size_t pitch,typename V<T>::R (&values)[9]) {
     if constexpr(K<9){values[K]=V<T>::load(input+std::size_t(K/3)*pitch+std::size_t(K%3));load9<K+1>(input,pitch,values);}
@@ -77,9 +86,8 @@ template<int K,class T> void load9(const T* input,std::size_t pitch,typename V<T
 template<class T> std::size_t median9(const T* input,T* output,std::size_t count,std::size_t pitch) {
     using M=V<T>;std::size_t x=0;
     for(;x+M::lanes<=count;x+=M::lanes){typename M::R values[9];load9<0>(input+x,pitch,values);
-        // Fixed odd/even sorting network: independent pixels occupy SIMD lanes.
-        network<0,0,M>(values);
-        M::store(output+x,values[4]);
+        // 19-comparator Bose-Nelson median network: independent pixels occupy SIMD lanes.
+        M::store(output+x,bose_nelson_median9<M>(values));
     }return x;
 }
 

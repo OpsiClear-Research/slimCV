@@ -9,6 +9,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -90,8 +91,64 @@ inline const char* operation_name(Op op) {
     case Op::scale: return "scale";
     case Op::add: return "add";
     case Op::clamp: return "clamp";
+    case Op::box_filter: return "box_filter";
+    case Op::iir_gaussian: return "iir_gaussian";
+    case Op::remap: return "remap";
+    case Op::parabolic_envelope: return "parabolic_envelope";
+    case Op::integral: return "integral";
+    case Op::binary_pointwise: return "binary_pointwise";
     }
     throw std::invalid_argument("invalid pipeline transform");
+}
+
+inline OperatorInfo describe_op(Transform op) noexcept {
+    if (!op.valid_precision()) return {};
+    using P = Precision;
+    auto native = [](Family family, double ops, double bytes, std::size_t halo = 0,
+                     P precision = P::preserve, bool inplace = false,
+                     Layout layout = Layout::preserve, bool tileable = true) {
+        return OperatorInfo{family, ops, bytes, tileable, inplace, halo, Effect::pure, layout,
+                            precision, ir::policy(family).schedule};
+    };
+    switch (op.op) {
+    case Op::box_filter: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            !std::isfinite(op.parameter) || op.parameter < 0.0 || op.parameter > 100000.0)
+            return {};
+        const auto r = static_cast<std::size_t>(std::floor(op.parameter));
+        return native(Family::separable, 8.0, 16.0, r, P::normalized, false, Layout::preserve, true);
+    }
+    case Op::iir_gaussian: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            !std::isfinite(op.parameter) || op.parameter < 0.0)
+            return {};
+        return native(Family::separable, 28.0, 16.0, 0, P::normalized, false, Layout::preserve, false);
+    }
+    case Op::remap:
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            (op.aux_dtype != DType::f32 && op.aux_dtype != DType::f64) ||
+            op.aux_order < 0 || op.aux_order > 6)
+            return {};
+        return native(Family::geometric, 22.0, 20.0, 0, P::preserve, false, Layout::resampled, false);
+    case Op::parabolic_envelope: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if (!std::isfinite(op.parameter) || op.parameter < 0.0)
+            return {};
+        return native(Family::separable, 20.0, 16.0, 0, P::preserve, false, Layout::preserve, false);
+    }
+    case Op::integral:
+        return native(Family::separable, 4.0, 16.0, 0, P::f64, false, Layout::preserve, false);
+    case Op::binary_pointwise:
+        return native(Family::pointwise, 2.0, 12.0, 0,
+                      op.aux_dtype == DType::f64 ? P::f64 : P::preserve, true, Layout::preserve, true);
+    default:
+        return describe(op);
+    }
 }
 
 struct Ref {
@@ -352,8 +409,24 @@ struct Region {
                 out << " threshold=" << op.parameter;
             } else if (op.op == Op::scale || op.op == Op::add) {
                 out << " value=" << op.parameter;
+            } else if (op.op == Op::box_filter) {
+                out << " radius=" << op.parameter
+                    << " border=" << (op.border == Border::nearest ? "nearest" : "reflect");
+            } else if (op.op == Op::iir_gaussian) {
+                out << " sigma=" << op.parameter
+                    << " border=" << (op.border == Border::nearest ? "nearest" : "reflect");
+            } else if (op.op == Op::remap) {
+                out << " order=" << op.aux_order
+                    << " border=" << (op.border == Border::nearest ? "nearest" : "reflect")
+                    << " cval=" << op.aux_cval;
+            } else if (op.op == Op::parabolic_envelope) {
+                out << " scale=" << op.parameter;
+            } else if (op.op == Op::binary_pointwise) {
+                const char* bname = op.binary_op == BinaryOp::sub ? "sub" : op.binary_op == BinaryOp::mul ? "mul"
+                    : op.binary_op == BinaryOp::div ? "div" : op.binary_op == BinaryOp::min ? "min" : "max";
+                out << " binary=" << bname;
             }
-            out << " family=" << family_name(describe(op).family) << ']';
+            out << " family=" << family_name(describe_op(op).family) << ']';
             source = ids[i];
         }
         out << " layout=spatial/" << (precision == Precision::f32 ? "f32" : precision == Precision::f64 ? "f64" :
@@ -509,9 +582,14 @@ template<class V> class Plan {
         V value;
         bool folded;
     };
+    struct AuxRecord {
+        Transform transform;
+        V owner;
+    };
     struct Program {
         std::vector<std::size_t> inputs;
         std::vector<Literal> constants;
+        std::vector<AuxRecord> aux_records;
         std::vector<Output> outputs;
         std::vector<Batch> batches;
         std::vector<Release> releases;
@@ -670,7 +748,9 @@ template<class V> class Plan {
             const auto bits = std::bit_cast<std::uint64_t>(op.parameter);
             switch (op.op) {
             case Op::greater: return bits == std::bit_cast<std::uint64_t>(-0.0) ? 0 : bits;
-            case Op::gaussian: case Op::scale: case Op::add: return bits;
+            case Op::gaussian: case Op::scale: case Op::add:
+            case Op::box_filter: case Op::iir_gaussian: case Op::parabolic_envelope: return bits;
+            case Op::remap: return std::bit_cast<std::uint64_t>(op.aux_cval);
             default: return 0;
             }
         }
@@ -708,7 +788,8 @@ template<class V> class Plan {
         }
 
         void rewrite() {
-            using Key = std::tuple<std::size_t, Op, Border, GaussianPrecision, std::uint64_t, std::uint64_t>;
+            using Key = std::tuple<std::size_t, Op, Border, GaussianPrecision, std::uint64_t, std::uint64_t,
+                                   BinaryOp, const void*, const void*, DType, int>;
             std::map<Key, std::size_t> expressions;
             std::size_t barrier = 0;
             for (std::size_t i = 0; i < records.size(); ++i) {
@@ -738,10 +819,11 @@ template<class V> class Plan {
                 const bool local = source >= barrier && records[source].kind == Kind::transform;
                 const auto input = local ? parent.precision : Precision::unknown;
                 const auto& op = node.transform;
-                const auto info = describe(op);
+                const auto info = scheduler::describe_op(op);
                 if (info.effect != Effect::pure ||
                     (op.precision == GaussianPrecision::fast && input == Precision::f64) ||
-                    (input == Precision::boolean && op.op != Op::greater && op.op != Op::invert)) {
+                    (input == Precision::boolean && op.op != Op::greater && op.op != Op::invert &&
+                     op.op != Op::integral && op.op != Op::remap)) {
                     expressions.clear();
                     barrier = i + 1;
                     continue;
@@ -780,9 +862,14 @@ template<class V> class Plan {
                                                   std::bit_cast<std::uint64_t>(1.0);
                     }
                     const bool gaussian = op.op == Op::gaussian;
+                    const bool has_border = gaussian || op.op == Op::box_filter || op.op == Op::iir_gaussian || op.op == Op::remap;
+                    const bool has_aux = op.op == Op::remap || op.op == Op::binary_pointwise;
                     const auto [it, fresh] = expressions.try_emplace(
-                        Key{value.source, op.op, gaussian ? op.border : Border::nearest, op.precision,
-                            parameter, gaussian ? std::bit_cast<std::uint64_t>(op.truncate) : 0}, i);
+                        Key{value.source, op.op, has_border ? op.border : Border::nearest, op.precision,
+                            parameter, gaussian ? std::bit_cast<std::uint64_t>(op.truncate) : 0,
+                            op.op == Op::binary_pointwise ? op.binary_op : BinaryOp::sub,
+                            has_aux ? op.aux_a : nullptr, op.op == Op::remap ? op.aux_b : nullptr,
+                            has_aux ? op.aux_dtype : DType::f64, op.op == Op::remap ? op.aux_order : 1}, i);
                     if (fresh) continue;
                     equivalent = it->second;
                     ++program.cse;
@@ -878,6 +965,10 @@ template<class V> class Plan {
                 if (value.constant) value.location += program.inputs.size();
                 if (node.kind == Kind::input || value.constant || !live(i)) continue;
                 const bool image = node.kind == Kind::transform;
+                if (image) {
+                    if (const auto* aux = std::get_if<V>(&node.metadata))
+                        program.aux_records.push_back({node.transform, *aux});
+                }
                 if (image && bulk && i >= mask_end && previous == value.source && values[previous].uses > 1 &&
                     !values[previous].escapes && records[previous].kind == Kind::transform &&
                     records[previous].transform.op == Op::gaussian && batches.back().steps.size() == 1 &&
@@ -1359,6 +1450,11 @@ public:
 
     template<class Visitor> void visit_constants(Visitor&& visit) const {
         for (const auto& literal : program_->constants) visit(literal.value);
+        for (const auto& aux : program_->aux_records) visit(aux.owner);
+    }
+
+    template<class Visitor> void visit_transform_metadata(Visitor&& visit) const {
+        for (const auto& aux : program_->aux_records) visit(aux.transform, aux.owner);
     }
 };
 
@@ -1495,6 +1591,16 @@ public:
         return append(std::move(record));
     }
 
+    Node transform(Node input, Transform transform, V aux_owner) {
+        if (!chain_) throw std::invalid_argument("pipeline transforms require an image chain executor");
+        scheduler::operation_name(transform.op);
+        if (!transform.valid_precision()) throw std::invalid_argument("invalid Gaussian precision for transform");
+        Record record(Kind::transform, {}, {{check(input)}});
+        record.transform = transform;
+        record.metadata.template emplace<V>(std::move(aux_owner));
+        return append(std::move(record));
+    }
+
     Plan<V> compile(std::vector<Node> outputs) const {
         if (outputs.empty()) throw std::invalid_argument("pipeline requires at least one output");
         return Plan<V>(records_, refs(outputs), chain_, bulk_, policy_, native_);
@@ -1506,7 +1612,8 @@ public:
 
     template<class Visitor> void visit_constants(Visitor&& visit) const {
         for (const auto& node : records_)
-            if (node.kind == Kind::constant) visit(std::get<V>(node.metadata));
+            if (node.kind == Kind::constant || node.kind == Kind::transform)
+                if (const auto* aux = std::get_if<V>(&node.metadata)) visit(*aux);
     }
 };
 

@@ -29,4 +29,14 @@ void fft_r2c_full(const std::vector<std::size_t>& shape, const std::vector<std::
                   const float* input, std::complex<float>* output, bool forward, int workers);
 void fft_r2c_full(const std::vector<std::size_t>& shape, const std::vector<std::size_t>& axes,
                   const double* input, std::complex<double>* output, bool forward, int workers);
+
+void fft_dct(const std::vector<std::size_t>& shape, const std::vector<std::size_t>& axes,
+             int type, bool ortho, bool inverse, const float* input, float* output, int workers);
+void fft_dct(const std::vector<std::size_t>& shape, const std::vector<std::size_t>& axes,
+             int type, bool ortho, bool inverse, const double* input, double* output, int workers);
+void fft_dst(const std::vector<std::size_t>& shape, const std::vector<std::size_t>& axes,
+             int type, bool ortho, bool inverse, const float* input, float* output, int workers);
+void fft_dst(const std::vector<std::size_t>& shape, const std::vector<std::size_t>& axes,
+             int type, bool ortho, bool inverse, const double* input, double* output, int workers);
+std::size_t fft_next_fast_len(std::size_t target, bool real = false);
 }

@@ -1,0 +1,2422 @@
+{
+  "schema_version": 1,
+  "modules": [
+    "calib3d",
+    "fft",
+    "linalg",
+    "optimize",
+    "spatial",
+    "tracking",
+    "vision3d"
+  ],
+  "entries": [
+    {
+      "api": "fft.fftn",
+      "kind": "callable",
+      "signature": "(x, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_fftn_ifftn"
+    },
+    {
+      "api": "fft.ifftn",
+      "kind": "callable",
+      "signature": "(x, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_fftn_ifftn"
+    },
+    {
+      "api": "fft.rfftn",
+      "kind": "callable",
+      "signature": "(x, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_rfftn_irfftn"
+    },
+    {
+      "api": "fft.irfftn",
+      "kind": "callable",
+      "signature": "(x, s=None, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_rfftn_irfftn"
+    },
+    {
+      "api": "fft.dctn",
+      "kind": "callable",
+      "signature": "(x, type=2, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_dctn_dstn_types"
+    },
+    {
+      "api": "fft.idctn",
+      "kind": "callable",
+      "signature": "(x, type=2, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_dctn_dstn_types"
+    },
+    {
+      "api": "fft.dstn",
+      "kind": "callable",
+      "signature": "(x, type=2, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_dctn_dstn_types"
+    },
+    {
+      "api": "fft.idstn",
+      "kind": "callable",
+      "signature": "(x, type=2, axes=None, norm='backward')",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_dctn_dstn_types"
+    },
+    {
+      "api": "fft.next_fast_len",
+      "kind": "callable",
+      "signature": "(target, real=False)",
+      "cpp_header": "include/slimcv/fft.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_next_fast_len"
+    },
+    {
+      "api": "filters.convolve",
+      "kind": "callable",
+      "signature": "(image, weights, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/convolve.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_nd_convolve_correlate"
+    },
+    {
+      "api": "filters.correlate",
+      "kind": "callable",
+      "signature": "(image, weights, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/convolve.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_nd_convolve_correlate"
+    },
+    {
+      "api": "filters.fftconvolve",
+      "kind": "callable",
+      "signature": "(in1, in2, mode='full')",
+      "cpp_header": "include/slimcv/convolve.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_fftconvolve_oaconvolve"
+    },
+    {
+      "api": "filters.oaconvolve",
+      "kind": "callable",
+      "signature": "(in1, in2, mode='full')",
+      "cpp_header": "include/slimcv/convolve.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fft_convolve.py::test_fftconvolve_oaconvolve"
+    },
+    {
+      "api": "morphology.distance_transform_edt",
+      "kind": "callable",
+      "signature": "(input, sampling=None, return_distances=True, return_indices=False, distances=None, indices=None)",
+      "cpp_header": "include/slimcv/distance_transform.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_distance_transform.py::test_distance_transform_edt_parity"
+    },
+    {
+      "api": "morphology.distance_transform_cdt",
+      "kind": "callable",
+      "signature": "(input, metric='cityblock', return_distances=True, return_indices=False, distances=None, indices=None)",
+      "cpp_header": "include/slimcv/distance_transform.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_distance_transform.py::test_distance_transform_cdt_parity"
+    },
+    {
+      "api": "morphology.signed_distance_transform",
+      "kind": "callable",
+      "signature": "(input, sampling=None, dtype=None)",
+      "cpp_header": "include/slimcv/distance_transform.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_distance_transform.py::test_signed_distance_transform_and_parabolic_morphology"
+    },
+    {
+      "api": "morphology.parabolic_erosion",
+      "kind": "callable",
+      "signature": "(image, scale=1.0, sampling=None)",
+      "cpp_header": "include/slimcv/distance_transform.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_distance_transform.py::test_signed_distance_transform_and_parabolic_morphology"
+    },
+    {
+      "api": "morphology.parabolic_dilation",
+      "kind": "callable",
+      "signature": "(image, scale=1.0, sampling=None)",
+      "cpp_header": "include/slimcv/distance_transform.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_distance_transform.py::test_signed_distance_transform_and_parabolic_morphology"
+    },
+    {
+      "api": "restoration.rolling_ball_parabolic",
+      "kind": "callable",
+      "signature": "(image, *, radius=100, nansafe=True, num_threads=None)",
+      "cpp_header": "include/slimcv/rolling_ball.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_distance_transform.py::test_rolling_ball_parabolic_accuracy_and_radius_invariance"
+    },
+    {
+      "api": "restoration.rolling_ball_fast",
+      "kind": "callable",
+      "signature": "(image, *, radius=100, shrink_factor=None, nansafe=True, num_threads=None)",
+      "cpp_header": "include/slimcv/rolling_ball.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_distance_transform.py::test_rolling_ball_fast_and_avx2_wide_rows"
+    },
+    {
+      "api": "transform.windowed_resample",
+      "kind": "callable",
+      "signature": "(image, output_shape, method='lanczos', *, reducing_gap=0.0, premultiply_alpha=True, crop=None)",
+      "cpp_header": "include/slimcv/windowed_resample.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_windowed_resample_lanczos_antialiasing"
+    },
+    {
+      "api": "transform.spline_filter",
+      "kind": "callable",
+      "signature": "(image, order=3, output=None, mode='mirror')",
+      "cpp_header": "include/slimcv/spline_filter.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_spline_filter_scipy_parity"
+    },
+    {
+      "api": "filters.uniform_filter",
+      "kind": "callable",
+      "signature": "(image, size=3, output=None, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/uniform_filter.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_uniform_filter_scipy_parity"
+    },
+    {
+      "api": "color.apply_lut_3d",
+      "kind": "callable",
+      "signature": "(image, lut)",
+      "cpp_header": "include/slimcv/pixel_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_apply_lut_3d_identity_and_swap"
+    },
+    {
+      "api": "util.alpha_composite",
+      "kind": "callable",
+      "signature": "(dst, src)",
+      "cpp_header": "include/slimcv/pixel_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_alpha_composite_porter_duff"
+    },
+    {
+      "api": "util.orient_2d",
+      "kind": "callable",
+      "signature": "(image, op)",
+      "cpp_header": "include/slimcv/image_layout_stats.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_orient_2d_all_d4_ops"
+    },
+    {
+      "api": "util.band_stats",
+      "kind": "callable",
+      "signature": "(image, mask=None, *, channel_axis=None)",
+      "cpp_header": "include/slimcv/image_layout_stats.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_band_stats_welford_and_mask"
+    },
+    {
+      "api": "morphology.morphological_gradient",
+      "kind": "callable",
+      "signature": "(image, footprint=None, out=None, *, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/morphology.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_morphological_gradient_identity"
+    },
+    {
+      "api": "morphology.binary_fill_holes",
+      "kind": "callable",
+      "signature": "(image, structure=None, output=None)",
+      "cpp_header": "include/slimcv/reconstruction.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_binary_fill_holes_scipy_parity"
+    },
+    {
+      "api": "morphology.impose_minima",
+      "kind": "callable",
+      "signature": "(image, markers, footprint=None)",
+      "cpp_header": "include/slimcv/reconstruction.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_impose_minima_regional_minima_invariant"
+    },
+    {
+      "api": "morphology.opening_by_reconstruction",
+      "kind": "callable",
+      "signature": "(image, footprint=None, *, mode='reflect', cval=0.0, reconstruction_footprint=None)",
+      "cpp_header": "include/slimcv/reconstruction.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_opening_and_closing_by_reconstruction_invariants"
+    },
+    {
+      "api": "morphology.closing_by_reconstruction",
+      "kind": "callable",
+      "signature": "(image, footprint=None, *, mode='reflect', cval=0.0, reconstruction_footprint=None)",
+      "cpp_header": "include/slimcv/reconstruction.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_opening_and_closing_by_reconstruction_invariants"
+    },
+    {
+      "api": "morphology.h_dome",
+      "kind": "callable",
+      "signature": "(image, h, footprint=None)",
+      "cpp_header": "include/slimcv/reconstruction.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_exposed_primitives.py::test_h_dome_analytical_properties"
+    },
+    {
+      "api": "feature.match_template_metric",
+      "kind": "callable",
+      "signature": "(image, template, metric='ccoeff_normed', mask=None, pad_input=False, mode='constant', constant_values=0)",
+      "cpp_header": "include/slimcv/feature_descriptors.hpp",
+      "wasm_supported": false,
+      "test": "tests/test_phase_a_fixes.py::test_match_template_metric_all_modes_and_mask"
+    },
+    {
+      "api": "linalg.solve",
+      "kind": "callable",
+      "signature": "(a, b)",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_solve_and_inv"
+    },
+    {
+      "api": "linalg.inv",
+      "kind": "callable",
+      "signature": "(a)",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_solve_and_inv"
+    },
+    {
+      "api": "linalg.pinv",
+      "kind": "callable",
+      "signature": "(a, rcond=None)",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_svd_pinv_lstsq"
+    },
+    {
+      "api": "linalg.lu",
+      "kind": "callable",
+      "signature": "(a)",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_lu_parity"
+    },
+    {
+      "api": "linalg.cholesky",
+      "kind": "callable",
+      "signature": "(a, upper=False)",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_cholesky_parity"
+    },
+    {
+      "api": "linalg.qr",
+      "kind": "callable",
+      "signature": "(a, mode='reduced')",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_qr_parity"
+    },
+    {
+      "api": "linalg.svd",
+      "kind": "callable",
+      "signature": "(a, full_matrices=True)",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_svd_pinv_lstsq"
+    },
+    {
+      "api": "linalg.eigh",
+      "kind": "callable",
+      "signature": "(a, UPLO='L')",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_eigh_parity"
+    },
+    {
+      "api": "linalg.lstsq",
+      "kind": "callable",
+      "signature": "(a, b, rcond=None)",
+      "cpp_header": "include/slimcv/linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_svd_pinv_lstsq"
+    },
+    {
+      "api": "linalg.so3_exp",
+      "kind": "callable",
+      "signature": "(w)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_so3_se3_roundtrips"
+    },
+    {
+      "api": "linalg.so3_log",
+      "kind": "callable",
+      "signature": "(R)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_so3_se3_roundtrips"
+    },
+    {
+      "api": "linalg.so3_left_jacobian",
+      "kind": "callable",
+      "signature": "(w)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_so3_se3_roundtrips"
+    },
+    {
+      "api": "linalg.se3_exp",
+      "kind": "callable",
+      "signature": "(xi)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_so3_se3_roundtrips"
+    },
+    {
+      "api": "linalg.se3_log",
+      "kind": "callable",
+      "signature": "(T)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_so3_se3_roundtrips"
+    },
+    {
+      "api": "linalg.se3_inverse",
+      "kind": "callable",
+      "signature": "(T)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_so3_se3_roundtrips"
+    },
+    {
+      "api": "linalg.se3_compose",
+      "kind": "callable",
+      "signature": "(A, B)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_so3_se3_roundtrips"
+    },
+    {
+      "api": "linalg.quat_to_rot",
+      "kind": "callable",
+      "signature": "(q)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_quaternions_and_slerp"
+    },
+    {
+      "api": "linalg.rot_to_quat",
+      "kind": "callable",
+      "signature": "(R)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_quaternions_and_slerp"
+    },
+    {
+      "api": "linalg.quat_slerp",
+      "kind": "callable",
+      "signature": "(q0, q1, t)",
+      "cpp_header": "include/slimcv/lie.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_linalg_lie.py::test_quaternions_and_slerp"
+    },
+    {
+      "api": "linalg.sparse_solve",
+      "kind": "callable",
+      "signature": "(rows, cols, row_ptr_or_coo_i, col_idx, data, b, *, solver='pcg', precond='amg', tol=1e-10, max_iter=1000)",
+      "cpp_header": "include/slimcv/sparse_linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_sparse_linalg.py::test_sparse_solve_pcg_preconditioners"
+    },
+    {
+      "api": "linalg.sparse_cholesky_solve",
+      "kind": "callable",
+      "signature": "(n, indptr, indices, data, b, *, use_amd=True)",
+      "cpp_header": "include/slimcv/sparse_linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_sparse_linalg.py::test_sparse_cholesky_and_amd_vs_spsolve"
+    },
+    {
+      "api": "linalg.poisson_solve_2d",
+      "kind": "callable",
+      "signature": "(rhs, *, screened_alpha=0.0, boundary='dirichlet')",
+      "cpp_header": "include/slimcv/sparse_linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_sparse_linalg.py::test_poisson_solve_2d_dirichlet"
+    },
+    {
+      "api": "linalg.poisson_solve_3d",
+      "kind": "callable",
+      "signature": "(rhs, *, screened_alpha=0.0)",
+      "cpp_header": "include/slimcv/sparse_linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_sparse_linalg.py::test_poisson_solve_3d"
+    },
+    {
+      "api": "linalg.amd_order",
+      "kind": "callable",
+      "signature": "(n, indptr, indices)",
+      "cpp_header": "include/slimcv/sparse_linalg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_sparse_linalg.py::test_sparse_cholesky_and_amd_vs_spsolve"
+    },
+    {
+      "api": "transform.map_coordinates",
+      "kind": "callable",
+      "signature": "(input, coordinates, output=None, order=3, mode='constant', cval=0.0, prefilter=True)",
+      "cpp_header": "include/slimcv/remap.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_remap.py::test_map_coordinates_scipy_parity"
+    },
+    {
+      "api": "transform.remap",
+      "kind": "callable",
+      "signature": "(image, map_y, map_x, order=1, mode='constant', cval=0.0, prefilter=True)",
+      "cpp_header": "include/slimcv/remap.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_remap.py::test_remap_2d_hwc_and_gray"
+    },
+    {
+      "api": "spatial.KDTree",
+      "kind": "class",
+      "signature": "(data, metric='l2', leaf_size=16)",
+      "cpp_header": "include/slimcv/spatial_index.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_spatial_index.py::test_kdtree_exact_parity"
+    },
+    {
+      "api": "spatial.MultiIndexHash",
+      "kind": "class",
+      "signature": "(data, num_substrings=0)",
+      "cpp_header": "include/slimcv/spatial_index.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_spatial_index.py::test_knn_and_mih_hamming_parity"
+    },
+    {
+      "api": "spatial.HNSWIndex",
+      "kind": "class",
+      "signature": "(dim, metric='l2', M=16, ef_construction=200, ef_search=64, seed=42)",
+      "cpp_header": "include/slimcv/spatial_index.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_spatial_index.py::test_hnsw_recall_and_incremental"
+    },
+    {
+      "api": "spatial.knn_match",
+      "kind": "callable",
+      "signature": "(queries, database, k=1, metric='l2')",
+      "cpp_header": "include/slimcv/spatial_index.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_spatial_index.py::test_knn_match_float_parity"
+    },
+    {
+      "api": "spatial.radius_match",
+      "kind": "callable",
+      "signature": "(queries, database, radius, metric='l2')",
+      "cpp_header": "include/slimcv/spatial_index.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_spatial_index.py::test_kdtree_exact_parity"
+    },
+    {
+      "api": "spatial.ratio_filter_matches",
+      "kind": "callable",
+      "signature": "(indices, distances, ratio=0.75)",
+      "cpp_header": "include/slimcv/spatial_index.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_spatial_index.py::test_ratio_filter_and_thread_determinism_and_edges"
+    },
+    {
+      "api": "measure.usac_homography",
+      "kind": "callable",
+      "signature": "(src, dst, threshold=3.0, confidence=0.99, max_iterations=5000, method='magsac++', sampler='prosac', seed=42)",
+      "cpp_header": "include/slimcv/usac.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_usac.py::test_usac_homography_clean_and_outliers"
+    },
+    {
+      "api": "measure.usac_fundamental",
+      "kind": "callable",
+      "signature": "(src, dst, threshold=3.0, confidence=0.99, max_iterations=5000, method='magsac++', sampler='prosac', seed=42)",
+      "cpp_header": "include/slimcv/usac.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_usac.py::test_usac_fundamental_clean_and_outliers"
+    },
+    {
+      "api": "measure.usac_essential",
+      "kind": "callable",
+      "signature": "(pts1, pts2, threshold=3.0, confidence=0.99, max_iterations=5000, method='magsac++', sampler='prosac', seed=42)",
+      "cpp_header": "include/slimcv/usac.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_usac.py::test_usac_essential_clean_and_outliers"
+    },
+    {
+      "api": "measure.usac_affine",
+      "kind": "callable",
+      "signature": "(src, dst, threshold=3.0, confidence=0.99, max_iterations=5000, method='magsac++', sampler='prosac', seed=42)",
+      "cpp_header": "include/slimcv/usac.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_usac.py::test_usac_affine_plane_line_and_determinism"
+    },
+    {
+      "api": "measure.usac_plane",
+      "kind": "callable",
+      "signature": "(pts, threshold=3.0, confidence=0.99, max_iterations=5000, method='magsac++', sampler='prosac', seed=42)",
+      "cpp_header": "include/slimcv/usac.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_usac.py::test_usac_affine_plane_line_and_determinism"
+    },
+    {
+      "api": "measure.usac_line",
+      "kind": "callable",
+      "signature": "(pts, threshold=3.0, confidence=0.99, max_iterations=5000, method='magsac++', sampler='prosac', seed=42)",
+      "cpp_header": "include/slimcv/usac.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_usac.py::test_usac_affine_plane_line_and_determinism"
+    },
+    {
+      "api": "filters.gaussian_iir",
+      "kind": "callable",
+      "signature": "(image, sigma=1.0, order=0, method='young_van_vliet', *, channel_axis=None, out=None)",
+      "cpp_header": "include/slimcv/fast_filters.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fast_filters.py::test_gaussian_iir_yvv_accuracy"
+    },
+    {
+      "api": "filters.guided_filter",
+      "kind": "callable",
+      "signature": "(guide, src, radius=4, eps=0.01, *, subsample=1)",
+      "cpp_header": "include/slimcv/fast_filters.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fast_filters.py::test_guided_filter_1ch_3ch_and_fast_subsample"
+    },
+    {
+      "api": "filters.bilateral_grid",
+      "kind": "callable",
+      "signature": "(image, sigma_spatial=4.0, sigma_range=0.1)",
+      "cpp_header": "include/slimcv/fast_filters.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fast_filters.py::test_bilateral_grid_and_permutohedral_vs_exact_bilateral"
+    },
+    {
+      "api": "filters.permutohedral_filter",
+      "kind": "callable",
+      "signature": "(features, values, spatial_std=1.0)",
+      "cpp_header": "include/slimcv/fast_filters.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_fast_filters.py::test_permutohedral_5d_xy_rgb_joint_bilateral"
+    },
+    {
+      "api": "optimize.OptimizeResult",
+      "kind": "class",
+      "signature": "(x, cost, grad_norm, iterations, nfev, converged)",
+      "cpp_header": "include/slimcv/optimize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_optimize.py::test_least_squares_rosenbrock"
+    },
+    {
+      "api": "optimize.BundleAdjustResult",
+      "kind": "class",
+      "signature": "(cam_poses, points_3d, initial_rmse, final_rmse, cost, iterations, converged)",
+      "cpp_header": "include/slimcv/optimize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_optimize.py::test_schur_bundle_adjustment_10_cams_200_pts"
+    },
+    {
+      "api": "optimize.least_squares",
+      "kind": "callable",
+      "signature": "(fun, x0, jac=None, bounds=None, loss='linear', f_scale=1.0, ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=200)",
+      "cpp_header": "include/slimcv/optimize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_optimize.py::test_least_squares_rosenbrock"
+    },
+    {
+      "api": "optimize.minimize_lbfgs",
+      "kind": "callable",
+      "signature": "(fun_and_grad, x0, bounds=None, m=10, gtol=1e-08, max_iter=200, jac=True, ftol=1e-12)",
+      "cpp_header": "include/slimcv/optimize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_optimize.py::test_minimize_lbfgs_rosenbrock"
+    },
+    {
+      "api": "optimize.schur_bundle_adjust",
+      "kind": "callable",
+      "signature": "(cam_poses, points_3d, obs_cam_idx, obs_pt_idx, obs_uv, intrinsics, *, fixed_cams=1, loss='huber', f_scale=1.0, max_iters=50)",
+      "cpp_header": "include/slimcv/optimize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_optimize.py::test_schur_bundle_adjustment_10_cams_200_pts"
+    },
+    {
+      "api": "graph.maxflow_grid",
+      "kind": "callable",
+      "signature": "(source_caps, sink_caps, right_caps, down_caps, *, diag1_caps=None, diag2_caps=None)",
+      "cpp_header": "include/slimcv/maxflow.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_maxflow_eikonal.py::test_maxflow_grid_segmentation_and_compact_edges"
+    },
+    {
+      "api": "graph.maxflow_graph",
+      "kind": "callable",
+      "signature": "(n_nodes, t_source, t_sink, edge_u, edge_v, edge_cap_uv, edge_cap_vu=None, *, method='bk')",
+      "cpp_header": "include/slimcv/maxflow.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_maxflow_eikonal.py::test_maxflow_graph_analytical_clrs"
+    },
+    {
+      "api": "graph.fast_marching",
+      "kind": "callable",
+      "signature": "(speed, seeds, *, seed_values=None, spacing=None)",
+      "cpp_header": "include/slimcv/eikonal.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_maxflow_eikonal.py::test_eikonal_circle_distance_and_coordinates"
+    },
+    {
+      "api": "graph.fast_sweeping",
+      "kind": "callable",
+      "signature": "(speed, seeds, *, seed_values=None, spacing=None, tol=1e-09, max_iters=50)",
+      "cpp_header": "include/slimcv/eikonal.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_maxflow_eikonal.py::test_eikonal_circle_distance_and_coordinates"
+    },
+    {
+      "api": "calib3d.CalibrateResult",
+      "kind": "class",
+      "signature": "(rms, camera_matrix, dist_coeffs, rvecs, tvecs, converged)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_calibrate_camera_pinhole_and_fisheye"
+    },
+    {
+      "api": "calib3d.project_points",
+      "kind": "callable",
+      "signature": "(points_3d, rvec, tvec, K, dist_coeffs=None, *, model='pinhole', return_jacobian=False)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_project_points_and_jacobian"
+    },
+    {
+      "api": "calib3d.undistort_points",
+      "kind": "callable",
+      "signature": "(points, K, dist_coeffs=None, *, R=None, P=None, model='pinhole', max_iters=15, tol=1e-12)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_undistort_points_roundtrip"
+    },
+    {
+      "api": "calib3d.init_undistort_rectify_map",
+      "kind": "callable",
+      "signature": "(K, dist_coeffs, R, P, image_shape, *, model='pinhole', dtype='float32')",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_init_undistort_rectify_map_and_undistort_image"
+    },
+    {
+      "api": "calib3d.undistort_image",
+      "kind": "callable",
+      "signature": "(image, K, dist_coeffs=None, *, new_K=None, model='pinhole', order='linear', mode='constant', cval=0.0, prefilter=True)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_init_undistort_rectify_map_and_undistort_image"
+    },
+    {
+      "api": "calib3d.calibrate_camera",
+      "kind": "callable",
+      "signature": "(object_points, image_points, image_shape=None, *, model='pinhole', n_dist=4, fix_skew=True, max_iters=100)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_calibrate_camera_pinhole_and_fisheye"
+    },
+    {
+      "api": "calib3d.find_essential_matrix_5pt",
+      "kind": "callable",
+      "signature": "(pts1, pts2, K1=None, K2=None, *, threshold=None, confidence=0.99, max_iterations=1000, method='magsac++', sampler='prosac', seed=42, return_all_candidates=False)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_find_essential_matrix_5pt_and_recover_pose"
+    },
+    {
+      "api": "calib3d.find_fundamental_matrix_7pt",
+      "kind": "callable",
+      "signature": "(pts1, pts2, *, threshold=1.0, confidence=0.99, max_iterations=2000, method='magsac++', sampler='prosac', seed=42, return_all_candidates=False)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_find_fundamental_matrix_7pt"
+    },
+    {
+      "api": "calib3d.recover_pose",
+      "kind": "callable",
+      "signature": "(E, pts1, pts2, K1=None, K2=None, *, mask=None, distance_thresh=50.0)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_find_essential_matrix_5pt_and_recover_pose"
+    },
+    {
+      "api": "calib3d.solve_pnp_p3p",
+      "kind": "callable",
+      "signature": "(object_points, image_points, K, dist_coeffs=None, *, model='pinhole', use_ransac=True, threshold=3.0, confidence=0.99, max_iterations=1000, method='magsac++', sampler='prosac', seed=42, return_all_candidates=False)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_solve_pnp_p3p_and_sqpnp"
+    },
+    {
+      "api": "calib3d.solve_pnp_sqpnp",
+      "kind": "callable",
+      "signature": "(object_points, image_points, K, dist_coeffs=None, *, model='pinhole', weights=None)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_solve_pnp_p3p_and_sqpnp"
+    },
+    {
+      "api": "calib3d.triangulate_points",
+      "kind": "callable",
+      "signature": "(P1, P2, pts1, pts2)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_triangulate_points_lindstrom_and_nview"
+    },
+    {
+      "api": "calib3d.triangulate_points_nview",
+      "kind": "callable",
+      "signature": "(Ps, points, weights=None)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_triangulate_points_lindstrom_and_nview"
+    },
+    {
+      "api": "calib3d.so3_exp",
+      "kind": "callable",
+      "signature": "(w)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_calib3d_lie_reexports"
+    },
+    {
+      "api": "calib3d.so3_log",
+      "kind": "callable",
+      "signature": "(R)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_calib3d_lie_reexports"
+    },
+    {
+      "api": "calib3d.se3_exp",
+      "kind": "callable",
+      "signature": "(xi)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_calib3d_lie_reexports"
+    },
+    {
+      "api": "calib3d.se3_log",
+      "kind": "callable",
+      "signature": "(T)",
+      "cpp_header": "include/slimcv/calib3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d.py::test_calib3d_lie_reexports"
+    },
+    {
+      "api": "calib3d.stereo_rectify",
+      "kind": "callable",
+      "signature": "(K1, dist1, K2, dist2, image_size, R, t, flags=1, alpha=-1.0)",
+      "cpp_header": "include/slimcv/stereo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_stereo.py::test_stereo_rectify_bouguet_epipolar_and_reproject"
+    },
+    {
+      "api": "calib3d.stereo_rectify_uncalibrated",
+      "kind": "callable",
+      "signature": "(points1, points2, F, image_size, threshold=5.0)",
+      "cpp_header": "include/slimcv/stereo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_stereo.py::test_stereo_rectify_uncalibrated_hartley"
+    },
+    {
+      "api": "calib3d.stereo_bm",
+      "kind": "callable",
+      "signature": "(left, right, num_disparities=64, block_size=11, min_disparity=0, uniqueness_ratio=15, speckle_window_size=100, speckle_range=2, prefilter_cap=31)",
+      "cpp_header": "include/slimcv/stereo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_stereo.py::test_stereo_bm_and_wls_filter"
+    },
+    {
+      "api": "calib3d.stereo_sgm",
+      "kind": "callable",
+      "signature": "(left, right, min_disparity=0, num_disparities=64, P1=10, P2=120, census_radius=2, mode='sgm_8path', uniqueness_ratio=10, disp12_max_diff=1, speckle_window_size=100, speckle_range=2)",
+      "cpp_header": "include/slimcv/stereo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_stereo.py::test_stereo_sgm_slanted_plane_and_reproject_3d"
+    },
+    {
+      "api": "calib3d.filter_disparity_wls",
+      "kind": "callable",
+      "signature": "(disparity, guide, lambda_reg=8000.0, sigma_color=1.5, min_disparity=0)",
+      "cpp_header": "include/slimcv/stereo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_stereo.py::test_stereo_bm_and_wls_filter"
+    },
+    {
+      "api": "calib3d.reproject_image_to_3d",
+      "kind": "callable",
+      "signature": "(disparity, Q, handle_missing_values=False, min_disparity=0)",
+      "cpp_header": "include/slimcv/stereo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_stereo.py::test_stereo_sgm_slanted_plane_and_reproject_3d"
+    },
+    {
+      "api": "registration.optical_flow_pyrlk",
+      "kind": "callable",
+      "signature": "(prev_img, next_img, prev_pts, next_pts=None, *, win_size=(21, 21), max_level=3, max_iters=30, eps=0.01, min_eig_threshold=1e-4, fb_threshold=None)",
+      "cpp_header": "include/slimcv/optical_flow_fast.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_optical_flow_fast.py::test_pyrlk_shift"
+    },
+    {
+      "api": "registration.optical_flow_dis",
+      "kind": "callable",
+      "signature": "(prev_img, next_img, *, preset='fast', finest_scale=None, patch_size=8, patch_stride=None, grad_descent_iters=16, variational_refinement_iters=5, alpha=20.0, delta=5.0, gamma=10.0)",
+      "cpp_header": "include/slimcv/optical_flow_fast.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_optical_flow_fast.py::test_dis_shift_presets"
+    },
+    {
+      "api": "registration.find_transform_ecc",
+      "kind": "callable",
+      "signature": "(template_image, input_image, warp_matrix=None, motion_type='affine', max_iters=50, eps=1e-6, gauss_filt_size=5)",
+      "cpp_header": "include/slimcv/ecc.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_ecc_and_fourier_mellin"
+    },
+    {
+      "api": "registration.fourier_mellin",
+      "kind": "callable",
+      "signature": "(ref, mov)",
+      "cpp_header": "include/slimcv/ecc.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_ecc_and_fourier_mellin"
+    },
+    {
+      "api": "tracking.KalmanFilter",
+      "kind": "class",
+      "signature": "(dim_x, dim_z)",
+      "cpp_header": "include/slimcv/tracking.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tracking.py::test_kalman_filter_riccati_and_views"
+    },
+    {
+      "api": "tracking.ExtendedKalmanFilter",
+      "kind": "class",
+      "signature": "(dim_x, dim_z)",
+      "cpp_header": "include/slimcv/tracking.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tracking.py::test_extended_kalman_filter_arrays_and_callbacks"
+    },
+    {
+      "api": "tracking.UnscentedKalmanFilter",
+      "kind": "class",
+      "signature": "(dim_x, dim_z, alpha=1e-3, beta=2.0, kappa=0.0)",
+      "cpp_header": "include/slimcv/tracking.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tracking.py::test_unscented_kalman_filter_linear_parity_and_nonlinear"
+    },
+    {
+      "api": "tracking.BackgroundSubtractorMOG2",
+      "kind": "class",
+      "signature": "(history=500, var_threshold=16.0, detect_shadows=True)",
+      "cpp_header": "include/slimcv/tracking.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tracking.py::test_background_subtractors_mog2_and_knn"
+    },
+    {
+      "api": "tracking.BackgroundSubtractorKNN",
+      "kind": "class",
+      "signature": "(history=500, dist2_threshold=400.0, detect_shadows=True, n_samples=20, knn_samples=2)",
+      "cpp_header": "include/slimcv/tracking.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tracking.py::test_background_subtractors_mog2_and_knn"
+    },
+    {
+      "api": "spatial.linear_sum_assignment",
+      "kind": "callable",
+      "signature": "(cost_matrix, maximize=False)",
+      "cpp_header": "include/slimcv/tracking.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tracking.py::test_linear_sum_assignment_scipy_parity"
+    },
+    {
+      "api": "feature.fast_detect",
+      "kind": "callable",
+      "signature": "(image, threshold=10.0, nonmax_suppression=True, n=9)",
+      "cpp_header": "include/slimcv/agast.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_features_modern.py::test_fast_detect_basic_and_nms"
+    },
+    {
+      "api": "feature.agast_detect",
+      "kind": "callable",
+      "signature": "(image, threshold=10.0, nonmax_suppression=True, type='agast_7_12d')",
+      "cpp_header": "include/slimcv/agast.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_features_modern.py::test_agast_detect_types"
+    },
+    {
+      "api": "feature.akaze_detect_and_compute",
+      "kind": "callable",
+      "signature": "(image, *, threshold=0.001, n_octaves=4, n_sublevels=4, diffusivity='pm_g2', descriptor_size=0, descriptor_channels=3)",
+      "cpp_header": "include/slimcv/akaze.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_features_modern.py::test_akaze_diffusivities_and_shapes"
+    },
+    {
+      "api": "feature.detect_line_segments",
+      "kind": "callable",
+      "signature": "(image, *, scale=0.8, sigma_scale=0.6, quant=2.0, ang_th=22.5, log_eps=0.0, density_th=0.7)",
+      "cpp_header": "include/slimcv/lsd.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_fiducials.py::test_detect_line_segments_uint8_and_float"
+    },
+    {
+      "api": "feature.hough_circles_gradient",
+      "kind": "callable",
+      "signature": "(image, dp=1.0, min_dist=20.0, param1=100.0, param2=0.85, min_radius=5, max_radius=0)",
+      "cpp_header": "include/slimcv/geometry_detectors.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_fiducials.py::test_hough_circles_gradient"
+    },
+    {
+      "api": "feature.detect_ellipses",
+      "kind": "callable",
+      "signature": "(image, *, edge_threshold=30.0, min_major_axis=8.0, score_threshold=0.6)",
+      "cpp_header": "include/slimcv/geometry_detectors.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_fiducials.py::test_detect_ellipses"
+    },
+    {
+      "api": "feature.corner_subpix_iter",
+      "kind": "callable",
+      "signature": "(image, corners, win_size=(5, 5), zero_zone=(-1, -1), max_iters=30, eps=1e-4)",
+      "cpp_header": "include/slimcv/geometry_detectors.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_fiducials.py::test_corner_subpix_iter"
+    },
+    {
+      "api": "feature.detect_chessboard_sb",
+      "kind": "callable",
+      "signature": "(image, pattern_size, *, normalize=True)",
+      "cpp_header": "include/slimcv/fiducials.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_fiducials.py::test_detect_chessboard_sb"
+    },
+    {
+      "api": "feature.detect_apriltag",
+      "kind": "callable",
+      "signature": "(image, family='tag36h11')",
+      "cpp_header": "include/slimcv/fiducials.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_fiducials.py::test_detect_apriltag"
+    },
+    {
+      "api": "feature.detect_aruco",
+      "kind": "callable",
+      "signature": "(image, dictionary='dict_4x4_50')",
+      "cpp_header": "include/slimcv/fiducials.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_fiducials.py::test_detect_aruco"
+    },
+    {
+      "api": "feature.mser",
+      "kind": "callable",
+      "signature": "(image, *, delta=5.0, min_area=60, max_area=14400, max_variation=0.25, min_diversity=0.2)",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_mser_detection"
+    },
+    {
+      "api": "restoration.poisson_blend",
+      "kind": "callable",
+      "signature": "(src, dst, mask, center=None, method='normal')",
+      "cpp_header": "include/slimcv/poisson_inpaint.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_poisson_blend_modes_and_laplacian_residual"
+    },
+    {
+      "api": "restoration.inpaint_telea",
+      "kind": "callable",
+      "signature": "(image, mask, radius=3.0)",
+      "cpp_header": "include/slimcv/poisson_inpaint.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_inpaint_telea_grayscale_and_rgb"
+    },
+    {
+      "api": "restoration.calibrate_debevec",
+      "kind": "callable",
+      "signature": "(images, times, lam=10.0, samples=70)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_debevec_calibrate_merge_mertens_and_tonemaps"
+    },
+    {
+      "api": "restoration.merge_debevec",
+      "kind": "callable",
+      "signature": "(images, times, response=None)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_debevec_calibrate_merge_mertens_and_tonemaps"
+    },
+    {
+      "api": "restoration.merge_mertens",
+      "kind": "callable",
+      "signature": "(images, contrast_weight=1.0, saturation_weight=1.0, exposure_weight=0.0)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_debevec_calibrate_merge_mertens_and_tonemaps"
+    },
+    {
+      "api": "restoration.tonemap_reinhard",
+      "kind": "callable",
+      "signature": "(hdr, gamma=1.0, intensity=0.0, light_adapt=1.0, color_adapt=0.0)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_debevec_calibrate_merge_mertens_and_tonemaps"
+    },
+    {
+      "api": "restoration.tonemap_drago",
+      "kind": "callable",
+      "signature": "(hdr, gamma=1.0, saturation=1.0, bias=0.85)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_debevec_calibrate_merge_mertens_and_tonemaps"
+    },
+    {
+      "api": "restoration.tonemap_durand",
+      "kind": "callable",
+      "signature": "(hdr, gamma=1.0, contrast=4.0, saturation=1.0, sigma_spatial=8.0, sigma_range=0.4)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_debevec_calibrate_merge_mertens_and_tonemaps"
+    },
+    {
+      "api": "restoration.tonemap_mantiuk",
+      "kind": "callable",
+      "signature": "(hdr, gamma=1.0, scale=0.7, saturation=1.0)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_debevec_calibrate_merge_mertens_and_tonemaps"
+    },
+    {
+      "api": "restoration.dehaze_dcp",
+      "kind": "callable",
+      "signature": "(image, patch_size=15, omega=0.95, t_min=0.1, radius=40, eps=1e-3)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_dehaze_dcp_multiband_blend_and_pyramid_collapse"
+    },
+    {
+      "api": "restoration.multiband_blend",
+      "kind": "callable",
+      "signature": "(img1, img2, mask, levels=5)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_dehaze_dcp_multiband_blend_and_pyramid_collapse"
+    },
+    {
+      "api": "transform.pyramid_collapse",
+      "kind": "callable",
+      "signature": "(laplacian_pyramid)",
+      "cpp_header": "include/slimcv/hdr_enhance.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_enhance_reg.py::test_dehaze_dcp_multiband_blend_and_pyramid_collapse"
+    },
+    {
+      "api": "fft.dwt",
+      "kind": "callable",
+      "signature": "(x, wavelet='haar', mode='symmetric', axes=None)",
+      "cpp_header": "include/slimcv/wavelets.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_wavelets.py::test_dwt_idwt_1d_perfect_reconstruction"
+    },
+    {
+      "api": "fft.idwt",
+      "kind": "callable",
+      "signature": "(coeffs, wavelet='haar', mode='symmetric', axes=None)",
+      "cpp_header": "include/slimcv/wavelets.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_wavelets.py::test_dwt_idwt_1d_perfect_reconstruction"
+    },
+    {
+      "api": "fft.wavedec",
+      "kind": "callable",
+      "signature": "(x, wavelet='haar', level=None, mode='symmetric', axes=None)",
+      "cpp_header": "include/slimcv/wavelets.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_wavelets.py::test_wavedec_waverec_1d_2d_3d"
+    },
+    {
+      "api": "fft.waverec",
+      "kind": "callable",
+      "signature": "(coeffs, wavelet='haar', mode='symmetric', axes=None)",
+      "cpp_header": "include/slimcv/wavelets.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_wavelets.py::test_wavedec_waverec_1d_2d_3d"
+    },
+    {
+      "api": "fft.swt",
+      "kind": "callable",
+      "signature": "(x, wavelet='haar', level=1, start_level=0, axes=None)",
+      "cpp_header": "include/slimcv/wavelets.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_wavelets.py::test_swt_1d_and_2d"
+    },
+    {
+      "api": "segmentation.grabcut",
+      "kind": "callable",
+      "signature": "(image, mask_or_rect, iter_count=5, mode='auto', *, bgd_model=None, fgd_model=None)",
+      "cpp_header": "include/slimcv/grabcut.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_grabcut_rect_and_mask_modes"
+    },
+    {
+      "api": "segmentation.alpha_expansion",
+      "kind": "callable",
+      "signature": "(unary_costs, pair_right, pair_down, max_iters=5, *, init_labels=None)",
+      "cpp_header": "include/slimcv/grabcut.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_alpha_expansion_denoising"
+    },
+    {
+      "api": "segmentation.hierarchical_watershed",
+      "kind": "callable",
+      "signature": "(gradient, marker_or_weights=None)",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_watershed_cuts_hierarchical_and_ucm"
+    },
+    {
+      "api": "segmentation.ultrametric_contour_map",
+      "kind": "callable",
+      "signature": "(image_or_grad, hierarchy_method='area')",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_watershed_cuts_hierarchical_and_ucm"
+    },
+    {
+      "api": "segmentation.snic",
+      "kind": "callable",
+      "signature": "(image, n_segments=100, compactness=10.0, *, spacing=None, convert2lab=None, mask=None, start_label=1)",
+      "cpp_header": "include/slimcv/contours_snic.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_contours_snic.py::test_snic_2d_rgb_and_masked"
+    },
+    {
+      "api": "morphology.min_tree",
+      "kind": "callable",
+      "signature": "(image, connectivity=1)",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_min_tree_and_tree_of_shapes"
+    },
+    {
+      "api": "morphology.tree_of_shapes",
+      "kind": "callable",
+      "signature": "(image)",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_min_tree_and_tree_of_shapes"
+    },
+    {
+      "api": "morphology.alpha_tree",
+      "kind": "callable",
+      "signature": "(image, metric='l1')",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_alpha_tree_and_extinction_values"
+    },
+    {
+      "api": "morphology.watershed_cuts",
+      "kind": "callable",
+      "signature": "(image_or_edge_weights, connectivity=1)",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_watershed_cuts_hierarchical_and_ucm"
+    },
+    {
+      "api": "morphology.extinction_values",
+      "kind": "callable",
+      "signature": "(image, attribute='area', connectivity=1, *, extrema='maxima')",
+      "cpp_header": "include/slimcv/hierarchies.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_grabcut_hierarchies.py::test_alpha_tree_and_extinction_values"
+    },
+    {
+      "api": "measure.find_contours_hierarchy",
+      "kind": "callable",
+      "signature": "(image, mode='tree', method='simple')",
+      "cpp_header": "include/slimcv/contours_snic.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_contours_snic.py::test_find_contours_hierarchy_concentric_rings"
+    },
+    {
+      "api": "vision3d.IcpResult",
+      "kind": "class",
+      "signature": "(transformation, fitness, inlier_rmse, iterations, converged)",
+      "cpp_header": "include/slimcv/vision3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d.py::test_icp_point_to_point_recovery"
+    },
+    {
+      "api": "vision3d.voxel_downsample",
+      "kind": "callable",
+      "signature": "(points, voxel_size, *, normals=None, colors=None)",
+      "cpp_header": "include/slimcv/vision3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d.py::test_voxel_downsample_centroids_normals_colors"
+    },
+    {
+      "api": "vision3d.remove_statistical_outliers",
+      "kind": "callable",
+      "signature": "(points, nb_neighbors=20, std_ratio=2.0)",
+      "cpp_header": "include/slimcv/vision3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d.py::test_outlier_removal"
+    },
+    {
+      "api": "vision3d.remove_radius_outliers",
+      "kind": "callable",
+      "signature": "(points, nb_points=8, radius=0.05)",
+      "cpp_header": "include/slimcv/vision3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d.py::test_outlier_removal"
+    },
+    {
+      "api": "vision3d.estimate_normals",
+      "kind": "callable",
+      "signature": "(points, *, radius=None, max_nn=30, orient_consistent=False, k_mst=15)",
+      "cpp_header": "include/slimcv/vision3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d.py::test_estimate_normals_sphere_oriented"
+    },
+    {
+      "api": "vision3d.icp_point_to_point",
+      "kind": "callable",
+      "signature": "(source, target, *, init_transform=None, max_correspondence_distance=1.0, max_iters=50, tolerance=1e-8, robust_loss='linear', robust_scale=1.0)",
+      "cpp_header": "include/slimcv/vision3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d.py::test_icp_point_to_point_recovery"
+    },
+    {
+      "api": "vision3d.icp_point_to_plane",
+      "kind": "callable",
+      "signature": "(source, target, target_normals, *, init_transform=None, max_correspondence_distance=1.0, max_iters=50, tolerance=1e-8, robust_loss='huber', robust_scale=0.1)",
+      "cpp_header": "include/slimcv/vision3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d.py::test_icp_point_to_plane_robust_recovery"
+    },
+    {
+      "api": "calib3d.bundle_adjust",
+      "kind": "callable",
+      "signature": "(rvecs, tvecs, K, dist_coeffs, points_3d, obs_cam_idx, obs_pt_idx, obs_uv, *, model='pinhole', fixed_cams=1, optimize_intrinsics=False, optimize_distortion=False, loss='huber', f_scale=1.0, max_iters=50)",
+      "cpp_header": "include/slimcv/calib3d_ba.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_ba_stitch.py::test_bundle_adjust_pinhole_and_fisheye"
+    },
+    {
+      "api": "transform.cylindrical_warp",
+      "kind": "callable",
+      "signature": "(image, focal_length, *, center=None, order='linear', mode='constant', cval=0.0)",
+      "cpp_header": "include/slimcv/stitch_panorama.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_ba_stitch.py::test_cylindrical_and_spherical_warp_gray_and_rgb"
+    },
+    {
+      "api": "transform.spherical_warp",
+      "kind": "callable",
+      "signature": "(image, focal_length, *, center=None, order='linear', mode='constant', cval=0.0)",
+      "cpp_header": "include/slimcv/stitch_panorama.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_ba_stitch.py::test_cylindrical_and_spherical_warp_gray_and_rgb"
+    },
+    {
+      "api": "transform.stitch_panorama",
+      "kind": "callable",
+      "signature": "(images, *, focal_length=None, projection='cylindrical', blend_levels=5, gain_comp=True, seam_method='graphcut')",
+      "cpp_header": "include/slimcv/stitch_panorama.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_ba_stitch.py::test_stitch_panorama_views_and_gain_comp"
+    },
+    {
+      "api": "registration.register_mattes_mi",
+      "kind": "callable",
+      "signature": "(fixed, moving, *, transform='rigid', num_bins=32, levels=3, max_iters=100, tol=1e-6)",
+      "cpp_header": "include/slimcv/registration_nonrigid.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_registration_nonrigid.py::test_mattes_mi_contrast_inverted_multimodal"
+    },
+    {
+      "api": "registration.register_bspline_ffd",
+      "kind": "callable",
+      "signature": "(fixed, moving, *, grid_spacing=16, metric='ssd', reg_weight=0.01, levels=3, max_iters=60)",
+      "cpp_header": "include/slimcv/registration_nonrigid.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_registration_nonrigid.py::test_bspline_ffd_recovery"
+    },
+    {
+      "api": "registration.register_demons",
+      "kind": "callable",
+      "signature": "(fixed, moving, *, diffeomorphic=True, sigma_fluid=1.0, sigma_diff=2.0, levels=3, max_iters=40, max_step=2.0)",
+      "cpp_header": "include/slimcv/registration_nonrigid.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_registration_nonrigid.py::test_demons_recovery"
+    },
+    {
+      "api": "registration.register_syn",
+      "kind": "callable",
+      "signature": "(fixed, moving, *, sigma_grad=3.0, sigma_total=0.5, levels=3, max_iters=30, step_size=0.25)",
+      "cpp_header": "include/slimcv/registration_nonrigid.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_registration_nonrigid.py::test_syn_symmetric_and_inverse_consistent"
+    },
+    {
+      "api": "vision3d.TSDFVolume",
+      "kind": "class",
+      "signature": "(voxel_size=0.02, sdf_trunc=0.06, block_size=8)",
+      "cpp_header": "include/slimcv/vision3d_tsdf.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_tsdf_volume_depth_and_rgb"
+    },
+    {
+      "api": "vision3d.MeshBVH",
+      "kind": "class",
+      "signature": "(verts, faces)",
+      "cpp_header": "include/slimcv/vision3d_mesh.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_mesh_bvh_ray_intersection"
+    },
+    {
+      "api": "vision3d.mesh_volume",
+      "kind": "callable",
+      "signature": "(verts, faces)",
+      "cpp_header": "include/slimcv/vision3d_mesh.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_mesh_volume_normals_decimate_smooth"
+    },
+    {
+      "api": "vision3d.mesh_normals",
+      "kind": "callable",
+      "signature": "(verts, faces)",
+      "cpp_header": "include/slimcv/vision3d_mesh.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_mesh_volume_normals_decimate_smooth"
+    },
+    {
+      "api": "vision3d.mesh_decimate_qem",
+      "kind": "callable",
+      "signature": "(verts, faces, target_faces, *, boundary_weight=10.0)",
+      "cpp_header": "include/slimcv/vision3d_mesh.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_mesh_volume_normals_decimate_smooth"
+    },
+    {
+      "api": "vision3d.mesh_smooth_taubin",
+      "kind": "callable",
+      "signature": "(verts, faces, *, iterations=10, lam=0.5, mu=-0.53)",
+      "cpp_header": "include/slimcv/vision3d_mesh.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_mesh_volume_normals_decimate_smooth"
+    },
+    {
+      "api": "vision3d.read_ply",
+      "kind": "callable",
+      "signature": "(source)",
+      "cpp_header": "include/slimcv/vision3d_io.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_ply_and_obj_io"
+    },
+    {
+      "api": "vision3d.write_ply",
+      "kind": "callable",
+      "signature": "(path_or_none, verts, *, faces=None, normals=None, colors=None, binary=True)",
+      "cpp_header": "include/slimcv/vision3d_io.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_ply_and_obj_io"
+    },
+    {
+      "api": "vision3d.read_obj",
+      "kind": "callable",
+      "signature": "(source)",
+      "cpp_header": "include/slimcv/vision3d_io.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_ply_and_obj_io"
+    },
+    {
+      "api": "vision3d.write_obj",
+      "kind": "callable",
+      "signature": "(path_or_none, verts, faces, *, normals=None)",
+      "cpp_header": "include/slimcv/vision3d_io.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh.py::test_ply_and_obj_io"
+    },
+    {
+      "api": "segmentation.level_set_narrow_band",
+      "kind": "callable",
+      "signature": "(image, init_phi=None, *, method='chan_vese', max_iters=200, mu=0.2, lambda1=1.0, lambda2=1.0, dt=0.5, reinit_interval=10, tol=1e-3)",
+      "cpp_header": "include/slimcv/level_set_narrow_band.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_pde_deconv.py::test_level_set_narrow_band_2d"
+    },
+    {
+      "api": "restoration.richardson_lucy_3d",
+      "kind": "callable",
+      "signature": "(image, psf, *, num_iter=30, accelerated=True, reflective_bc=True, clip=True, eps=1e-12)",
+      "cpp_header": "include/slimcv/deconvolve_admm.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_pde_deconv.py::test_richardson_lucy_3d_deconvolution"
+    },
+    {
+      "api": "restoration.deconvolve_tv_admm",
+      "kind": "callable",
+      "signature": "(image, psf, *, lam=0.01, rho=1.0, max_iters=100, tol=1e-4, isotropic=True)",
+      "cpp_header": "include/slimcv/deconvolve_admm.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_pde_deconv.py::test_deconvolve_tv_admm"
+    },
+    {
+      "api": "restoration.inpaint_patchmatch",
+      "kind": "callable",
+      "signature": "(image, mask, *, patch_size=7, num_iters=5, pyramid_levels=3, seed=42)",
+      "cpp_header": "include/slimcv/inpaint_patchmatch.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_pde_deconv.py::test_inpaint_patchmatch_gray_and_rgb"
+    },
+    {
+      "api": "filters.anisotropic_diffusion",
+      "kind": "callable",
+      "signature": "(image, *, method='pm_g2', kappa=0.1, num_iter=20, tau=0.25, sigma=1.0, rho=4.0, scheme='aos')",
+      "cpp_header": "include/slimcv/anisotropic_diffusion.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_anisotropic_diffusion_pm_ced_aos_and_explicit"
+    },
+    {
+      "api": "filters.domain_transform",
+      "kind": "callable",
+      "signature": "(image, *, sigma_s=10.0, sigma_r=0.2, num_iter=3, mode='rf', guide=None)",
+      "cpp_header": "include/slimcv/anisotropic_diffusion.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_domain_transform_rf_nc_ic_and_guide"
+    },
+    {
+      "api": "filters.steerable_pyramid",
+      "kind": "callable",
+      "signature": "(image, *, num_scales=3, num_orientations=4, return_reconstructed=False)",
+      "cpp_header": "include/slimcv/anisotropic_diffusion.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_steerable_pyramid_perfect_reconstruction_and_orientation"
+    },
+    {
+      "api": "tracking.TrackerMOSSE",
+      "kind": "class",
+      "signature": "()",
+      "cpp_header": "include/slimcv/tracking_corr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_correlation_trackers_synthetic_sequence"
+    },
+    {
+      "api": "tracking.TrackerKCF",
+      "kind": "class",
+      "signature": "(feature='hog', interp_factor=0.012, sigma=0.6, lam=1e-4)",
+      "cpp_header": "include/slimcv/tracking_corr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_correlation_trackers_synthetic_sequence"
+    },
+    {
+      "api": "tracking.TrackerCSRT",
+      "kind": "class",
+      "signature": "(num_hog_bins=9, padding=3.0)",
+      "cpp_header": "include/slimcv/tracking_corr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_correlation_trackers_synthetic_sequence"
+    },
+    {
+      "api": "tracking.mean_shift_track",
+      "kind": "callable",
+      "signature": "(prob_image, window, *, max_iters=10, eps=1.0)",
+      "cpp_header": "include/slimcv/tracking_corr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_mean_shift_and_camshift"
+    },
+    {
+      "api": "tracking.camshift",
+      "kind": "callable",
+      "signature": "(prob_image, window, *, max_iters=10, eps=1.0)",
+      "cpp_header": "include/slimcv/tracking_corr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_diff_track.py::test_mean_shift_and_camshift"
+    },
+    {
+      "api": "morphology.chord_erosion",
+      "kind": "callable",
+      "signature": "(image, footprint, *, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/morphology_chords.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_chord_morphology_parity"
+    },
+    {
+      "api": "morphology.chord_dilation",
+      "kind": "callable",
+      "signature": "(image, footprint, *, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/morphology_chords.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_chord_morphology_parity"
+    },
+    {
+      "api": "morphology.hit_or_miss",
+      "kind": "callable",
+      "signature": "(image, structure1, structure2=None)",
+      "cpp_header": "include/slimcv/morphology_chords.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_hit_or_miss_parity"
+    },
+    {
+      "api": "morphology.nonflat_erosion",
+      "kind": "callable",
+      "signature": "(image, structuring_element, *, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/morphology_chords.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_nonflat_morphology_parity"
+    },
+    {
+      "api": "morphology.nonflat_dilation",
+      "kind": "callable",
+      "signature": "(image, structuring_element, *, mode='reflect', cval=0.0)",
+      "cpp_header": "include/slimcv/morphology_chords.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_nonflat_morphology_parity"
+    },
+    {
+      "api": "spatial.Delaunay",
+      "kind": "class",
+      "signature": "(points)",
+      "cpp_header": "include/slimcv/spatial_geometry.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_delaunay_large_and_find_simplex"
+    },
+    {
+      "api": "spatial.Voronoi",
+      "kind": "class",
+      "signature": "(points)",
+      "cpp_header": "include/slimcv/spatial_geometry.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_voronoi_properties"
+    },
+    {
+      "api": "spatial.ConvexHull",
+      "kind": "class",
+      "signature": "(points)",
+      "cpp_header": "include/slimcv/spatial_geometry.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_convex_hull_2d_and_3d"
+    },
+    {
+      "api": "transform.tilted_integral_image",
+      "kind": "callable",
+      "signature": "(image)",
+      "cpp_header": "include/slimcv/parallel_scan.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_tilted_integral_image"
+    },
+    {
+      "api": "exposure.histogram_nd",
+      "kind": "callable",
+      "signature": "(image, bins=16, *, ranges=None, mask=None, density=False)",
+      "cpp_header": "include/slimcv/parallel_scan.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_histogram_nd_and_backproject"
+    },
+    {
+      "api": "exposure.backproject_histogram",
+      "kind": "callable",
+      "signature": "(image, hist, *, ranges=None, scale=1.0)",
+      "cpp_header": "include/slimcv/parallel_scan.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom_morph.py::test_histogram_nd_and_backproject"
+    },
+    {
+      "api": "restoration.denoise_bm3d",
+      "kind": "callable",
+      "signature": "(image, sigma, *, stage='all', patch_size=8, search_window=25, max_matches=16, step=3)",
+      "cpp_header": "include/slimcv/denoise_bm3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_bm3d_sr.py::test_denoise_bm3d_grayscale_stages_and_dtypes"
+    },
+    {
+      "api": "restoration.superres_btv",
+      "kind": "callable",
+      "signature": "(frames, scale=2, *, shifts=None, psf_sigma=0.8, lam=0.05, alpha=0.6, p_radius=2, max_iters=40)",
+      "cpp_header": "include/slimcv/superres_btv.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_bm3d_sr.py::test_superres_btv_explicit_and_auto_shifts"
+    },
+    {
+      "api": "measure.persistent_homology",
+      "kind": "callable",
+      "signature": "(image, *, max_dim=None, persistence_threshold=0.0)",
+      "cpp_header": "include/slimcv/topology_persistence.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_topo_affine.py::test_persistent_homology_2d_rings_and_options"
+    },
+    {
+      "api": "measure.betti_numbers",
+      "kind": "callable",
+      "signature": "(binary_image)",
+      "cpp_header": "include/slimcv/topology_persistence.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_topo_affine.py::test_betti_numbers_euler_poincare_and_ph_consistency"
+    },
+    {
+      "api": "morphology.medial_axis_3d",
+      "kind": "callable",
+      "signature": "(image, *, return_distance=False)",
+      "cpp_header": "include/slimcv/medial_axis_3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_topo_affine.py::test_medial_axis_3d_topology_and_distance"
+    },
+    {
+      "api": "feature.detect_affine_regions",
+      "kind": "callable",
+      "signature": "(image, *, method='harris_affine', threshold=1e-4, max_iters=16, sigma_init=1.6, max_regions=500)",
+      "cpp_header": "include/slimcv/feature_affine_cov.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_topo_affine.py::test_detect_affine_regions_spd_and_anisotropy"
+    },
+    {
+      "api": "color.demosaic_bayer",
+      "kind": "callable",
+      "signature": "(bayer, *, pattern='RGGB', method='malvar')",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_demosaic_bayer_patterns_methods_dtypes"
+    },
+    {
+      "api": "color.rgb2oklab",
+      "kind": "callable",
+      "signature": "(rgb)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_oklab_oklch_shapes_and_roundtrip"
+    },
+    {
+      "api": "color.oklab2rgb",
+      "kind": "callable",
+      "signature": "(oklab)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_oklab_oklch_shapes_and_roundtrip"
+    },
+    {
+      "api": "color.rgb2oklch",
+      "kind": "callable",
+      "signature": "(rgb)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_oklab_oklch_shapes_and_roundtrip"
+    },
+    {
+      "api": "color.oklch2rgb",
+      "kind": "callable",
+      "signature": "(oklch)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_oklab_oklch_shapes_and_roundtrip"
+    },
+    {
+      "api": "color.rgb2ictcp",
+      "kind": "callable",
+      "signature": "(rgb, *, peak_nits=10000.0)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_ictcp_pq_roundtrip"
+    },
+    {
+      "api": "color.ictcp2rgb",
+      "kind": "callable",
+      "signature": "(ictcp, *, peak_nits=10000.0)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_ictcp_pq_roundtrip"
+    },
+    {
+      "api": "color.white_balance",
+      "kind": "callable",
+      "signature": "(rgb, *, method='gray_world', p=6.0)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_white_balance"
+    },
+    {
+      "api": "color.retinex_msrcr",
+      "kind": "callable",
+      "signature": "(rgb, *, sigmas=(15.0, 80.0, 250.0), alpha=125.0, beta=46.0, gain=1.0, offset=0.0)",
+      "cpp_header": "include/slimcv/color_isp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_color_isp.py::test_retinex_msrcr_enhancement_and_runtime"
+    },
+    {
+      "api": "transform.iradon_fdk",
+      "kind": "callable",
+      "signature": "(projections, angles, *, dso=200.0, dsd=400.0, volume_shape=None, filter_name='ramp')",
+      "cpp_header": "include/slimcv/tomography_3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tomo_rad.py::test_iradon_fdk_reconstruction"
+    },
+    {
+      "api": "transform.iradon_cgls_3d",
+      "kind": "callable",
+      "signature": "(projections, angles, *, dso=200.0, dsd=400.0, volume_shape=None, num_iter=15, damping=0.0)",
+      "cpp_header": "include/slimcv/tomography_3d.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tomo_rad.py::test_iradon_cgls_3d_reconstruction"
+    },
+    {
+      "api": "measure.radiomics_glrlm",
+      "kind": "callable",
+      "signature": "(image, *, mask=None, levels=32, distances=(1,))",
+      "cpp_header": "include/slimcv/radiomics.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tomo_rad.py::test_radiomics_glrlm_2d_and_3d"
+    },
+    {
+      "api": "measure.radiomics_glszm",
+      "kind": "callable",
+      "signature": "(image, *, mask=None, levels=32)",
+      "cpp_header": "include/slimcv/radiomics.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tomo_rad.py::test_radiomics_glszm_2d_and_3d"
+    },
+    {
+      "api": "measure.radiomics_ngtdm",
+      "kind": "callable",
+      "signature": "(image, *, mask=None, levels=32, distance=1)",
+      "cpp_header": "include/slimcv/radiomics.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tomo_rad.py::test_radiomics_ngtdm_2d_and_3d"
+    },
+    {
+      "api": "feature.vlad_encode",
+      "kind": "callable",
+      "signature": "(descriptors, codebook, *, power_norm=True, intra_norm=True, l2_norm=True)",
+      "cpp_header": "include/slimcv/vlad.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_tomo_rad.py::test_vlad_encode"
+    },
+    {
+      "api": "calib3d.PoseGraphResult",
+      "kind": "class",
+      "signature": "PoseGraphResult",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_optimize_pose_graph_se3_and_sim3"
+    },
+    {
+      "api": "calib3d.optimize_pose_graph",
+      "kind": "callable",
+      "signature": "(init_poses, edges, relative_poses, information=None, mode='se3', fixed_nodes=None, loss='huber', f_scale=1.0, max_iters=50, tol=1e-9)",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_optimize_pose_graph_se3_and_sim3"
+    },
+    {
+      "api": "calib3d.project_points_omni",
+      "kind": "callable",
+      "signature": "(points_3d, rvec, tvec, K, xi, dist_coeffs=None, return_jacobian=False)",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_omni_project_undistort_and_calibrate"
+    },
+    {
+      "api": "calib3d.undistort_points_omni",
+      "kind": "callable",
+      "signature": "(points_2d, K, xi, dist_coeffs=None, max_iters=20, tol=1e-12)",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_omni_project_undistort_and_calibrate"
+    },
+    {
+      "api": "calib3d.calibrate_camera_omni",
+      "kind": "callable",
+      "signature": "(object_points_list, image_points_list, image_size, init_K=None, init_xi=1.0, max_iters=100)",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_omni_project_undistort_and_calibrate"
+    },
+    {
+      "api": "calib3d.calibrate_hand_eye",
+      "kind": "callable",
+      "signature": "(R_gripper2base, t_gripper2base, R_target2cam, t_target2cam, method='tsai')",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_calibrate_hand_eye_tsai_and_daniilidis"
+    },
+    {
+      "api": "calib3d.detect_charuco_corners",
+      "kind": "callable",
+      "signature": "(image, marker_corners, marker_ids, squares_x, squares_y, square_length, marker_length, subpix_win=3)",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_charuco_detect_and_pose"
+    },
+    {
+      "api": "calib3d.estimate_pose_charuco_board",
+      "kind": "callable",
+      "signature": "(charuco_corners, charuco_ids, squares_x, squares_y, square_length, marker_length, K, dist_coeffs=None)",
+      "cpp_header": "include/slimcv/calib3d_slam.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_slam.py::test_charuco_detect_and_pose"
+    },
+    {
+      "api": "vision3d.poisson_surface_reconstruction",
+      "kind": "callable",
+      "signature": "(points, normals, depth=6, point_weight=4.0, scale=1.1)",
+      "cpp_header": "include/slimcv/vision3d_recon.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_recon.py::test_poisson_surface_reconstruction_sphere"
+    },
+    {
+      "api": "vision3d.ball_pivoting_mesh",
+      "kind": "callable",
+      "signature": "(points, normals, radii)",
+      "cpp_header": "include/slimcv/vision3d_recon.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_recon.py::test_ball_pivoting_mesh_sphere"
+    },
+    {
+      "api": "vision3d.patchmatch_mvs",
+      "kind": "callable",
+      "signature": "(images, intrinsics, poses, depth_min, depth_max, ref_index=0, window_radius=3, iterations=3, geometric_consistency=True)",
+      "cpp_header": "include/slimcv/vision3d_recon.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_recon.py::test_patchmatch_mvs_plane"
+    },
+    {
+      "api": "io.decode_png",
+      "kind": "callable",
+      "signature": "(data)",
+      "cpp_header": "include/slimcv/codecs_png_jpeg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_png_jpeg.py::test_png_roundtrip_modes"
+    },
+    {
+      "api": "io.encode_png",
+      "kind": "callable",
+      "signature": "(image, compression_level=6)",
+      "cpp_header": "include/slimcv/codecs_png_jpeg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_png_jpeg.py::test_png_roundtrip_modes"
+    },
+    {
+      "api": "io.decode_jpeg",
+      "kind": "callable",
+      "signature": "(data)",
+      "cpp_header": "include/slimcv/codecs_png_jpeg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_png_jpeg.py::test_jpeg_roundtrip"
+    },
+    {
+      "api": "io.encode_jpeg",
+      "kind": "callable",
+      "signature": "(image, quality=90, subsampling='420')",
+      "cpp_header": "include/slimcv/codecs_png_jpeg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_png_jpeg.py::test_jpeg_roundtrip"
+    },
+    {
+      "api": "io.decode_tiff",
+      "kind": "callable",
+      "signature": "(data)",
+      "cpp_header": "include/slimcv/codecs_tiff_hdr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_tiff_hdr.py::test_tiff_multipage_and_compressions"
+    },
+    {
+      "api": "io.encode_tiff",
+      "kind": "callable",
+      "signature": "(image, compression='none')",
+      "cpp_header": "include/slimcv/codecs_tiff_hdr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_tiff_hdr.py::test_tiff_multipage_and_compressions"
+    },
+    {
+      "api": "io.decode_hdr",
+      "kind": "callable",
+      "signature": "(data)",
+      "cpp_header": "include/slimcv/codecs_tiff_hdr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_tiff_hdr.py::test_hdr_roundtrip"
+    },
+    {
+      "api": "io.encode_hdr",
+      "kind": "callable",
+      "signature": "(image)",
+      "cpp_header": "include/slimcv/codecs_tiff_hdr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_tiff_hdr.py::test_hdr_roundtrip"
+    },
+    {
+      "api": "io.decode_exr",
+      "kind": "callable",
+      "signature": "(data)",
+      "cpp_header": "include/slimcv/codecs_tiff_hdr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_tiff_hdr.py::test_exr_half_and_float_rle"
+    },
+    {
+      "api": "io.encode_exr",
+      "kind": "callable",
+      "signature": "(image, pixel_type='half', compression='rle')",
+      "cpp_header": "include/slimcv/codecs_tiff_hdr.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_tiff_hdr.py::test_exr_half_and_float_rle"
+    },
+    {
+      "api": "io.imdecode",
+      "kind": "callable",
+      "signature": "(data, as_gray=False)",
+      "cpp_header": "include/slimcv/codecs_png_jpeg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_png_jpeg.py::test_imdecode_imencode_dispatch"
+    },
+    {
+      "api": "io.imencode",
+      "kind": "callable",
+      "signature": "(ext, image, **kwargs)",
+      "cpp_header": "include/slimcv/codecs_png_jpeg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_codecs_png_jpeg.py::test_imdecode_imencode_dispatch"
+    },
+    {
+      "api": "tracking.MultiObjectTracker",
+      "kind": "class",
+      "signature": "(max_age=30, min_hits=3, iou_threshold=0.3, high_thresh=0.5, low_thresh=0.1, appearance_weight=0.0, gate_mahalanobis=9.488)",
+      "cpp_header": "include/slimcv/tracking_mot_video.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_mot_video.py::test_multi_object_tracker_bytetrack"
+    },
+    {
+      "api": "tracking.estimate_camera_trajectory",
+      "kind": "callable",
+      "signature": "(frames, motion_model='affine', max_corners=300, ransac_thresh=3.0)",
+      "cpp_header": "include/slimcv/tracking_mot_video.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_mot_video.py::test_video_stabilization_and_trajectory"
+    },
+    {
+      "api": "tracking.smooth_camera_trajectory",
+      "kind": "callable",
+      "signature": "(transforms, radius=15, mode='gaussian', sigma=0.0)",
+      "cpp_header": "include/slimcv/tracking_mot_video.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_mot_video.py::test_video_stabilization_and_trajectory"
+    },
+    {
+      "api": "tracking.stabilize_frame_sequence",
+      "kind": "callable",
+      "signature": "(frames, radius=15, motion_model='affine', border_mode='reflect', crop_ratio=0.0)",
+      "cpp_header": "include/slimcv/tracking_mot_video.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_mot_video.py::test_video_stabilization_and_trajectory"
+    },
+    {
+      "api": "tracking.warp_flow",
+      "kind": "callable",
+      "signature": "(image, flow, border_mode='nearest', cval=0.0)",
+      "cpp_header": "include/slimcv/tracking_mot_video.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_mot_video.py::test_warp_and_interpolate_flow"
+    },
+    {
+      "api": "tracking.interpolate_frame_flow",
+      "kind": "callable",
+      "signature": "(frame0, frame1, flow01=None, flow10=None, t=0.5)",
+      "cpp_header": "include/slimcv/tracking_mot_video.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_mot_video.py::test_warp_and_interpolate_flow"
+    },
+    {
+      "api": "spatial.min_area_rect",
+      "kind": "callable",
+      "signature": "(points)",
+      "cpp_header": "include/slimcv/geom2d_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom2d_ops.py::test_min_area_rect"
+    },
+    {
+      "api": "spatial.min_enclosing_circle",
+      "kind": "callable",
+      "signature": "(points)",
+      "cpp_header": "include/slimcv/geom2d_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom2d_ops.py::test_min_enclosing_circle"
+    },
+    {
+      "api": "spatial.clip_polygon_convex",
+      "kind": "callable",
+      "signature": "(subject, clip_polygon)",
+      "cpp_header": "include/slimcv/geom2d_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom2d_ops.py::test_clip_polygon_convex"
+    },
+    {
+      "api": "spatial.polygon_boolean",
+      "kind": "callable",
+      "signature": "(poly_a, poly_b, op='intersection')",
+      "cpp_header": "include/slimcv/geom2d_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom2d_ops.py::test_polygon_boolean_ops"
+    },
+    {
+      "api": "morphology.prune_skeleton_spurs",
+      "kind": "callable",
+      "signature": "(skeleton, min_length=5, preserve_cycles=True)",
+      "cpp_header": "include/slimcv/geom2d_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_geom2d_ops.py::test_prune_skeleton_spurs"
+    },
+    {
+      "api": "transform.estimate_skew_angle",
+      "kind": "callable",
+      "signature": "(image, max_angle=45.0, coarse_step=1.0, fine_step=0.1)",
+      "cpp_header": "include/slimcv/document_dewarp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_document_dewarp.py::test_estimate_and_deskew_document"
+    },
+    {
+      "api": "transform.deskew_document",
+      "kind": "callable",
+      "signature": "(image, angle=None, max_angle=45.0, border_mode='constant', cval=255.0)",
+      "cpp_header": "include/slimcv/document_dewarp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_document_dewarp.py::test_estimate_and_deskew_document"
+    },
+    {
+      "api": "transform.detect_document_quad",
+      "kind": "callable",
+      "signature": "(image, min_area_ratio=0.1)",
+      "cpp_header": "include/slimcv/document_dewarp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_document_dewarp.py::test_detect_and_warp_document_quad"
+    },
+    {
+      "api": "transform.warp_document_quad",
+      "kind": "callable",
+      "signature": "(image, quad, output_shape=None, order=1, border_mode='constant', cval=0.0)",
+      "cpp_header": "include/slimcv/document_dewarp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_document_dewarp.py::test_detect_and_warp_document_quad"
+    },
+    {
+      "api": "transform.dewarp_page",
+      "kind": "callable",
+      "signature": "(image, baselines=None, num_cols=16, num_rows=16, cval=255.0)",
+      "cpp_header": "include/slimcv/document_dewarp.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_document_dewarp.py::test_dewarp_page_curved_baselines"
+    },
+    {
+      "api": "calib3d.project_points_fisheye",
+      "kind": "callable",
+      "signature": "(object_points, rvec, tvec, K, D=None)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_fisheye_roundtrip_and_calibration"
+    },
+    {
+      "api": "calib3d.undistort_points_fisheye",
+      "kind": "callable",
+      "signature": "(distorted, K, D=None, R=None, P=None, max_iters=15)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_fisheye_roundtrip_and_calibration"
+    },
+    {
+      "api": "calib3d.calibrate_camera_fisheye",
+      "kind": "callable",
+      "signature": "(object_points_list, image_points_list, image_size, D=None, flags=0)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_fisheye_roundtrip_and_calibration"
+    },
+    {
+      "api": "calib3d.calibrate_stereo",
+      "kind": "callable",
+      "signature": "(object_points_list, image_points_1, image_points_2, K1, D1, K2, D2, image_size, fix_intrinsics=True)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_calibrate_stereo_recovery"
+    },
+    {
+      "api": "calib3d.ImuPreintegrator",
+      "kind": "class",
+      "signature": "(gyro_noise=0.01, accel_noise=0.1, bias_walk_gyro=1e-4, bias_walk_accel=1e-3, bias_gyro=None, bias_accel=None, gravity=None)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_imu_preintegrator_psd_and_bias_shift"
+    },
+    {
+      "api": "calib3d.SfmResult",
+      "kind": "class",
+      "signature": "(poses, points3d, camera_indices, point_indices, registered_views, reproj_rmse)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_reconstruct_sfm_multiview"
+    },
+    {
+      "api": "calib3d.reconstruct_sfm",
+      "kind": "callable",
+      "signature": "(K, keypoints_list, pairwise_matches, max_reproj_err=4.0, min_inliers=12, ba_iters=30)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_reconstruct_sfm_multiview"
+    },
+    {
+      "api": "calib3d.direct_align_se3",
+      "kind": "callable",
+      "signature": "(rgb0, depth0, rgb1, depth1, K, init_T=None, max_iters=20, min_depth=0.05, max_depth=10.0)",
+      "cpp_header": "include/slimcv/calib3d_sfm_vio.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_calib3d_sfm.py::test_direct_align_se3_rgbd"
+    },
+    {
+      "api": "calib3d.stereo_patchmatch",
+      "kind": "callable",
+      "signature": "(left, right, max_disparity=64, patch_radius=7, iterations=3, gamma=10.0, alpha=0.9, tau_col=10.0, tau_grad=2.0)",
+      "cpp_header": "include/slimcv/vision_detectors_c6.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_c6.py::test_stereo_patchmatch_slanted_plane"
+    },
+    {
+      "api": "vision3d.compute_fpfh",
+      "kind": "callable",
+      "signature": "(points, normals, radius=0.05, max_nn=100)",
+      "cpp_header": "include/slimcv/vision3d_reg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_reg.py::test_compute_fpfh_se3_invariance"
+    },
+    {
+      "api": "vision3d.register_global_ransac",
+      "kind": "callable",
+      "signature": "(source, target, source_fpfh, target_fpfh, distance_threshold=0.05, ransac_n=3, max_iterations=4000, mutual_filter=True, seed=0)",
+      "cpp_header": "include/slimcv/vision3d_reg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_reg.py::test_register_global_ransac_large_rotation"
+    },
+    {
+      "api": "vision3d.colored_icp",
+      "kind": "callable",
+      "signature": "(source, target, source_colors, target_colors, max_correspondence_distance=0.05, init=None, lambda_geometric=0.968, max_iterations=50, relative_fitness=1e-6, relative_rmse=1e-6, source_normals=None, target_normals=None)",
+      "cpp_header": "include/slimcv/vision3d_reg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_reg.py::test_colored_icp_tangent_plane_lock"
+    },
+    {
+      "api": "vision3d.register_ndt",
+      "kind": "callable",
+      "signature": "(source, target, resolution=0.5, init=None, max_iterations=35, step_size=0.1, outlier_ratio=0.55, relative_eps=1e-6)",
+      "cpp_header": "include/slimcv/vision3d_reg.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_reg.py::test_register_ndt_voxel_lock"
+    },
+    {
+      "api": "vision3d.mesh_geodesic_distance",
+      "kind": "callable",
+      "signature": "(verts, faces, source_vertices, time_scale=1.0)",
+      "cpp_header": "include/slimcv/vision3d_mesh_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh_ops.py::test_mesh_geodesic_distance_plane_and_sphere"
+    },
+    {
+      "api": "vision3d.mesh_remesh_isotropic",
+      "kind": "callable",
+      "signature": "(verts, faces, target_edge_length, iterations=5)",
+      "cpp_header": "include/slimcv/vision3d_mesh_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh_ops.py::test_mesh_remesh_isotropic"
+    },
+    {
+      "api": "vision3d.mesh_fill_holes",
+      "kind": "callable",
+      "signature": "(verts, faces, max_boundary_edges=64)",
+      "cpp_header": "include/slimcv/vision3d_mesh_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh_ops.py::test_mesh_fill_holes"
+    },
+    {
+      "api": "vision3d.mesh_parameterize_lscm",
+      "kind": "callable",
+      "signature": "(verts, faces)",
+      "cpp_header": "include/slimcv/vision3d_mesh_ops.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_mesh_ops.py::test_mesh_parameterize_lscm"
+    },
+    {
+      "api": "vision3d.rasterize_gaussians_3d",
+      "kind": "callable",
+      "signature": "(means, scales, quats, opacities, colors, viewmat, K, height, width, bg_color=(0.0, 0.0, 0.0), near_plane=0.05, eps2d=0.3)",
+      "cpp_header": "include/slimcv/vision3d_gsplat.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_gsplat.py::test_forward_compositing_and_anisotropy"
+    },
+    {
+      "api": "vision3d.rasterize_gaussians_3d_backward",
+      "kind": "callable",
+      "signature": "(means, scales, quats, opacities, colors, viewmat, K, height, width, d_image, d_depth=None, d_alpha=None, bg_color=(0.0, 0.0, 0.0), near_plane=0.05, eps2d=0.3)",
+      "cpp_header": "include/slimcv/vision3d_gsplat.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_vision3d_gsplat.py::test_finite_difference_gradient_parity"
+    },
+    {
+      "api": "restoration.focus_stack",
+      "kind": "callable",
+      "signature": "(images, kernel_size=5, levels=4)",
+      "cpp_header": "include/slimcv/comp_photo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_comp_photo.py::test_focus_stack_sharpness_selection"
+    },
+    {
+      "api": "restoration.merge_burst_hdr_plus",
+      "kind": "callable",
+      "signature": "(frames, tile_size=16, noise_sigma=0.02, c_factor=8.0)",
+      "cpp_header": "include/slimcv/comp_photo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_comp_photo.py::test_merge_burst_hdr_plus_denoise_and_ghost_rejection"
+    },
+    {
+      "api": "restoration.alpha_matting_closed_form",
+      "kind": "callable",
+      "signature": "(image, trimap, eps=1e-7, win_radius=1)",
+      "cpp_header": "include/slimcv/comp_photo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_comp_photo.py::test_alpha_matting_closed_form"
+    },
+    {
+      "api": "color.transfer_color_ot",
+      "kind": "callable",
+      "signature": "(source, target, n_projections=32, iterations=10, seed=0)",
+      "cpp_header": "include/slimcv/comp_photo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_comp_photo.py::test_transfer_color_ot"
+    },
+    {
+      "api": "color.correct_vignetting",
+      "kind": "callable",
+      "signature": "(image, k1=-0.2, k2=0.0, k3=0.0, center=None, inv=False)",
+      "cpp_header": "include/slimcv/comp_photo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_comp_photo.py::test_correct_vignetting_flatness_and_roundtrip"
+    },
+    {
+      "api": "color.correct_chromatic_aberration",
+      "kind": "callable",
+      "signature": "(image, red_scale=1.005, blue_scale=0.995, center=None)",
+      "cpp_header": "include/slimcv/comp_photo.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_comp_photo.py::test_correct_chromatic_aberration_alignment"
+    },
+    {
+      "api": "transform.seam_carve",
+      "kind": "callable",
+      "signature": "(image, target_height, target_width, energy_mode='forward', protect_mask=None, remove_mask=None)",
+      "cpp_header": "include/slimcv/warp_vectorize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_warp_vectorize.py::test_seam_carve_shrink_remove_and_protect"
+    },
+    {
+      "api": "transform.warp_mls",
+      "kind": "callable",
+      "signature": "(image, src_pts, dst_pts, mode='rigid', alpha=1.0, grid_step=4)",
+      "cpp_header": "include/slimcv/warp_vectorize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_warp_vectorize.py::test_warp_mls_exact_handles_and_modes"
+    },
+    {
+      "api": "transform.trace_contours_bezier",
+      "kind": "callable",
+      "signature": "(mask, turdsize=2, alphamax=1.0, opttolerance=0.2)",
+      "cpp_header": "include/slimcv/warp_vectorize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_warp_vectorize.py::test_trace_contours_bezier_reconstruction_and_turdsize"
+    },
+    {
+      "api": "spatial.constrained_delaunay",
+      "kind": "callable",
+      "signature": "(points, edges=None)",
+      "cpp_header": "include/slimcv/warp_vectorize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_warp_vectorize.py::test_constrained_delaunay_nonconvex_and_edges"
+    },
+    {
+      "api": "spatial.offset_polygon",
+      "kind": "callable",
+      "signature": "(polygon, distance, join_type='miter', miter_limit=2.0, arc_segments=8)",
+      "cpp_header": "include/slimcv/warp_vectorize.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_warp_vectorize.py::test_offset_polygon_inward_outward_collapse_and_joins"
+    },
+    {
+      "api": "feature.compute_lbd",
+      "kind": "callable",
+      "signature": "(image, lines, n_bands=9, band_width=7)",
+      "cpp_header": "include/slimcv/vision_detectors_c6.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_c6.py::test_lbd_compute_and_match_rotated"
+    },
+    {
+      "api": "feature.match_lbd",
+      "kind": "callable",
+      "signature": "(desc1, desc2, ratio_thresh=0.8)",
+      "cpp_header": "include/slimcv/vision_detectors_c6.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_c6.py::test_lbd_compute_and_match_rotated"
+    },
+    {
+      "api": "feature.phase_congruency",
+      "kind": "callable",
+      "signature": "(image, n_scale=4, n_orient=6, min_wave_length=3.0, mult=2.1, sigma_onf=0.55, k=2.0)",
+      "cpp_header": "include/slimcv/vision_detectors_c6.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_c6.py::test_phase_congruency_contrast_invariance"
+    },
+    {
+      "api": "feature.hough_generalized",
+      "kind": "callable",
+      "signature": "(image_edges, template_edges, angle_step=15.0, scale_min=1.0, scale_max=1.0, scale_step=0.1, threshold=0.5)",
+      "cpp_header": "include/slimcv/vision_detectors_c6.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_c6.py::test_hough_generalized_rotated_template"
+    },
+    {
+      "api": "feature.detect_and_decode_qr",
+      "kind": "callable",
+      "signature": "(image)",
+      "cpp_header": "include/slimcv/vision_detectors_c6.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_c6.py::test_qr_perspective_rs_and_modes"
+    },
+    {
+      "api": "feature.detect_barcodes",
+      "kind": "callable",
+      "signature": "(image)",
+      "cpp_header": "include/slimcv/vision_detectors_c6.hpp",
+      "wasm_supported": true,
+      "test": "tests/test_detectors_c6.py::test_barcodes_multi_symbology"
+    }
+  ]
+}

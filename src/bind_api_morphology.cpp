@@ -1722,7 +1722,8 @@ void bind_api_morphology(nb::module_& m) {
     aliases("max_tree", {"max_tree", "max_tree_local_maxima", "area_opening", "area_closing",
                          "diameter_opening", "diameter_closing"});
     aliases("misc", {"remove_small_objects", "remove_small_holes", "remove_objects_by_distance"});
-    sub.attr("__all__") = nb::make_tuple(
+    nb::list all_names;
+    for (const char* name : {
         "erosion", "dilation", "opening", "closing", "white_tophat", "black_tophat", "binary_erosion",
         "binary_dilation", "binary_opening", "binary_closing", "isotropic_erosion", "isotropic_dilation",
         "isotropic_opening", "isotropic_closing", "label", "remove_small_objects", "remove_small_holes",
@@ -1730,5 +1731,16 @@ void bind_api_morphology(nb::module_& m) {
         "octahedron", "star", "footprint_from_sequence", "mirror_footprint", "pad_footprint", "max_tree",
         "max_tree_local_maxima", "area_opening", "area_closing", "diameter_opening", "diameter_closing",
         "reconstruction", "h_maxima", "h_minima", "local_maxima", "local_minima", "flood", "flood_fill",
-        "thin", "skeletonize", "convex_hull_image", "convex_hull_object", "medial_axis");
+        "thin", "skeletonize", "convex_hull_image", "convex_hull_object", "medial_axis"})
+        all_names.append(name);
+    std::vector<const char*> morph_ext_names;
+    bind_api_morphology_ext(sub, morph_ext_names);
+    for (const char* name : morph_ext_names)
+        all_names.append(name);
+    bind_exposed_morphology(sub, all_names);
+    bind_hierarchies_morphology(sub, all_names);
+    bind_chords_morphology(sub, all_names);
+    bind_medial_3d_morphology(sub, all_names);
+    bind_geom2d_morphology(sub, all_names);
+    sub.attr("__all__") = nb::tuple(all_names);
 }

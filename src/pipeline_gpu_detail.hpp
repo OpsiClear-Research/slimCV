@@ -16,4 +16,7 @@ struct GpuGroupStats {
 };
 bool gpu_run_group(View input, GpuBranches branches, std::span<void* const> outputs, int& workers, GpuGroupStats& stats);
 
+enum class RequestedBackend { automatic, cpu, cuda, vulkan };
+RequestedBackend requested_gpu_backend() noexcept;
+
 } // namespace slimcv::pipeline::backend

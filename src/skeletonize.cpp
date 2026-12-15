@@ -329,4 +329,43 @@ void detail::skeletonize_lee_padded(const std::uint8_t* input, std::size_t plane
     else lee<false>(input, planes, rows, columns, work);
 }
 
+void skeletonize_lee_into(
+    const std::uint8_t* image, std::size_t planes, std::size_t rows, std::size_t columns,
+    SkeletonizeInput kind, std::uint8_t* output) {
+    if (kind != SkeletonizeInput::boolean && kind != SkeletonizeInput::uint8) {
+        throw std::invalid_argument("unsupported skeletonize input kind");
+    }
+    if (!planes || !rows || !columns) {
+        return;
+    }
+    if (!image || !output) {
+        throw std::invalid_argument("skeletonize_lee_into requires nonnull buffers");
+    }
+    constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
+    const auto plane_size = detail::padded_plane_size(rows, columns);
+    if (planes > limit / rows || planes * rows > limit / columns) {
+        throw std::length_error("skeletonize_lee_into input extent overflows");
+    }
+    const bool planar = (planes == 1);
+    if (!planar && (planes > limit - 2 || planes + 2 > limit / plane_size)) {
+        throw std::length_error("padded Lee volume overflows");
+    }
+    const std::size_t total = planes * rows * columns;
+    if (kind == SkeletonizeInput::boolean) {
+        if (std::any_of(image, image + total, [](std::uint8_t v) { return v > 1; })) {
+            throw std::invalid_argument("skeletonize_lee_into boolean input must contain only 0 or 1");
+        }
+    }
+    std::vector<std::uint8_t> work(plane_size * (planar ? std::size_t{1} : planes + 2));
+    detail::skeletonize_lee_padded(image, planes, rows, columns, work);
+    const auto pitch = columns + 2;
+    const auto origin = (planar ? std::size_t{0} : plane_size) + pitch + 1;
+    for (std::size_t z = 0; z < planes; ++z) {
+        for (std::size_t y = 0; y < rows; ++y) {
+            std::copy_n(work.data() + origin + z * plane_size + y * pitch,
+                        columns, output + (z * rows + y) * columns);
+        }
+    }
+}
+
 }  // namespace slimcv

@@ -581,7 +581,12 @@ void bind_api_exposure(nb::module_& m) {
             return match_histograms(image_array(a), image_array(ref), axis);
         },
         "image"_a, "reference"_a, nb::kw_only(), "channel_axis"_a = nb::none());
-    sub.attr("__all__") = nb::make_tuple("adjust_gamma", "adjust_log", "adjust_sigmoid", "rescale_intensity",
-                                         "histogram", "cumulative_distribution", "equalize_hist",
-                                         "equalize_adapthist", "is_low_contrast", "match_histograms");
+    nb::list names;
+    for (const char* name : {"adjust_gamma", "adjust_log", "adjust_sigmoid", "rescale_intensity",
+                             "histogram", "cumulative_distribution", "equalize_hist",
+                             "equalize_adapthist", "is_low_contrast", "match_histograms"}) {
+        names.append(name);
+    }
+    bind_histogram_exposure(sub, names);
+    sub.attr("__all__") = names;
 }

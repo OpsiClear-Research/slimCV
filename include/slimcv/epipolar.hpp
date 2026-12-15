@@ -25,4 +25,12 @@ void epipolar_matrix(const double* u, const double* singular_values, const doubl
                      const double* src_matrix, const double* dst_matrix,
                      bool essential, double* matrix);
 
+// Uncondition T2^T * E_hat * T1 first, then project its singular values onto
+// the exact essential manifold (sigma0 = sigma1 = (sigma0 + sigma1) / 2, sigma2 = 0).
+void epipolar_matrix_exact(const double* raw_matrix, const double* src_matrix,
+                           const double* dst_matrix, double* matrix);
+void epipolar_matrix_exact(const double* u, const double* singular_values, const double* vt,
+                           const double* src_matrix, const double* dst_matrix,
+                           double* matrix);
+
 }  // namespace slimcv

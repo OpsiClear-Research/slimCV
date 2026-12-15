@@ -805,37 +805,21 @@ bool match_template_into(const T* image, const T* pattern, const TemplateMatchOp
     if (overlaps) prefix_copy.assign(image, image + input_count);
     const auto* prefix_input = overlaps ? prefix_copy.data() : image;
 
-    std::fill_n(prefix_row(0), stride, initial);
-    const auto advance = [&](std::size_t r) {
-        auto* dest = prefix_row(r + 1);
-        const auto* above = prefix_row(r);
-        const auto* source = prefix_input + r * cols;
-        dest[cols] = above[cols] + background;
-        for (int c = 0; c < cols; ++c) {
-            const T v = source[c];
-            dest[c] = above[c] + Moments{v, v * v};
-        }
-    };
-    std::vector<Moments> across(stride);
     const bool use_fft = volume > 96;
     if (use_fft) correlate(prefix_input, pattern, rows, cols, ph, pw, oh, ow, output);
-    for (int r = 0; r < ph - 1; ++r) advance(std::size_t(r));
     const T template_mean = static_cast<T>(mean);
     const T template_ssd = static_cast<T>(ssd);
     const T template_volume = static_cast<T>(volume);
     using Product = std::conditional_t<std::is_same_v<T, float>, double, T>;
-    for (int r = 0; r < oh; ++r) {
-        const auto bottom = std::size_t(r) + ph;
-        advance(bottom - 1);
-        const auto* a = prefix_row(std::size_t(r));
-        const auto* b = prefix_row(bottom);
-        across[0] = {0, 0};
+
+    const auto finalize_row = [&](int r, const Moments* a, const Moments* b, Moments* across_buf) {
+        across_buf[0] = {0, 0};
         const auto outside_window = b[cols] - a[cols];
-        for (int i = 0; i < pw - left; ++i) across[0] = across[0] + outside_window;
-        for (int c = 0; c < cols; ++c) across[c + 1] = across[c] + (b[c] - a[c]);
+        for (int i = 0; i < pw - left; ++i) across_buf[0] = across_buf[0] + outside_window;
+        for (int c = 0; c < cols; ++c) across_buf[c + 1] = across_buf[c] + (b[c] - a[c]);
         for (int c = 0; c < ow; ++c) {
             auto& dest = output[std::size_t(r) * ow + c];
-            const auto window = across[c + pw] - across[c];
+            const auto window = across_buf[c + pw] - across_buf[c];
             const T scaled_square = (window.sum * window.sum) / template_volume;
             const T variance = window.squares - scaled_square;
             auto norm_square = std::max(Product{0}, Product(variance) * template_ssd);
@@ -861,6 +845,55 @@ bool match_template_into(const T* image, const T* pattern, const TemplateMatchOp
             const T numerator = static_cast<T>(dot) - window.sum * template_mean;
             dest = numerator / denom;
         }
+    };
+
+    const int workers = detail::active_workers(output_count);
+    if (workers <= 1 || oh < 2) {
+        std::fill_n(prefix_row(0), stride, initial);
+        const auto advance = [&](std::size_t r) {
+            auto* dest = prefix_row(r + 1);
+            const auto* above = prefix_row(r);
+            const auto* source = prefix_input + r * cols;
+            dest[cols] = above[cols] + background;
+            for (int c = 0; c < cols; ++c) {
+                const T v = source[c];
+                dest[c] = above[c] + Moments{v, v * v};
+            }
+        };
+        std::vector<Moments> across(stride);
+        for (int r = 0; r < ph - 1; ++r) advance(std::size_t(r));
+        for (int r = 0; r < oh; ++r) {
+            const auto bottom = std::size_t(r) + ph;
+            advance(bottom - 1);
+            finalize_row(r, prefix_row(std::size_t(r)), prefix_row(bottom), across.data());
+        }
+    } else {
+        integral.reset();
+        std::unique_ptr<Moments[]> full_prefix(new Moments[(std::size_t(rows) + 1) * stride]);
+        std::fill_n(full_prefix.get(), stride, initial);
+        detail::partition(stride, workers, [&](auto c_begin, auto c_end, auto) {
+            for (int r = 0; r < rows; ++r) {
+                auto* dest = full_prefix.get() + std::size_t(r + 1) * stride;
+                const auto* above = full_prefix.get() + std::size_t(r) * stride;
+                const auto* source = prefix_input + std::size_t(r) * cols;
+                for (auto c = c_begin; c < c_end; ++c) {
+                    if (c == static_cast<std::size_t>(cols)) {
+                        dest[c] = above[c] + background;
+                    } else {
+                        const T v = source[c];
+                        dest[c] = above[c] + Moments{v, v * v};
+                    }
+                }
+            }
+        });
+        detail::partition(static_cast<std::size_t>(oh), workers, [&](auto r_begin, auto r_end, auto) {
+            std::vector<Moments> across(stride);
+            for (auto r = r_begin; r < r_end; ++r) {
+                const auto* a = full_prefix.get() + r * stride;
+                const auto* b = full_prefix.get() + (r + ph) * stride;
+                finalize_row(static_cast<int>(r), a, b, across.data());
+            }
+        });
     }
     return true;
 }
@@ -1033,14 +1066,17 @@ struct WindowMoments {
 // compact in place, retiring each sample before overwriting its old slot.
 template<class T>
 std::unique_ptr<WindowMoments[]> match_moments(const T* image, double origin, const MatchGrid& src,
-                                               const MatchGrid& patch, const MatchGrid& result) {
+                                               const MatchGrid& patch, const MatchGrid& result, int workers) {
     std::unique_ptr<WindowMoments[]> values(new WindowMoments[src.rows() * result.width()]);
     for (int d = 3; d >= 0; --d) {
         const auto k = patch.extent[d], step = result.stride[d];
         if (k == 1 && d != 3) continue;
         const auto blocks = src.count / (src.extent[d] * src.stride[d]);
-        for (std::size_t block = 0; block < blocks; ++block) {
-            for (std::size_t lane = 0; lane < step; ++lane) {
+        const auto total_lanes = blocks * step;
+        detail::partition(total_lanes, workers, [&](auto begin, auto end, auto) {
+            for (std::size_t item = begin; item < end; ++item) {
+                const auto block = item / step;
+                const auto lane = item % step;
                 const auto read = [&](std::size_t i) {
                     const auto idx = (block * src.extent[d] + i) * step + lane;
                     if (d != 3) return values[idx];
@@ -1062,7 +1098,7 @@ std::unique_ptr<WindowMoments[]> match_moments(const T* image, double origin, co
                     running.squares += next.squares - old.squares;
                 }
             }
-        }
+        });
     }
     return values;
 }
@@ -1115,7 +1151,7 @@ bool match_template_into(const T* image, const T* pattern, std::span<const std::
     // product. Avoid both the transforms and the moment buffer in that case.
     if (double(patch.count) * double(result.count) > 96. * double(src.count)) {
         match_fft(image, src, origin, weights, patch, result, shape.size(), workers, output);
-        moments = match_moments(image, origin, src, patch, result);
+        moments = match_moments(image, origin, src, patch, result, workers);
     }
     // An earlier window, including one crossing a high-contrast halo, can
     // leave roundoff even when both local rolling moments should be zero.

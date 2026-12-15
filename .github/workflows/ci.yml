@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      release_artifacts:
+        description: Test all release Python versions and upload the tested wheels and SDKs
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       pipeline_benchmarks:
@@ -41,40 +47,69 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
     steps:
-      - uses: actions/checkout@v5
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Configure and build Release
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSLIMCV_BUILD_PYTHON=OFF -DSLIMCV_INSTALL_SDK=ON
           cmake --build build/native --config Release --parallel 2
       - name: Test native dispatch
-        run: ctest --test-dir build/native --output-on-failure -C Release
+        run: ctest --test-dir build/native --output-on-failure --no-tests=error -C Release
       - name: Test scalar dispatch
         env:
           SLIMCV_DISABLE_SIMD: '1'
-        run: ctest --test-dir build/native --output-on-failure -C Release
+        run: ctest --test-dir build/native --output-on-failure --no-tests=error -C Release
       - name: Install and test the C++ SDK
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cmake --install build/native --config Release --prefix build/sdk-install
           $prefix = (Resolve-Path build/sdk-install).Path.Replace('\', '/')
-          cmake -S tests/cmake_consumer -B build/sdk-consumer -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix" "-DSLIMCV_EXPECT_PREFIX=$prefix" -DSLIMCV_EXPECT_OPENMP=ON
+          cmake -S tests/cmake_consumer -B build/sdk-consumer -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix" "-DSLIMCV_EXPECT_PREFIX=$prefix" -DSLIMCV_EXPECT_OPENMP=ON -DSLIMCV_EXPECT_CUDA=OFF -DSLIMCV_EXPECT_VULKAN=ON
           cmake --build build/sdk-consumer --config Release --parallel 2
-          ctest --test-dir build/sdk-consumer --output-on-failure -C Release
+          ctest --test-dir build/sdk-consumer --output-on-failure --no-tests=error -C Release
+      - name: Pack the tested SDK
+        if: inputs.release_artifacts
+        working-directory: build/sdk-install
+        run: cmake -E tar czf "../slimcv-sdk-${{ matrix.platform }}.tar.gz" --format=gnutar .
+      - uses: actions/upload-artifact@v4
+        if: inputs.release_artifacts
+        with:
+          name: sdk-${{ matrix.platform }}
+          path: build/slimcv-sdk-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
 
   pipeline-portable:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - *checkout
       - name: Build and test without OpenMP or architecture-specific kernels
         shell: bash
         run: |
           cmake --preset sdk-portable -G Ninja
-          cmake --build --preset sdk-portable --parallel 2 --target pipeline_checks
+          cmake --build --preset sdk-portable --parallel 2 --target pipeline_checks test_vision3d_mesh_native
           build/sdk-portable/test_pipeline_vector_native scalar
           ctest --preset sdk-portable --no-tests=error -R '^(pipeline|worker_scope|gradient_nd|image_nd|rank_nd)_'
+          ctest --preset sdk-portable --no-tests=error -R '^vision3d_mesh_native$'
+      - name: Check installed CPU-only SDK capabilities
+        shell: bash
+        run: |
+          prefix="$PWD/build/sdk-install"
+          cmake --install build/sdk-portable --prefix "$prefix"
+          cmake -S tests/cmake_consumer -B build/sdk-consumer -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$prefix" -DSLIMCV_EXPECT_PREFIX="$prefix" \
+            -DSLIMCV_EXPECT_OPENMP=OFF -DSLIMCV_EXPECT_CUDA=OFF -DSLIMCV_EXPECT_VULKAN=OFF
+          cmake --build build/sdk-consumer --parallel 2 --target gpu_dispatch_consumer
+          ctest --test-dir build/sdk-consumer --output-on-failure --no-tests=error -R '^installed_gpu_dispatch_consumer$'
 
   pipeline-neon:
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline_neon
@@ -82,9 +117,7 @@ jobs:
     env:
       EXPECT_VECTOR: neon
     steps: &vector-checks
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Require native vector execution and check scalar parity
         shell: bash
         run: |
@@ -123,13 +156,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline_cuda
     runs-on: [self-hosted, linux, x64, cuda]
     steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - name: Build the CUDA wheel and native test against the same Release library
+      - name: Build the CUDA wheel and native tests against the same Release library
         id: cuda-build
         shell: bash
         env:
@@ -138,12 +169,18 @@ jobs:
           python -m venv build/cuda-env
           build/cuda-env/bin/python -m pip install numpy "scipy>=1.11" "pytest>=8"
           build/cuda-env/bin/python -m pip install -Ccmake.define.SLIMCV_CUDA=ON -Ccmake.define.BUILD_TESTING=ON \
-            -Cbuild-dir=build/cuda -Cbuild.targets=_core -Cbuild.targets=test_pipeline_gpu_native .
+            -Cbuild-dir=build/cuda -Cbuild.targets=_core -Cbuild.targets=test_pipeline_gpu_native \
+            -Cbuild.targets=test_gpu_dispatch_native -Cbuild.targets=test_gpu_backends_native \
+            -Cbuild.targets=test_gpu_heavy_kernels_native .
       - name: Require real CUDA execution with native and scalar CPU kernels
         shell: bash
+        env:
+          SLIMCV_PIPELINE_BACKEND: cuda
         run: |
-          SLIMCV_PIPELINE_BACKEND=cuda build/cuda/test_pipeline_gpu_native
-          SLIMCV_PIPELINE_BACKEND=cuda SLIMCV_DISABLE_SIMD=1 build/cuda/test_pipeline_gpu_native
+          build/cuda/test_pipeline_gpu_native
+          SLIMCV_DISABLE_SIMD=1 build/cuda/test_pipeline_gpu_native
+          build/cuda/test_gpu_backends_native --cuda-only
+          build/cuda/test_gpu_heavy_kernels_native
       - name: Test the installed CUDA wheel on a real device
         if: ${{ !cancelled() && steps.cuda-build.outcome == 'success' }}
         shell: bash
@@ -159,6 +196,8 @@ jobs:
           mkdir -p build/verify-receipts
           compute-sanitizer --tool memcheck --error-exitcode 1 build/cuda/test_pipeline_gpu_native \
             2>&1 | tee build/verify-receipts/gaussian-cuda-memcheck.log
+          compute-sanitizer --tool memcheck --error-exitcode 1 build/cuda/test_gpu_dispatch_native \
+            2>&1 | tee build/verify-receipts/gpu-dispatch-cuda-memcheck.log
       - name: Verify and time every visible CUDA device
         id: cuda-timing
         if: ${{ !cancelled() && steps.cuda-build.outcome == 'success' }}
@@ -203,13 +242,15 @@ jobs:
         if: always() && steps.cuda-build.outcome == 'success'
         with:
           name: gaussian-cuda
-          path: build/verify-receipts/gaussian-*
+          path: |
+            build/verify-receipts/gaussian-*
+            build/verify-receipts/gpu-dispatch-cuda-memcheck.log
           if-no-files-found: error
 
   cpp-asan-ubsan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - *checkout
       - name: Run the GCC ASan and UBSan native tests
         run: python tools/verify.py --profile asan-ubsan
 
@@ -219,11 +260,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ['3.12', '3.13']
+        python-version: ${{ fromJSON(inputs.release_artifacts && '["3.11","3.12","3.13"]' || '["3.12","3.13"]') }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
-      - uses: actions/checkout@v5
+      - *checkout
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
@@ -268,9 +309,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $wheel = (Get-Item build/wheels/*.whl).FullName
-          python -m pip install "$wheel" "scikit-image==0.26.0" "scipy>=1.11" "pytest>=8"
-      # Live PR checks collect the full suite once per dispatch mode in each wheel cell.
-      # Release replay uses tools/verify.py with --profile python-msvc or python-gcc13 and --receipt.
+          python -m pip install "${wheel}[test]" "PyWavelets>=1.4"
       - name: Test live wheel with native dispatch
         run: python -m pytest -q tests/
       - name: Test live wheel with scalar dispatch
@@ -331,6 +370,12 @@ jobs:
             build/verify-receipts/masks-cpu.json
             build/verify-receipts/masks-scalar.json
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: inputs.release_artifacts
+        with:
+          name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: build/wheels/*.whl
+          if-no-files-found: error
 
   pipeline-benchmarks:
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline_benchmarks
@@ -338,7 +383,7 @@ jobs:
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
-      - uses: actions/checkout@v5
+      - *checkout
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(slimcv VERSION 0.1.0 LANGUAGES CXX)
+project(slimcv VERSION 0.1.0 LANGUAGES C CXX)
 
 option(SLIMCV_BUILD_PYTHON "Build the NumPy bindings" OFF)
 option(SLIMCV_INSTALL_SDK "Install C++ static library, headers, and CMake package" ON)
@@ -8,6 +8,7 @@ option(SLIMCV_AVX2 "Build runtime-dispatched AVX2 kernels on x86" ON)
 option(SLIMCV_AVX512 "Build runtime-dispatched AVX-512 pipeline kernels on x86" ON)
 option(SLIMCV_NEON "Build runtime-dispatched NEON pipeline kernels on AArch64" ON)
 option(SLIMCV_CUDA "Enable the CUDA driver and NVRTC pipeline backend" OFF)
+option(SLIMCV_VULKAN "Enable dynamic Vulkan Compute pipeline backend" ON)
 set(SLIMCV_CUDA_ARCH "" CACHE STRING "Optional exact CUDA SM to precompile with NVRTC (e.g. 89)")
 
 include(cmake/SlimCVSources.cmake)
@@ -63,9 +64,17 @@ if(SLIMCV_HAS_NEON)
     target_sources(slimcv PRIVATE ${SLIMCV_NEON_SOURCES})
     target_compile_definitions(slimcv PRIVATE SLIMCV_PIPELINE_NEON=1)
 endif()
+set(SLIMCV_HAS_VULKAN 0)
+if(SLIMCV_VULKAN AND NOT EMSCRIPTEN)
+    set(SLIMCV_HAS_VULKAN 1)
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(slimcv PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endif()
+set(SLIMCV_HAS_CUDA 0)
 if(SLIMCV_CUDA)
     find_package(CUDAToolkit 11.2 REQUIRED)
-    target_compile_definitions(slimcv PRIVATE SLIMCV_PIPELINE_CUDA=1)
+    set(SLIMCV_HAS_CUDA 1)
     target_link_libraries(slimcv PRIVATE CUDA::cuda_driver CUDA::nvrtc)
 
     if(NOT "${SLIMCV_CUDA_ARCH}" STREQUAL "")
@@ -95,6 +104,11 @@ if(SLIMCV_CUDA)
             SLIMCV_CUDA_ARCH=${SLIMCV_CUDA_ARCH})
     endif()
 endif()
+
+# Public inline dispatch must see the same capabilities as the static library.
+target_compile_definitions(slimcv PUBLIC
+    SLIMCV_PIPELINE_VULKAN=${SLIMCV_HAS_VULKAN}
+    SLIMCV_PIPELINE_CUDA=${SLIMCV_HAS_CUDA})
 
 if(SLIMCV_BUILD_PYTHON)
     find_package(Python COMPONENTS Interpreter Development.Module NumPy REQUIRED)

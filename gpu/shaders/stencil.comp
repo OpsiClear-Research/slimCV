@@ -1,0 +1,91 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf { float src_f32[]; };
+layout(std430, binding = 1) writeonly buffer DstBuf { uint dst_words[]; };
+layout(std430, binding = 2) readonly buffer WeightBuf { float weights[]; };
+layout(std430, binding = 3) buffer FlagBuf { uint nan_flag; };
+
+layout(push_constant) uniform StencilParams {
+    int height;
+    int width;
+    int mode;      // 0: gaussian_fast_1d, 1: gradient_2d
+    int axis;
+    int radius;
+    int reflect;
+    int pack_mask;
+    int has_greater;
+    float smooth_a;
+    float smooth_b;
+    float threshold;
+} pc;
+
+shared uint s_bits[256];
+
+int boundary_idx(int x, int n, int reflect_mode) {
+    if (x >= 0 && x < n) return x;
+    if (reflect_mode == 0) return x < 0 ? 0 : (n - 1);
+    int p = 2 * n;
+    x = x % p;
+    if (x < 0) x += p;
+    return x < n ? x : (p - 1 - x);
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    uint lid = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    bool valid = x < pc.width && y < pc.height;
+    precise float val = 0.0;
+
+    if (valid) {
+        if (pc.mode == 0) {
+            int n = (pc.axis == 0) ? pc.height : pc.width;
+            int pos = (pc.axis == 0) ? y : x;
+            int stride = (pc.axis == 0) ? pc.width : 1;
+            int base = (pc.axis == 0) ? x : (y * pc.width);
+            precise float acc = src_f32[base + pos * stride] * weights[0];
+            for (int k = 1; k <= pc.radius; ++k) {
+                int m0 = boundary_idx(pos - k, n, pc.reflect);
+                int m1 = boundary_idx(pos + k, n, pc.reflect);
+                acc += src_f32[base + m0 * stride] * weights[k]
+                     + src_f32[base + m1 * stride] * weights[k];
+            }
+            val = acc;
+        } else {
+            int xm = max(x - 1, 0), xp = min(x + 1, pc.width - 1);
+            int ym = max(y - 1, 0), yp = min(y + 1, pc.height - 1);
+            float tl = src_f32[ym * pc.width + xm];
+            float tc = src_f32[ym * pc.width + x];
+            float tr = src_f32[ym * pc.width + xp];
+            float ml = src_f32[y * pc.width + xm];
+            float mr = src_f32[y * pc.width + xp];
+            float bl = src_f32[yp * pc.width + xm];
+            float bc = src_f32[yp * pc.width + x];
+            float br = src_f32[yp * pc.width + xp];
+            precise float dx = (tr - tl) * pc.smooth_a + (mr - ml) * pc.smooth_b + (br - bl) * pc.smooth_a;
+            precise float dy = (bl - tl) * pc.smooth_a + (bc - tc) * pc.smooth_b + (br - tr) * pc.smooth_a;
+            val = sqrt(dx * dx + dy * dy) / 1.4142135623730951;
+        }
+    }
+
+    if (pc.pack_mask != 0) {
+        uint cond = (valid && (pc.has_greater != 0 ? (val > pc.threshold) : (val != 0.0))) ? 1u : 0u;
+        s_bits[lid] = cond << (lid & 31u);
+        barrier();
+        if (lid < 8u) {
+            uint base = lid * 32u;
+            uint w = 0u;
+            for (uint k = 0u; k < 32u; ++k) w |= s_bits[base + k];
+            uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+            dst_words[wg * 8u + lid] = w;
+        }
+        return;
+    }
+
+    if (valid) {
+        if (isnan(val)) atomicOr(nan_flag, 1u);
+        dst_words[y * pc.width + x] = floatBitsToUint(val);
+    }
+}

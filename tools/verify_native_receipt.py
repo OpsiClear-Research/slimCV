@@ -3,12 +3,19 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
+import sys
 
 
 _ROOT = Path(__file__).resolve().parents[1]
-_REGISTRIES = {"slimcv": "kernelverify.json", "slimcv-cuda": "kernelverify-cuda.json"}
+_REGISTRIES = {
+    "slimcv": "kernelverify.json",
+    "slimcv-cuda": "kernelverify-cuda.json",
+    "slimcv-extensions": "kernelverify-extensions.json",
+    "slimcv-vulkan": "kernelverify-vulkan.json",
+}
 _STATUS = {"llvm": "proved", "boundary": "tested", "sanitizer": "tested", "performance": "measured"}
 
 
@@ -39,11 +46,24 @@ def _binary(record: dict, path_key: str, digest_key: str) -> None:
 
 
 def _llvm(result: dict, name: str, minimum: int) -> None:
+    from formal.smt.c_checks import valid_eikonal_checks, valid_lie_small_la_checks
     from formal.smt.checks import valid_mask_checks
+    from formal.smt.cycle5_checks import valid_exact_pred_checks
+    from formal.smt.cycle6_checks import valid_mot_kalman_checks, valid_polygon_clip_checks
     from formal.smt.gaussian_checks import valid_gaussian_checks
+    from formal.smt.parabolic_checks import valid_parabolic_checks
 
     checks = _rows(result, "checks")
-    validator = {"gaussian-refinement": valid_gaussian_checks, "mask-refinement": valid_mask_checks}.get(name)
+    validator = {
+        "eikonal-quad-refinement": valid_eikonal_checks,
+        "exact-predicates-refinement": valid_exact_pred_checks,
+        "gaussian-refinement": valid_gaussian_checks,
+        "lie-small-la-refinement": valid_lie_small_la_checks,
+        "mask-refinement": valid_mask_checks,
+        "mot-kalman-refinement": valid_mot_kalman_checks,
+        "parabolic-refinement": valid_parabolic_checks,
+        "polygon-clip-refinement": valid_polygon_clip_checks,
+    }.get(name)
     if validator is not None and not validator(checks, native=True):
         raise AssertionError(f"{name}: missing or invalid named proofs or negative controls")
     proved = False
@@ -62,6 +82,45 @@ def _llvm(result: dict, name: str, minimum: int) -> None:
             raise AssertionError(f"{name}: unresolved LLVM obligation {label}")
     if not proved or len(caught) < minimum:
         raise AssertionError(f"{name}: expected a positive proof and at least {minimum} caught negative controls")
+
+
+def _metric(metrics: dict, name: str, key: str) -> float:
+    value = metrics.get(key)
+    if type(value) not in (int, float) or not 0 < value <= sys.float_info.max:
+        raise AssertionError(f"{name}: {key} must be a finite positive number")
+    return value
+
+
+def _performance(result: dict, name: str) -> None:
+    metrics = result.get("metrics")
+    if not isinstance(metrics, dict) or not metrics:
+        raise AssertionError(f"{name}: missing performance metrics")
+    if name == "avx2-kernels-perf":
+        keys = ("bool_speedup", "poly_speedup", "sgm_speedup", "fast9_speedup",
+                "orient2d_filter_speedup", "dis_stats_speedup", "dram_bw_gbs", "peak_avx2_gops")
+        for key in keys:
+            _metric(metrics, name, key)
+        if len(metrics) != len(keys):
+            raise AssertionError(f"{name}: unexpected performance metrics")
+    elif name == "extensions-perf-cpu":
+        from formal.verify_extensions_perf import EXTRA_CASES
+        from formal.verify_pipeline_perf import POLICY
+
+        modules = json.loads((_ROOT / "spec/extensions.json").read_bytes())["modules"]
+        cases = (*modules, *EXTRA_CASES)
+        limit = POLICY["max_baseline_ratio"]
+        for case in cases:
+            median = _metric(metrics, name, f"{case}_median_ns")
+            baseline = _metric(metrics, name, f"{case}_baseline_ns")
+            ratio = _metric(metrics, name, f"{case}_ratio")
+            actual = median / baseline
+            # KernelVerify can round the serialized ratio to six decimal places.
+            if not math.isclose(ratio, actual, rel_tol=1e-6, abs_tol=1e-6):
+                raise AssertionError(f"{name}: inconsistent {case}_ratio")
+            if ratio > limit or actual > limit:
+                raise AssertionError(f"{name}: {case}_ratio exceeds {limit}")
+        if len(metrics) != 3 * len(cases):
+            raise AssertionError(f"{name}: unexpected performance metrics")
 
 
 def _project_checks(receipt: dict, checks: list[dict]) -> None:
@@ -85,8 +144,7 @@ def _project_checks(receipt: dict, checks: list[dict]) -> None:
             _llvm(result, name, check.get("require_negative_controls", 1))
         elif kind == "performance":
             result = _require(row.get("result"), f"{name}.result", passed=True)
-            if not isinstance(result.get("metrics"), dict) or not result["metrics"]:
-                raise AssertionError(f"{name}: missing performance metrics")
+            _performance(result, name)
     if remaining:
         raise AssertionError(f"Missing project checks: {', '.join(remaining)}")
 

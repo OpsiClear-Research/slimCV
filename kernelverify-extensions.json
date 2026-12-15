@@ -1,0 +1,19 @@
+{
+  "name": "slimcv-extensions",
+  "description": "Single-worker CPU regression check for 11 cases across seven SlimCV modules, including prime-size inverse FFT and all-boundary convex hulls, against a frozen, output-validated reference on the same host.",
+  "repo_root": ".",
+  "checks": [
+    {
+      "name": "extensions-perf-cpu",
+      "kind": "performance",
+      "command": [
+        "python",
+        "formal/verify_extensions_perf.py",
+        "--baseline",
+        "build/verify-receipts/extensions-baseline.json",
+        "--receipt",
+        "build/verify-receipts/extensions-perf.json"
+      ]
+    }
+  ]
+}

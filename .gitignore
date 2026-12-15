@@ -1,5 +1,6 @@
 # Build & packaging outputs
 build/
+/scratch/
 dist/
 cmake-build-*/
 CMakeUserPresets.json

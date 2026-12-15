@@ -115,6 +115,31 @@ inline int current_workers() {
     return slimcv::get_num_threads();
 }
 
+inline PyObject* forward_signature_call(
+    PyObject* fn,
+    PyObject* const* args,
+    Py_ssize_t n,
+    PyObject* kw
+) {
+    return PyObject_Vectorcall(fn, args, static_cast<std::size_t>(n), kw);
+}
+
+inline void expose_signature(nanobind::handle owner, PyMethodDef& def) {
+    nanobind::object target = owner.attr(def.ml_name);
+    nanobind::object mod_name = owner.attr("__name__");
+    nanobind::object fn = nanobind::steal<nanobind::object>(
+        PyCFunction_NewEx(&def, target.ptr(), mod_name.ptr()));
+    if (!fn.is_valid()) {
+        throw nanobind::python_error();
+    }
+    owner.attr(def.ml_name) = fn;
+}
+
+#define SLIMCV_EXPOSE_SIGNATURE(name, args)                                                     \
+    {#name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(                         \
+                ::slimcv::bindings::forward_signature_call)),                                   \
+     METH_FASTCALL | METH_KEYWORDS, #name "(" args ")\n--\n\n"}
+
 } // namespace slimcv::bindings
 
 // Wave 1 native nanobind submodule registrars
@@ -139,3 +164,75 @@ void bind_api_restoration(nanobind::module_& m);
 void bind_api_graph(nanobind::module_& m);
 void bind_api_io(nanobind::module_& m);
 void bind_api_future(nanobind::module_& m);
+void bind_api_fft(nanobind::module_& m);
+void bind_api_morphology_ext(nanobind::module_& sub, std::vector<const char*>& names);
+void bind_exposed_transform(nanobind::module_& sub, nanobind::list& names);
+void bind_exposed_filters(nanobind::module_& sub, nanobind::list& names);
+void bind_exposed_color(nanobind::module_& sub, nanobind::list& names);
+void bind_exposed_util(nanobind::module_& sub, nanobind::list& names);
+void bind_exposed_morphology(nanobind::module_& sub, nanobind::list& names);
+void bind_api_linalg(nanobind::module_& m);
+void bind_api_optimize(nanobind::module_& m);
+void bind_api_spatial(nanobind::module_& m);
+void bind_sparse_linalg(nanobind::module_& sub, nanobind::list& names);
+void bind_remap_transform(nanobind::module_& sub, nanobind::list& names);
+void bind_usac_measure(nanobind::module_& sub, nanobind::list& names);
+void bind_fast_filters(nanobind::module_& sub, nanobind::list& names);
+void bind_graph_ext(nanobind::module_& sub, nanobind::list& names);
+void bind_api_calib3d(nanobind::module_& m);
+void bind_api_tracking(nanobind::module_& m);
+void bind_api_vision3d(nanobind::module_& m);
+void bind_stereo_calib3d(nanobind::module_& sub, nanobind::list& names);
+void bind_optical_flow_registration(nanobind::module_& sub, nanobind::list& names);
+void bind_spatial_assignment(nanobind::module_& sub, nanobind::list& names);
+void bind_features_modern(nanobind::module_& sub, nanobind::list& names);
+void bind_detectors_feature(nanobind::module_& sub, nanobind::list& names);
+void bind_enhance_restoration(nanobind::module_& sub, nanobind::list& names);
+void bind_ecc_registration(nanobind::module_& sub, nanobind::list& names);
+void bind_pyramid_collapse_transform(nanobind::module_& sub, nanobind::list& names);
+void bind_wavelets_fft(nanobind::module_& sub, nanobind::list& names);
+void bind_hierarchies_segmentation(nanobind::module_& sub, nanobind::list& names);
+void bind_hierarchies_morphology(nanobind::module_& sub, nanobind::list& names);
+void bind_mser_feature(nanobind::module_& sub, nanobind::list& names);
+void bind_contours_measure(nanobind::module_& sub, nanobind::list& names);
+void bind_snic_segmentation(nanobind::module_& sub, nanobind::list& names);
+void bind_ba_calib3d(nanobind::module_& sub, nanobind::list& names);
+void bind_stitch_transform(nanobind::module_& sub, nanobind::list& names);
+void bind_nonrigid_registration(nanobind::module_& sub, nanobind::list& names);
+void bind_vision3d_mesh(nanobind::module_& sub, nanobind::list& names);
+void bind_level_set_segmentation(nanobind::module_& sub, nanobind::list& names);
+void bind_deconv_restoration(nanobind::module_& sub, nanobind::list& names);
+void bind_diffusion_filters(nanobind::module_& sub, nanobind::list& names);
+void bind_corr_tracking(nanobind::module_& sub, nanobind::list& names);
+void bind_chords_morphology(nanobind::module_& sub, nanobind::list& names);
+void bind_geometry_spatial(nanobind::module_& sub, nanobind::list& names);
+void bind_tilted_transform(nanobind::module_& sub, nanobind::list& names);
+void bind_histogram_exposure(nanobind::module_& sub, nanobind::list& names);
+void bind_bm3d_sr_restoration(nanobind::module_& sub, nanobind::list& names);
+void bind_topology_measure(nanobind::module_& sub, nanobind::list& names);
+void bind_medial_3d_morphology(nanobind::module_& sub, nanobind::list& names);
+void bind_affine_feature(nanobind::module_& sub, nanobind::list& names);
+void bind_color_isp(nanobind::module_& sub, nanobind::list& names);
+void bind_tomo3d_transform(nanobind::module_& sub, nanobind::list& names);
+void bind_radiomics_measure(nanobind::module_& sub, nanobind::list& names);
+void bind_vlad_feature(nanobind::module_& sub, nanobind::list& names);
+void bind_slam_calib3d(nanobind::module_& sub, nanobind::list& names);
+void bind_recon_vision3d(nanobind::module_& sub, nanobind::list& names);
+void bind_codecs_a_io(nanobind::module_& sub, nanobind::list& names);
+void bind_codecs_b_io(nanobind::module_& sub, nanobind::list& names);
+void bind_mot_video_tracking(nanobind::module_& sub, nanobind::list& names);
+void bind_geom2d_spatial(nanobind::module_& sub, nanobind::list& names);
+void bind_geom2d_morphology(nanobind::module_& sub, nanobind::list& names);
+void bind_document_transform(nanobind::module_& sub, nanobind::list& names);
+
+namespace slimcv::bind_api {
+void register_calib3d_sfm_ext(nanobind::module_& m);
+void register_calib3d_detectors_c6_ext(nanobind::module_& m);
+void register_vision3d_reg_ext(nanobind::module_& m);
+void register_vision3d_gsplat_ext(nanobind::module_& m);
+void register_restoration_comp_photo_ext(nanobind::module_& m);
+void register_color_comp_photo_ext(nanobind::module_& m);
+void register_transform_warp_vec_ext(nanobind::module_& m);
+void register_spatial_cdt_offset_ext(nanobind::module_& m);
+void register_feature_detectors_c6_ext(nanobind::module_& m);
+} // namespace slimcv::bind_api

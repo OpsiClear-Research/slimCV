@@ -10,9 +10,54 @@ import {
   withWasmInput,
   dtypeItemSize,
 } from '../ndarray.js';
+import { isOptionsObject } from '../helpers.js';
 import { AnyTypedArray, SlimCVWasmModule } from '../types.js';
 
 export type ArrayInput = NDArray | AnyTypedArray | Uint8ClampedArray | any[];
+
+export type GrabCutMode = 'auto' | 'init_with_rect' | 'init_with_mask' | 'eval';
+export type HierarchyMethod = 'area' | 'volume' | 'dynamics';
+
+export interface GrabCutOptions {
+  iter_count?: number;
+  mode?: GrabCutMode;
+  bgd_model?: ArrayInput | null;
+  fgd_model?: ArrayInput | null;
+}
+
+export interface AlphaExpansionOptions {
+  max_iters?: number;
+  init_labels?: ArrayInput | null;
+}
+
+export interface HierarchicalWatershedOptions {
+  marker_or_weights?: ArrayInput | HierarchyMethod | null;
+  method?: HierarchyMethod;
+}
+
+export interface UltrametricContourMapOptions {
+  hierarchy_method?: HierarchyMethod;
+}
+
+export interface SnicOptions {
+  n_segments?: number;
+  compactness?: number;
+  spacing?: number | readonly number[] | null;
+  convert2lab?: boolean | null;
+  mask?: ArrayInput | null;
+  start_label?: number;
+}
+
+export interface LevelSetNarrowBandOptions {
+  method?: 'chan_vese' | 'gac';
+  max_iters?: number;
+  mu?: number;
+  lambda1?: number;
+  lambda2?: number;
+  dt?: number;
+  reinit_interval?: number;
+  tol?: number;
+}
 
 export class ArrayMap {
   readonly in_values: NDArray;
@@ -756,9 +801,383 @@ export function createSegmentationModule(mod: SlimCVWasmModule) {
     );
   }
 
+  function unpackThreeWasmArrays(a: any, b: any, c: any): [NDArray, NDArray, NDArray] {
+    let arrA: NDArray;
+    let arrB: NDArray;
+    try {
+      arrA = readOutputArray(mod, a);
+    } catch (err) {
+      try { b?.delete?.(); } catch {}
+      try { c?.delete?.(); } catch {}
+      throw err;
+    }
+    try {
+      arrB = readOutputArray(mod, b);
+    } catch (err) {
+      try { c?.delete?.(); } catch {}
+      throw err;
+    }
+    const arrC = readOutputArray(mod, c);
+    return [arrA, arrB, arrC];
+  }
+
+  function grabcut(
+    image: ArrayInput,
+    mask_or_rect: ArrayInput,
+    iterCountOrOpts: number | GrabCutOptions = 5,
+    modeArg: GrabCutMode = 'auto',
+    options?: { bgd_model?: ArrayInput | null; fgd_model?: ArrayInput | null },
+  ): [NDArray, NDArray, NDArray] {
+    let iter_count = 5;
+    let mode: GrabCutMode = modeArg;
+    let bgd_model: ArrayInput | null = options?.bgd_model ?? null;
+    let fgd_model: ArrayInput | null = options?.fgd_model ?? null;
+    if (isOptionsObject(iterCountOrOpts)) {
+      iter_count = iterCountOrOpts.iter_count ?? 5;
+      mode = iterCountOrOpts.mode ?? modeArg;
+      bgd_model = iterCountOrOpts.bgd_model ?? bgd_model;
+      fgd_model = iterCountOrOpts.fgd_model ?? fgd_model;
+    } else {
+      iter_count = iterCountOrOpts;
+    }
+
+    const imgArr = asNDArray(image);
+    const morArr = asNDArray(mask_or_rect);
+    if (imgArr.ndim !== 2 && imgArr.ndim !== 3) {
+      throw new Error('grabcut image must be 2D (H, W) or 3D (H, W, C)');
+    }
+    const h = imgArr.shape[0];
+    const w = imgArr.shape[1];
+
+    const modeLow = mode.toLowerCase();
+    let resolvedMode: 'init_with_rect' | 'init_with_mask' | 'eval';
+    if (modeLow === 'auto') {
+      if (morArr.ndim === 1 && morArr.size === 4) {
+        resolvedMode = 'init_with_rect';
+      } else if (morArr.ndim === 2 && morArr.shape[0] === h && morArr.shape[1] === w) {
+        resolvedMode = (bgd_model !== null && bgd_model !== undefined && fgd_model !== null && fgd_model !== undefined)
+          ? 'eval'
+          : 'init_with_mask';
+      } else {
+        throw new Error('mask_or_rect must be a 4-element rect or (H, W) mask');
+      }
+    } else if (modeLow === 'init_with_rect' || modeLow === 'init_with_mask' || modeLow === 'eval') {
+      resolvedMode = modeLow;
+    } else {
+      throw new Error(`unsupported grabcut mode: '${mode}'`);
+    }
+
+    if (resolvedMode === 'init_with_rect') {
+      if (morArr.ndim !== 1 || morArr.size !== 4) {
+        throw new Error('rect must be a 4-element sequence (row, col, height, width)');
+      }
+      const rData = morArr.data as any;
+      const row = Math.trunc(Number(rData[0]));
+      const col = Math.trunc(Number(rData[1]));
+      const rectH = Math.trunc(Number(rData[2]));
+      const rectW = Math.trunc(Number(rData[3]));
+      return callWasm(() =>
+        withInputBuffer(mod, imgArr, (iptr, idt, ish) => {
+          const box = mod.segmentation_grabcut_rect(iptr, idt, ish, row, col, rectH, rectW, iter_count | 0);
+          return unpackThreeWasmArrays(box.mask, box.bgd_model, box.fgd_model);
+        }),
+      );
+    }
+
+    const hasModels =
+      bgd_model !== null && bgd_model !== undefined &&
+      fgd_model !== null && fgd_model !== undefined;
+    return callWasm(() =>
+      withInputBuffer(mod, imgArr, (iptr, idt, ish) =>
+        withInputBuffer(mod, morArr, (mptr, mdt, msh) =>
+          withOptionalInputBuffer(mod, hasModels ? bgd_model : null, (bptr, bdt, bsh) =>
+            withOptionalInputBuffer(mod, hasModels ? fgd_model : null, (fptr, fdt, fsh) => {
+              const box = mod.segmentation_grabcut_mask(
+                iptr, idt, ish,
+                mptr, mdt, msh,
+                bptr, bdt, bsh,
+                fptr, fdt, fsh,
+                hasModels,
+                resolvedMode,
+                iter_count | 0,
+              );
+              return unpackThreeWasmArrays(box.mask, box.bgd_model, box.fgd_model);
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function preparePairEdge2D(
+    val: number | ArrayInput,
+    compactH: number,
+    compactW: number,
+  ): NDArray {
+    if (typeof val === 'number') {
+      const buf = new Float64Array(compactH * compactW);
+      buf.fill(val);
+      return new NDArray(buf, [compactH, compactW], 'float64');
+    }
+    const arr = asNDArray(val);
+    if (arr.ndim === 0) {
+      const buf = new Float64Array(compactH * compactW);
+      buf.fill(Number((arr.data as any)[0]));
+      return new NDArray(buf, [compactH, compactW], 'float64');
+    }
+    return arr;
+  }
+
+  function alpha_expansion(
+    unary_costs: ArrayInput,
+    pair_right: number | ArrayInput,
+    pair_down: number | ArrayInput,
+    maxItersOrOpts: number | AlphaExpansionOptions = 5,
+    options?: { init_labels?: ArrayInput | null },
+  ): NDArray {
+    let max_iters = 5;
+    let init_labels = options?.init_labels ?? null;
+    if (isOptionsObject(maxItersOrOpts)) {
+      max_iters = maxItersOrOpts.max_iters ?? 5;
+      init_labels = maxItersOrOpts.init_labels ?? init_labels;
+    } else {
+      max_iters = maxItersOrOpts;
+    }
+    if (!Number.isInteger(max_iters) || max_iters < 0 || max_iters > 0x7fffffff) {
+      throw new RangeError('alpha_expansion max_iters must be a non-negative 32-bit integer');
+    }
+
+    const uArr = asNDArray(unary_costs);
+    if (uArr.ndim !== 3) {
+      throw new Error('unary_costs must have shape (H, W, L)');
+    }
+    const [h, w, labels] = uArr.shape;
+    if (Array.isArray(init_labels)) {
+      // Nested JS arrays normally become float64. Check before flattening so
+      // ragged rows and non-integers cannot be silently reshaped or truncated.
+      if (init_labels.length !== h) throw new RangeError('init_labels must have shape (H, W)');
+      const values = new Uint32Array(h * w);
+      let i = 0;
+      for (const row of init_labels) {
+        if (!Array.isArray(row) || row.length !== w) {
+          throw new RangeError('init_labels must have shape (H, W)');
+        }
+        for (const value of row) {
+          if (!Number.isInteger(value)) throw new TypeError('init_labels must contain integers');
+          if (value < 0 || value >= labels) throw new RangeError('init_labels out of range');
+          values[i++] = value;
+        }
+      }
+      init_labels = new NDArray(values, [h, w], 'uint32');
+    }
+    const rArr = preparePairEdge2D(pair_right, h, w > 0 ? w - 1 : 0);
+    const dArr = preparePairEdge2D(pair_down, h > 0 ? h - 1 : 0, w);
+
+    return callWasm(() =>
+      withInputBuffer(mod, uArr, (uptr, udt, ush) =>
+        withInputBuffer(mod, rArr, (rptr, rdt, rsh) =>
+          withInputBuffer(mod, dArr, (dptr, ddt, dsh) =>
+            withOptionalInputBuffer(mod, init_labels, (iptr, idt, ish) =>
+              readOutputArray(
+                mod,
+                mod.segmentation_alpha_expansion(
+                  uptr, udt, ush, rptr, rdt, rsh, dptr, ddt, dsh, max_iters, iptr, idt, ish,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function hierarchical_watershed(
+    gradient: ArrayInput,
+    markerOrWeights: ArrayInput | HierarchyMethod | null | HierarchicalWatershedOptions = null,
+  ): [NDArray, NDArray, NDArray] {
+    let gradInput: ArrayInput = gradient;
+    let markersInput: ArrayInput | null = null;
+    let method: HierarchyMethod = 'dynamics';
+
+    let arg: ArrayInput | HierarchyMethod | null | undefined;
+    if (isOptionsObject(markerOrWeights)) {
+      const opts = markerOrWeights as HierarchicalWatershedOptions;
+      method = opts.method ?? 'dynamics';
+      arg = opts.marker_or_weights ?? null;
+    } else {
+      arg = markerOrWeights;
+    }
+
+    if (typeof arg === 'string') {
+      method = arg;
+    } else if (arg !== null && arg !== undefined) {
+      const mow = asNDArray(arg);
+      const isIntOrBool =
+        mow.dtype === 'bool' ||
+        mow.dtype === 'int8' ||
+        mow.dtype === 'uint8' ||
+        mow.dtype === 'int16' ||
+        mow.dtype === 'uint16' ||
+        mow.dtype === 'int32' ||
+        mow.dtype === 'uint32' ||
+        mow.dtype === 'int64' ||
+        mow.dtype === 'uint64';
+      if (isIntOrBool) {
+        markersInput = mow;
+      } else {
+        gradInput = mow;
+      }
+    }
+
+    const hasMarkers = markersInput !== null;
+    return callWasm(() =>
+      withInputBuffer(mod, gradInput, (gptr, gdt, gsh) =>
+        withOptionalInputBuffer(mod, markersInput, (mptr, mdt, msh) => {
+          const box = mod.segmentation_hierarchical_watershed(
+            gptr, gdt, gsh, mptr, mdt, msh, hasMarkers, method,
+          );
+          return unpackThreeWasmArrays(box.parent, box.alt, box.labels);
+        }),
+      ),
+    );
+  }
+
+  function ultrametric_contour_map(
+    image_or_grad: ArrayInput,
+    hierarchyMethodOrOpts: HierarchyMethod | UltrametricContourMapOptions = 'area',
+  ): NDArray {
+    const hierarchy_method = isOptionsObject(hierarchyMethodOrOpts)
+      ? (hierarchyMethodOrOpts.hierarchy_method ?? 'area')
+      : hierarchyMethodOrOpts;
+    return withWasmInput(mod, image_or_grad, (ptr, dt, sh) =>
+      readOutputArray(mod, mod.segmentation_ultrametric_contour_map(ptr, dt, sh, hierarchy_method)),
+    );
+  }
+
+  function snic(
+    image: ArrayInput,
+    nSegmentsOrOpts: number | SnicOptions = 100,
+    compactnessArg = 10.0,
+    options?: Omit<SnicOptions, 'n_segments' | 'compactness'>,
+  ): NDArray {
+    let n_segments = 100;
+    let compactness = compactnessArg;
+    let spacing = options?.spacing ?? null;
+    let convert2lab = options?.convert2lab ?? null;
+    let mask = options?.mask ?? null;
+    let start_label = options?.start_label ?? 1;
+
+    if (isOptionsObject(nSegmentsOrOpts)) {
+      n_segments = nSegmentsOrOpts.n_segments ?? 100;
+      compactness = nSegmentsOrOpts.compactness ?? compactnessArg;
+      spacing = nSegmentsOrOpts.spacing ?? spacing;
+      convert2lab = nSegmentsOrOpts.convert2lab ?? convert2lab;
+      mask = nSegmentsOrOpts.mask ?? mask;
+      start_label = nSegmentsOrOpts.start_label ?? start_label;
+    } else {
+      n_segments = nSegmentsOrOpts;
+    }
+
+    const arr = asNDArray(image);
+    const hasMask = mask !== null && mask !== undefined;
+    const maskArr = hasMask ? asNDArray(mask!) : null;
+    const convert2labMode = convert2lab === null || convert2lab === undefined ? -1 : (convert2lab ? 1 : 0);
+
+    let spVals: number[];
+    if (spacing === null || spacing === undefined) {
+      spVals = [];
+    } else if (typeof spacing === 'number') {
+      let rank = 2;
+      if (arr.ndim === 4) {
+        rank = 3;
+      } else if (arr.ndim === 3) {
+        if (convert2labMode === 1) rank = 2;
+        else if (maskArr && maskArr.ndim === 3) rank = 3;
+        else if (maskArr && maskArr.ndim === 2) rank = 2;
+        else if (arr.shape[2] <= 4) rank = 2;
+        else rank = 3;
+      }
+      spVals = new Array<number>(rank).fill(spacing);
+    } else {
+      spVals = [...spacing];
+    }
+
+    return callWasm(() =>
+      withInputBuffer(mod, arr, (iptr, idt, ish) =>
+        withOptionalInputBuffer(mod, maskArr, (mptr, mdt, msh) => {
+          const spVec = toVecDouble(mod, spVals);
+          try {
+            return readOutputArray(
+              mod,
+              mod.segmentation_snic(
+                iptr, idt, ish,
+                n_segments | 0,
+                Number(compactness),
+                spVec,
+                convert2labMode,
+                mptr, mdt, msh,
+                hasMask,
+                start_label | 0,
+              ),
+            );
+          } finally {
+            spVec.delete();
+          }
+        }),
+      ),
+    );
+  }
+
+  function level_set_narrow_band(
+    image: ArrayInput,
+    init_phi: ArrayInput | LevelSetNarrowBandOptions | null = null,
+    options: LevelSetNarrowBandOptions = {},
+  ): [NDArray, NDArray] {
+    let phiInput: ArrayInput | null = null;
+    let opts: LevelSetNarrowBandOptions = options;
+    if (isOptionsObject(init_phi)) {
+      opts = init_phi as LevelSetNarrowBandOptions;
+    } else {
+      phiInput = (init_phi ?? null) as ArrayInput | null;
+    }
+    const {
+      method = 'chan_vese',
+      max_iters = 200,
+      mu = 0.2,
+      lambda1 = 1.0,
+      lambda2 = 1.0,
+      dt = 0.5,
+      reinit_interval = 10,
+      tol = 1e-3,
+    } = opts;
+
+    return callWasm(() =>
+      withInputBuffer(mod, image, (iptr, idt, ish) =>
+        withOptionalInputBuffer(mod, phiInput, (pptr, pdt, psh, pArr) => {
+          const box = mod.segmentation_level_set_narrow_band(
+            iptr, idt, ish,
+            pArr !== null, pptr, pdt, psh,
+            method, Math.trunc(max_iters), Number(mu), Number(lambda1), Number(lambda2),
+            Number(dt), Math.trunc(reinit_interval), Number(tol),
+          );
+          let mask: NDArray;
+          try {
+            mask = readOutputArray(mod, box.mask);
+          } catch (err) {
+            try { box.phi?.delete?.(); } catch {}
+            throw err;
+          }
+          const phi = readOutputArray(mod, box.phi);
+          return [mask, phi] as [NDArray, NDArray];
+        }),
+      ),
+    );
+  }
+
   return {
     ArrayMap,
     active_contour,
+    alpha_expansion,
     chan_vese,
     checkerboard_level_set,
     clear_border,
@@ -768,8 +1187,11 @@ export function createSegmentationModule(mod: SlimCVWasmModule) {
     find_boundaries,
     flood,
     flood_fill,
+    grabcut,
+    hierarchical_watershed,
     inverse_gaussian_gradient,
     join_segmentations,
+    level_set_narrow_band,
     mark_boundaries,
     morphological_chan_vese,
     morphological_geodesic_active_contour,
@@ -777,6 +1199,8 @@ export function createSegmentationModule(mod: SlimCVWasmModule) {
     random_walker,
     relabel_sequential,
     slic,
+    snic,
+    ultrametric_contour_map,
     watershed,
   };
 }

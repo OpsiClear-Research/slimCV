@@ -36,14 +36,20 @@ MODULES = [(xx.filters, reference_filters), (xx.color, reference_color), (xx.uti
            (xx.graph, reference_graph), (xx.registration, reference_registration),
            (native_rank,reference_rank),(native_rank_generic,reference_rank_generic),
            (native_rank_bilateral,reference_rank_bilateral)]
+_EXTENSION_SPEC = json.loads((Path(__file__).resolve().parents[1] / 'spec/extensions.json').read_bytes())
+_EXTENSION_APIS = frozenset(entry['api'] for entry in _EXTENSION_SPEC['entries'])
+
+def _mod_name(mod):
+    return mod.__name__.removeprefix('slimcv._core.').removeprefix('slimcv.')
+
 FUNCTIONS = [(native, original, name) for native, original in MODULES for name in native.__all__
-             if not inspect.isclass(getattr(native,name))]
+             if not inspect.isclass(getattr(native,name)) and f'{_mod_name(native)}.{name}' not in _EXTENSION_APIS]
 # Pinned generic exposes these callable identity aliases outside star exports.
 # Exercise signatures and values independently of the advertised __all__ list.
 FUNCTIONS += [(native_rank_generic, reference_rank_generic, name)
               for name in ('sum', 'windowed_histogram', 'majority') if name not in native_rank_generic.__all__]
 CLASSES = [(native,original,name) for native,original in MODULES for name in native.__all__
-           if inspect.isclass(getattr(native,name))]
+           if inspect.isclass(getattr(native,name)) and f'{_mod_name(native)}.{name}' not in _EXTENSION_APIS]
 
 _OWNED_ARRAY_ENTRIES = {
     'feature.match_descriptors': 'match_descriptors_bool',
@@ -96,10 +102,6 @@ _FINAL477_APIS = frozenset({
     'transform.resize_local_mean', 'transform.warp', 'transform.warp_coords', 'transform.rotate', 'transform.swirl',
     'transform.warp_polar', 'transform.estimate_transform', 'transform.radon', 'transform.iradon', 'transform.iradon_sart',
 })
-
-def _mod_name(mod):
-    return mod.__name__.removeprefix('slimcv._core.').removeprefix('slimcv.')
-
 
 VALUE_CASES = [
     (native, original, name, dtype, shape)
@@ -154,11 +156,11 @@ def test_registry_matches_per_function_tests():
     tested = {_mod_name(module)+'.'+name for module, _, name in FUNCTIONS}
     # The standalone suites exercise direct nanobind exports for draw, data, io, and future.
     tested.update(f'{name}.{fn}' for name in ('draw', 'data', 'io', 'future') for fn in getattr(xx, name).__all__
-                  if not isinstance(getattr(getattr(xx, name), fn), type))
+                  if not isinstance(getattr(getattr(xx, name), fn), type) and f'{name}.{fn}' not in _EXTENSION_APIS)
     assert tested == set(native_functions())
     tested_classes = {_mod_name(module)+'.'+name for module, _, name in CLASSES}
     tested_classes.update(f'{name}.{fn}' for name in ('io', 'future') for fn in getattr(xx, name).__all__
-                          if isinstance(getattr(getattr(xx, name), fn), type))
+                          if isinstance(getattr(getattr(xx, name), fn), type) and f'{name}.{fn}' not in _EXTENSION_APIS)
     assert tested_classes == set(native_classes())
     assert set(class_metadata_providers()) == {'util.FailedEstimationAccessError'}
     assert inspect.isclass(xx.util.FailedEstimationAccessError)

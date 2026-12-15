@@ -1,19 +1,35 @@
 #include <slimcv/rolling_ball.hpp>
 #include <slimcv/rolling_ball_kernels.hpp>
+#include <slimcv/distance_transform.hpp>
 #include "slimcv/runtime.hpp"
 #include "execution.hpp"
 #include "half.hpp"
 #include <cfenv>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
 #endif
-namespace slimcv { namespace {
+namespace slimcv {
+#ifdef SLIMCV_AVX2
+namespace simd {
+std::size_t rolling_ball_scan_row_f32(
+    const float* padded, const float* difference, std::size_t base, std::size_t width,
+    const detail::RollingBallActiveRow* active_rows, std::size_t active_count,
+    bool safe, unsigned char* out);
+std::size_t rolling_ball_scan_row_f64(
+    const double* padded, const double* difference, std::size_t base, std::size_t width,
+    const detail::RollingBallActiveRow* active_rows, std::size_t active_count,
+    bool safe, unsigned char* out);
+}
+#endif
+namespace {
 constexpr std::size_t rank_limit=32;
 std::size_t product(const std::vector<std::ptrdiff_t>& shape,bool positive=false) {
     std::size_t n=1;
@@ -82,8 +98,7 @@ template<class T> static void scan_difference(
         }
     }
     const auto last=std::size_t(g.kernel_shape.back()),rows=k/last;
-    struct ActiveRow {std::size_t row_off,kernel_off,j_first,j_last;};
-    std::vector<ActiveRow> active_rows;
+    std::vector<RollingBallActiveRow> active_rows;
     active_rows.reserve(rows);
     const T inf=std::numeric_limits<T>::infinity();
     for(std::size_t r=0;r<rows;++r) {
@@ -104,11 +119,28 @@ template<class T> static void scan_difference(
     const auto output_rows=n/width;
     const int team=n>(detail::parallel_min-1)/k
         ? int(std::min(output_rows,std::size_t(workers))):1;
+    const bool vectorized=has_avx2();
+    (void)vectorized;
     detail::partition(output_rows,team,[&](auto begin,auto end,auto){
         for(auto row=begin;row<end;++row) {
             const auto first=row*width;
             auto base=offset(first,g.shape,strides);
-            for(auto i=first;i<first+width;++i,++base) {
+            std::size_t col=0;
+#ifdef SLIMCV_AVX2
+            if(vectorized && !active_rows.empty() && width>=(std::is_same_v<T,float>?std::size_t{8}:std::size_t{4})) {
+                if constexpr(std::is_same_v<T,float>) {
+                    col=simd::rolling_ball_scan_row_f32(
+                        padded.data(),difference,base,width,
+                        active_rows.data(),active_rows.size(),safe,out+first*sizeof(T));
+                } else {
+                    col=simd::rolling_ball_scan_row_f64(
+                        padded.data(),difference,base,width,
+                        active_rows.data(),active_rows.size(),safe,out+first*sizeof(T));
+                }
+            }
+#endif
+            base+=col;
+            for(auto i=first+col;i<first+width;++i,++base) {
                 T minimum=inf;
                 for(const auto& ar:active_rows) {
                     const auto start=base+ar.row_off,kernel=ar.kernel_off;
@@ -303,5 +335,233 @@ RollingBallResult rolling_ball(RollingBallStorage input,const RollingBallGeometr
     if(input.half||input.type==PixelType::float32)return storage_operation<float>(input,g,custom,radius,safe,workers);
     return storage_operation<double>(input,g,custom,radius,safe,workers);
 }
+
+namespace {
+
+std::size_t checked_shape_count(std::span<const std::size_t> shape,const char* caller) {
+    if(shape.empty()||shape.size()>rank_limit)
+        throw std::invalid_argument(std::string(caller)+" rank outside [1,32]");
+    std::size_t count=1;
+    for(std::size_t s:shape) {
+        if(s==0)return 0;
+        if(count>std::numeric_limits<std::size_t>::max()/s)
+            throw std::overflow_error(std::string(caller)+" shape product overflow");
+        count*=s;
+    }
+    return count;
+}
+
+template<class T>
+RollingBallGeometry contiguous_geometry(std::span<const std::size_t> shape) {
+    RollingBallGeometry g;
+    const std::size_t ndim=shape.size();
+    g.shape.resize(ndim);
+    g.strides.resize(ndim);
+    std::ptrdiff_t step=static_cast<std::ptrdiff_t>(sizeof(T));
+    for(std::size_t d=ndim;d-->0;) {
+        g.shape[d]=static_cast<std::ptrdiff_t>(shape[d]);
+        g.strides[d]=step;
+        step*=g.shape[d];
+    }
+    return g;
+}
+
+} // namespace
+
+template<class T>
+void rolling_ball_parabolic_into(
+    const T* input,
+    T* output,
+    std::span<const std::size_t> shape,
+    double radius,
+    std::span<const double> sampling,
+    bool light_background) {
+    static_assert(std::is_same_v<T,float>||std::is_same_v<T,double>);
+    const std::size_t count=checked_shape_count(shape,"rolling_ball_parabolic_into");
+    if(!std::isfinite(radius)||radius<0.0)
+        throw std::invalid_argument("rolling_ball_parabolic_into requires finite non-negative radius");
+    if(!sampling.empty()&&sampling.size()!=shape.size())
+        throw std::invalid_argument("rolling_ball_parabolic_into sampling length must match shape rank");
+    for(double s:sampling) {
+        if(!std::isfinite(s)||s<0.0)
+            throw std::invalid_argument("rolling_ball_parabolic_into sampling must be finite and non-negative");
+    }
+    if(count==0)return;
+    if(!input||!output)
+        throw std::invalid_argument("rolling_ball_parabolic_into requires valid input/output buffers");
+    if(radius==0.0) {
+        if(input!=output)std::copy_n(input,count,output);
+        return;
+    }
+    const double weight_scale=1.0/(2.0*radius);
+    std::vector<T> tmp(count);
+    parabolic_envelope_nd_into<T>(input,tmp.data(),shape,sampling,!light_background,weight_scale);
+    parabolic_envelope_nd_into<T>(tmp.data(),output,shape,sampling,light_background,weight_scale);
+}
+
+template void rolling_ball_parabolic_into<float>(
+    const float*,float*,std::span<const std::size_t>,double,std::span<const double>,bool);
+template void rolling_ball_parabolic_into<double>(
+    const double*,double*,std::span<const std::size_t>,double,std::span<const double>,bool);
+
+template<class T>
+void rolling_ball_fast_into(
+    const T* input,
+    T* output,
+    std::span<const std::size_t> shape,
+    double radius,
+    int shrink_factor,
+    bool light_background,
+    bool nansafe,
+    int workers) {
+    static_assert(std::is_same_v<T,float>||std::is_same_v<T,double>);
+    const std::size_t count=checked_shape_count(shape,"rolling_ball_fast_into");
+    if(!std::isfinite(radius)||radius<0.0)
+        throw std::invalid_argument("rolling_ball_fast_into requires finite non-negative radius");
+    if(shrink_factor<0)
+        throw std::invalid_argument("rolling_ball_fast_into shrink_factor must be >= 0");
+    workers_snapshot(workers);
+    if(count==0)return;
+    if(!input||!output)
+        throw std::invalid_argument("rolling_ball_fast_into requires valid input/output buffers");
+    if(radius==0.0) {
+        if(input!=output)std::copy_n(input,count,output);
+        return;
+    }
+
+    const int shrink=shrink_factor>0
+        ? shrink_factor
+        : (radius<=10.0?1:(radius<=30.0?2:(radius<=100.0?4:8)));
+    const std::size_t ndim=shape.size();
+
+    if(shrink==1) {
+        const auto g=contiguous_geometry<T>(shape);
+        if(!light_background) {
+            auto bg=rolling_ball(input,g,static_cast<const T*>(nullptr),radius,nansafe,workers);
+            std::copy_n(bg.data(),count,output);
+        } else {
+            std::vector<T> neg(count);
+            for(std::size_t i=0;i<count;++i)neg[i]=-input[i];
+            auto bg=rolling_ball(neg.data(),g,static_cast<const T*>(nullptr),radius,nansafe,workers);
+            for(std::size_t i=0;i<count;++i)output[i]=-bg[i];
+        }
+        return;
+    }
+
+    const std::size_t su=static_cast<std::size_t>(shrink);
+    std::vector<std::size_t> coarse_shape(ndim);
+    std::size_t coarse_count=1;
+    for(std::size_t d=0;d<ndim;++d) {
+        coarse_shape[d]=(shape[d]+su-1)/su;
+        coarse_count*=coarse_shape[d];
+    }
+    std::vector<std::size_t> coarse_strides(ndim,1);
+    for(std::size_t d=ndim;d-->1;) {
+        coarse_strides[d-1]=coarse_strides[d]*coarse_shape[d];
+    }
+
+    std::vector<T> coarse_in(coarse_count,T(0));
+    std::vector<std::uint8_t> seen(coarse_count,0);
+    std::vector<std::size_t> coord(ndim,0);
+    std::size_t cidx=0;
+    for(std::size_t i=0;i<count;++i) {
+        const T val=light_background?-input[i]:input[i];
+        if(!seen[cidx]) {
+            seen[cidx]=1;
+            coarse_in[cidx]=val;
+        } else {
+            const T cur=coarse_in[cidx];
+            if(cur>val||(nansafe&&std::isnan(val))) {
+                if(!(nansafe&&std::isnan(cur)))coarse_in[cidx]=val;
+            }
+        }
+        if(i+1==count)break;
+        for(std::size_t d=ndim;d-->0;) {
+            const std::size_t prev_c=coord[d]/su;
+            if(++coord[d]<shape[d]) {
+                const std::size_t next_c=coord[d]/su;
+                if(next_c!=prev_c)cidx+=coarse_strides[d];
+                break;
+            }
+            cidx-=prev_c*coarse_strides[d];
+            coord[d]=0;
+        }
+    }
+
+    const T inv_shrink=static_cast<T>(1.0/static_cast<double>(shrink));
+    for(std::size_t i=0;i<coarse_count;++i)coarse_in[i]*=inv_shrink;
+
+    const auto cg=contiguous_geometry<T>(coarse_shape);
+    auto cur=rolling_ball(
+        coarse_in.data(),cg,static_cast<const T*>(nullptr),
+        radius/static_cast<double>(shrink),nansafe,workers);
+    const T scale_back=static_cast<T>(light_background?-double(shrink):double(shrink));
+    for(std::size_t i=0;i<coarse_count;++i)cur[i]*=scale_back;
+
+    // Separable ND multilinear upsampling from coarse_shape to shape.
+    std::vector<std::size_t> cur_shape=coarse_shape;
+    std::size_t cur_count=coarse_count;
+    for(std::size_t axis=ndim;axis-->0;) {
+        const std::size_t clen=cur_shape[axis];
+        const std::size_t flen=shape[axis];
+        if(clen==flen)continue;
+
+        std::vector<std::size_t> next_shape=cur_shape;
+        next_shape[axis]=flen;
+        const std::size_t next_count=(cur_count/clen)*flen;
+        std::vector<T> next_buf(next_count);
+
+        std::vector<double> centers(clen);
+        for(std::size_t c=0;c<clen;++c) {
+            const std::size_t lo=c*su;
+            const std::size_t hi=std::min(flen,(c+1)*su)-1;
+            centers[c]=0.5*static_cast<double>(lo+hi);
+        }
+        std::vector<std::size_t> c0(flen),c1(flen);
+        std::vector<double> wt(flen);
+        std::size_t cursor=0;
+        for(std::size_t x=0;x<flen;++x) {
+            const double dx=static_cast<double>(x);
+            if(clen==1||dx<=centers[0]) {
+                c0[x]=0;c1[x]=0;wt[x]=0.0;
+            } else if(dx>=centers[clen-1]) {
+                c0[x]=clen-1;c1[x]=clen-1;wt[x]=0.0;
+            } else {
+                while(cursor+1<clen && centers[cursor+1]<dx)++cursor;
+                c0[x]=cursor;
+                c1[x]=cursor+1;
+                const double denom=centers[cursor+1]-centers[cursor];
+                wt[x]=denom>0.0?(dx-centers[cursor])/denom:0.0;
+            }
+        }
+
+        std::size_t stride=1;
+        for(std::size_t e=axis+1;e<ndim;++e)stride*=cur_shape[e];
+        const std::size_t in_span=clen*stride;
+        const std::size_t out_span=flen*stride;
+        const std::size_t lines=cur_count/clen;
+        for(std::size_t line=0;line<lines;++line) {
+            const std::size_t block=line/stride;
+            const std::size_t rem=line%stride;
+            const std::size_t in_base=block*in_span+rem;
+            const std::size_t out_base=block*out_span+rem;
+            for(std::size_t x=0;x<flen;++x) {
+                const double a=static_cast<double>(cur[in_base+c0[x]*stride]);
+                const double b=static_cast<double>(cur[in_base+c1[x]*stride]);
+                next_buf[out_base+x*stride]=static_cast<T>((1.0-wt[x])*a+wt[x]*b);
+            }
+        }
+        cur=std::move(next_buf);
+        cur_shape=std::move(next_shape);
+        cur_count=next_count;
+    }
+
+    std::copy_n(cur.data(),count,output);
+}
+
+template void rolling_ball_fast_into<float>(
+    const float*,float*,std::span<const std::size_t>,double,int,bool,bool,int);
+template void rolling_ball_fast_into<double>(
+    const double*,double*,std::span<const std::size_t>,double,int,bool,bool,int);
 
 }

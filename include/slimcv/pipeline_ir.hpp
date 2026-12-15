@@ -142,6 +142,18 @@ inline OperatorInfo describe(Transform op) noexcept {
     case Op::clamp:    return native(Family::pointwise, 2, 8, 0, P::preserve, true);
     case Op::scale: case Op::add: case Op::invert:
         return native(Family::pointwise, 1, 8, 0, P::preserve, true);
+    case Op::box_filter:
+        return native(Family::separable, 8, 12, 0, P::normalized);
+    case Op::iir_gaussian:
+        return native(Family::separable, 24, 16, 0, P::normalized);
+    case Op::remap:
+        return native(Family::geometric, 16, 20, 0, P::preserve);
+    case Op::parabolic_envelope:
+        return native(Family::separable, 16, 16, 0, P::f64);
+    case Op::integral:
+        return native(Family::reduction, 4, 12, 0, P::f64);
+    case Op::binary_pointwise:
+        return native(Family::pointwise, 1, 16, 0, P::f64);
     }
     return {};
 }

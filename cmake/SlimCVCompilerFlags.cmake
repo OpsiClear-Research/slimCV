@@ -54,6 +54,7 @@ set(SLIMCV_CORE_FP_STRICT_ROUNDING_SOURCES
     src/data_loaders_b.cpp
     src/data_shepp_logan_phantom.cpp
     src/denoise_bilateral.cpp
+    src/distance_transform.cpp
     src/draw_coordinates.cpp
     src/draw_haar_like_feature.cpp
     src/draw_multiblock_lbp.cpp
@@ -72,6 +73,7 @@ set(SLIMCV_CORE_FP_STRICT_ROUNDING_SOURCES
     src/flood_fill.cpp
     src/footprint_shapes.cpp
     src/future_filters.cpp
+    src/geom2d_ops.cpp
     src/geometric_models.cpp
     src/graph_paths.cpp
     src/graph_rag.cpp
@@ -140,6 +142,9 @@ set(SLIMCV_CORE_FP_STRICT_ROUNDING_SOURCES
     src/sift.cpp
     src/skeletonize.cpp
     src/slic.cpp
+    src/slimcv_c.cpp
+    src/spatial_cdt_offset.cpp
+    src/spatial_geometry.cpp
     src/structural_similarity.cpp
     src/subdivide_polygon.cpp
     src/thin.cpp
@@ -158,15 +163,43 @@ set(SLIMCV_CORE_FP_STRICT_ROUNDING_SOURCES
 
 # Strict without rounding-math (MSVC /fp:strict; non-MSVC inherits target -ffp-contract=off -fno-fast-math).
 set(SLIMCV_CORE_FP_STRICT_SOURCES
+    src/agast.cpp
+    src/akaze.cpp
+    src/anisotropic_diffusion.cpp
+    src/calib3d_ba.cpp
+    src/calib3d_camera.cpp
+    src/calib3d_fisheye_stereo.cpp
+    src/calib3d_omni_handeye.cpp
+    src/calib3d_pose_graph.cpp
+    src/calib3d_sfm.cpp
+    src/calib3d_solvers.cpp
+    src/calib3d_vio_direct.cpp
     src/clahe.cpp
+    src/codecs_hdr_exr.cpp
+    src/codecs_jpeg.cpp
+    src/codecs_png.cpp
+    src/codecs_tiff.cpp
+    src/color_isp.cpp
+    src/comp_photo.cpp
     src/component_consumers.cpp
     src/components.cpp
     src/contrast.cpp
     src/corner_response.cpp
+    src/deconvolve_admm.cpp
+    src/denoise_bm3d.cpp
+    src/document_dewarp.cpp
     src/downscale.cpp
     src/draw_ellipse_perimeter.cpp
     src/draw_ellipsoid.cpp
+    src/ecc.cpp
+    src/eikonal.cpp
+    src/fast_filters.cpp
+    src/feature_affine_cov.cpp
+    src/feature_codes.cpp
+    src/feature_lbd_pc_ght.cpp
     src/fft.cpp
+    src/fiducials.cpp
+    src/find_contours_hierarchy.cpp
     src/footprint_decomposition.cpp
     src/footprint_dense.cpp
     src/footprint_util.cpp
@@ -174,23 +207,42 @@ set(SLIMCV_CORE_FP_STRICT_SOURCES
     src/gabor.cpp
     src/gabor_filter.cpp
     src/gaussian_nd.cpp
+    src/geometry_detectors.cpp
+    src/gpu_heavy_kernels.cpp
+    src/gpu_vulkan_kernels.cpp
+    src/grabcut.cpp
     src/gradient_nd.cpp
+    src/hdr_enhance.cpp
     src/hessian.cpp
     src/hessian_det.cpp
+    src/hierarchies.cpp
     src/histogram_matching.cpp
     src/hysteresis.cpp
     src/image_nd.cpp
+    src/inpaint_patchmatch.cpp
+    src/inpaint_telea.cpp
     src/integral.cpp
     src/integrate.cpp
     src/kitchen.cpp
     src/label_color.cpp
+    src/level_set_narrow_band.cpp
     src/li.cpp
+    src/lie.cpp
+    src/linalg.cpp
     src/line_nd.cpp
+    src/lsd.cpp
+    src/maxflow.cpp
+    src/medial_axis_3d.cpp
     src/median.cpp
     src/meijering.cpp
     src/metrics.cpp
+    src/morphology_chords.cpp
     src/multiotsu.cpp
     src/normalized_mutual_information.cpp
+    src/optical_flow_dis.cpp
+    src/optical_flow_pyrlk.cpp
+    src/optimize.cpp
+    src/parallel_scan.cpp
     src/pipeline_avx512.cpp
     src/pipeline_batch.cpp
     src/pipeline_cost.cpp
@@ -199,17 +251,52 @@ set(SLIMCV_CORE_FP_STRICT_SOURCES
     src/pipeline_neon.cpp
     src/pipeline_tuning.cpp
     src/pipeline_vector.cpp
+    src/pipeline_vulkan.cpp
+    src/poisson_blend.cpp
     src/projective.cpp
+    src/radiomics.cpp
     src/rank.cpp
+    src/registration_nonrigid.cpp
     src/resize_clip.cpp
     src/resize_half.cpp
     src/resize_range.cpp
     src/sato.cpp
     src/shape_index.cpp
+    src/simd_portable_hot.cpp
+    src/snic.cpp
     src/sparse.cpp
+    src/sparse_cholesky.cpp
+    src/sparse_linalg.cpp
+    src/spatial_assignment.cpp
+    src/spatial_index.cpp
     src/spline.cpp
+    src/stereo_patchmatch.cpp
+    src/stereo_rectify.cpp
+    src/stitch_panorama.cpp
     src/structure_tensor.cpp
+    src/superres_btv.cpp
     src/symmetric_eigen.cpp
+    src/tomography_3d.cpp
+    src/topology_persistence.cpp
+    src/tracking_bgsub.cpp
+    src/tracking_corr.cpp
+    src/tracking_kalman.cpp
+    src/tracking_mot.cpp
+    src/tracking_video.cpp
+    src/usac.cpp
+    src/vision3d_gsplat.cpp
+    src/vision3d_icp.cpp
+    src/vision3d_io.cpp
+    src/vision3d_mesh.cpp
+    src/vision3d_mesh_ops.cpp
+    src/vision3d_mvs.cpp
+    src/vision3d_pointcloud.cpp
+    src/vision3d_poisson.cpp
+    src/vision3d_reg.cpp
+    src/vision3d_tsdf.cpp
+    src/vlad.cpp
+    src/warp_vectorize.cpp
+    src/wavelets.cpp
     src/window.cpp
 )
 
@@ -274,6 +361,7 @@ if(SLIMCV_BUILD_PYTHON)
     # Mutually exclusive floating-point policy partitions for Python binding sources.
     set(SLIMCV_PYTHON_FP_STRICT_ROUNDING_SOURCES
         src/bind_active_contour.cpp
+        src/bind_api_morphology_ext.cpp
         src/bind_approximate_polygon.cpp
         src/bind_blob_detectors.cpp
         src/bind_block_reduce.cpp

@@ -1,5 +1,7 @@
 import {
+  HeapNDArray,
   NDArray,
+  NDArrayInput,
   allocTypedArray,
   asNDArray,
   readOutputArray,
@@ -8,13 +10,28 @@ import {
   withInputBuffer,
   withOptionalInputBuffer,
 } from '../ndarray.js';
-import { AnyTypedArray, SlimCVWasmModule } from '../types.js';
+import { isOptionsObject } from '../helpers.js';
+import { AnyTypedArray, DTypeName, SlimCVWasmModule } from '../types.js';
 
 export type ArrayLikeInput = NDArray | AnyTypedArray | Uint8ClampedArray | any[];
 
 export interface RollingBallOptions {
   radius?: number;
   kernel?: ArrayLikeInput | null;
+  nansafe?: boolean;
+  workers?: number | null;
+}
+
+export interface RollingBallParabolicOptions {
+  radius?: number;
+  sampling?: number | number[] | null;
+  light_background?: boolean;
+}
+
+export interface RollingBallFastOptions {
+  radius?: number;
+  shrink_factor?: number | null;
+  light_background?: boolean;
   nansafe?: boolean;
   workers?: number | null;
 }
@@ -124,6 +141,156 @@ export interface CalibrateDenoiserOptions {
   extra_output?: boolean;
 }
 
+export type PoissonBlendMethod = 'normal' | 'mixed' | 'monochrome';
+
+export interface PoissonBlendOptions {
+  center?: readonly [number, number] | readonly number[] | null;
+  method?: PoissonBlendMethod;
+}
+
+export interface InpaintTeleaOptions {
+  radius?: number;
+}
+
+export interface CalibrateDebevecOptions {
+  lam?: number;
+  samples?: number;
+}
+
+export interface MergeDebevecOptions {
+  response?: ArrayLikeInput | null;
+}
+
+export interface MergeMertensOptions {
+  contrast_weight?: number;
+  saturation_weight?: number;
+  exposure_weight?: number;
+}
+
+export interface TonemapReinhardOptions {
+  gamma?: number;
+  intensity?: number;
+  light_adapt?: number;
+  color_adapt?: number;
+}
+
+export interface TonemapDragoOptions {
+  gamma?: number;
+  saturation?: number;
+  bias?: number;
+}
+
+export interface TonemapDurandOptions {
+  gamma?: number;
+  contrast?: number;
+  saturation?: number;
+  sigma_spatial?: number;
+  sigma_range?: number;
+}
+
+export interface TonemapMantiukOptions {
+  gamma?: number;
+  scale?: number;
+  saturation?: number;
+}
+
+export interface DehazeDcpOptions {
+  patch_size?: number;
+  omega?: number;
+  t_min?: number;
+  radius?: number;
+  eps?: number;
+}
+
+export interface MultibandBlendOptions {
+  levels?: number;
+}
+
+export interface RichardsonLucy3DOptions {
+  num_iter?: number;
+  accelerated?: boolean;
+  reflective_bc?: boolean;
+  clip?: boolean;
+  eps?: number;
+}
+
+export interface DeconvolveTvAdmmOptions {
+  lam?: number;
+  rho?: number;
+  max_iters?: number;
+  tol?: number;
+  isotropic?: boolean;
+}
+
+export interface InpaintPatchMatchOptions {
+  patch_size?: number;
+  num_iters?: number;
+  pyramid_levels?: number;
+  seed?: number;
+}
+
+export interface DenoiseBm3dOptions {
+  stage?: 'all' | 'hard';
+  patch_size?: number;
+  search_window?: number;
+  max_matches?: number;
+  step?: number;
+}
+
+export interface SuperresBtvOptions {
+  scale?: number;
+  shifts?: NDArrayInput | null;
+  psf_sigma?: number;
+  lam?: number;
+  alpha?: number;
+  p_radius?: number;
+  max_iters?: number;
+}
+
+export interface FocusStackOptions {
+  kernel_size?: number;
+  levels?: number;
+}
+
+export interface MergeBurstHdrPlusOptions {
+  tile_size?: number;
+  noise_sigma?: number;
+  c_factor?: number;
+}
+
+export interface AlphaMattingClosedFormOptions {
+  eps?: number;
+  win_radius?: number;
+}
+
+type WasmExt = SlimCVWasmModule & {
+  restoration_focus_stack(
+    imgsPtr: number,
+    imgsDt: number,
+    imgsSh: any,
+    kernelSize: number,
+    levels: number,
+  ): any;
+  restoration_merge_burst_hdr_plus(
+    framesPtr: number,
+    framesDt: number,
+    framesSh: any,
+    tileSize: number,
+    noiseSigma: number,
+    cFactor: number,
+  ): any;
+  restoration_alpha_matting_closed_form(
+    imgPtr: number,
+    imgDt: number,
+    imgSh: any,
+    triPtr: number,
+    triDt: number,
+    triSh: any,
+    eps: number,
+    winRadius: number,
+  ): any;
+};
+
 function imgAsFloat(arr: NDArray): NDArray {
   if (arr.dtype === 'float32' || arr.dtype === 'float64') {
     return arr;
@@ -163,42 +330,6 @@ function normalizeChannelAxis(channelAxis: number | null | undefined, ndim: numb
   return ax;
 }
 
-function rgbToYcbcr(arr: NDArray): NDArray {
-  if (arr.ndim < 3 || arr.shape[arr.ndim - 1] !== 3) {
-    throw new Error('convert2ycbcr requires last axis of size 3');
-  }
-  const n = arr.size;
-  const out = allocTypedArray(arr.dtype, n);
-  const src = arr.data;
-  for (let i = 0; i < n; i += 3) {
-    const r = Number((src as any)[i]) * 255.0;
-    const g = Number((src as any)[i + 1]) * 255.0;
-    const b = Number((src as any)[i + 2]) * 255.0;
-    (out as any)[i] = 16.0 + (65.481 * r + 128.553 * g + 24.966 * b) / 255.0;
-    (out as any)[i + 1] = 128.0 + (-37.797 * r - 74.203 * g + 112.0 * b) / 255.0;
-    (out as any)[i + 2] = 128.0 + (112.0 * r - 93.786 * g - 18.214 * b) / 255.0;
-  }
-  return new NDArray(out, arr.shape, arr.dtype);
-}
-
-function ycbcrToRgb(arr: NDArray): NDArray {
-  const n = arr.size;
-  const out = allocTypedArray(arr.dtype, n);
-  const src = arr.data;
-  for (let i = 0; i < n; i += 3) {
-    const y = Number((src as any)[i]) - 16.0;
-    const cb = Number((src as any)[i + 1]) - 128.0;
-    const cr = Number((src as any)[i + 2]) - 128.0;
-    const r = (1.1643835616438356 * y + 1.5960267857142856 * cr) / 255.0;
-    const g = (1.1643835616438356 * y - 0.39176229009491365 * cb - 0.8129676472377708 * cr) / 255.0;
-    const b = (1.1643835616438356 * y + 2.017232142857143 * cb) / 255.0;
-    (out as any)[i] = Math.min(1.0, Math.max(0.0, r));
-    (out as any)[i + 1] = Math.min(1.0, Math.max(0.0, g));
-    (out as any)[i + 2] = Math.min(1.0, Math.max(0.0, b));
-  }
-  return new NDArray(out, arr.shape, arr.dtype);
-}
-
 function cartesianProduct<T>(arrays: T[][]): T[][] {
   let res: T[][] = [[]];
   for (const arr of arrays) {
@@ -212,6 +343,7 @@ function cartesianProduct<T>(arrays: T[][]): T[][] {
 }
 
 export function createRestorationModule(mod: SlimCVWasmModule) {
+  const ext = mod as WasmExt;
   function withChannelAxis(
     image: NDArray,
     channelAxis: number | null | undefined,
@@ -265,6 +397,55 @@ export function createRestorationModule(mod: SlimCVWasmModule) {
           );
           return readOutputArray(mod, out);
         }),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function rolling_ball_parabolic(image: ArrayLikeInput, options: RollingBallParabolicOptions = {}): NDArray {
+    const {
+      radius = 100,
+      sampling = null,
+      light_background = false,
+    } = options;
+    const arr = asNDArray(image);
+    const sampList = sampling === null || sampling === undefined
+      ? []
+      : (typeof sampling === 'number' ? new Array<number>(arr.ndim).fill(sampling) : sampling);
+    const sampVec = toVecDouble(mod, sampList);
+    try {
+      return withInputBuffer(mod, arr, (iPtr, iDt, iShape) =>
+        readOutputArray(
+          mod,
+          mod.restoration_rolling_ball_parabolic(iPtr, iDt, iShape, radius, sampVec, light_background),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      sampVec.delete();
+    }
+  }
+
+  function rolling_ball_fast(image: ArrayLikeInput, options: RollingBallFastOptions = {}): NDArray {
+    const {
+      radius = 100,
+      shrink_factor = null,
+      light_background = false,
+      nansafe = false,
+      workers = null,
+    } = options;
+    const shrink = shrink_factor === null || shrink_factor === undefined ? 0 : shrink_factor;
+    const w = workers === null || workers === undefined ? 0 : workers;
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iShape) =>
+        readOutputArray(
+          mod,
+          mod.restoration_rolling_ball_fast(
+            iPtr, iDt, iShape, radius, shrink, light_background, nansafe, w,
+          ),
+        ),
       );
     } catch (err) {
       throw translateWasmError(mod, err);
@@ -384,7 +565,6 @@ export function createRestorationModule(mod: SlimCVWasmModule) {
       rescale_sigma = true,
       channel_axis = null,
     } = options;
-    void rescale_sigma;
     if (wavelet !== 'haar' && wavelet !== 'db1' && wavelet !== 'db2') {
       throw new Error(`Unsupported wavelet '${wavelet}'; expected 'haar', 'db1', or 'db2'`);
     }
@@ -395,54 +575,31 @@ export function createRestorationModule(mod: SlimCVWasmModule) {
       throw new Error(`Unsupported wavelet threshold method '${method}'`);
     }
 
-    let arr = imgAsFloat(asNDArray(image));
-    const ax = normalizeChannelAxis(channel_axis, arr.ndim);
-    if (ax !== null && ax !== arr.ndim - 1) {
-      arr = arr.moveaxis(ax, -1);
-    }
-    if (convert2ycbcr) {
-      arr = rgbToYcbcr(arr);
-    }
-    const spatialRank = arr.ndim - (ax !== null ? 1 : 0);
-    const filterLength = wavelet === 'db2' ? 4 : 2;
-    const minDim = Math.min(...arr.shape.slice(0, spatialRank));
-    const maxLevel = Math.max(0, Math.floor(Math.log2(Math.max(1, Math.floor(minDim / (filterLength - 1))))));
-    const levels = wavelet_levels ?? Math.max(maxLevel - 3, 1);
-
-    let out: NDArray;
-    if (levels === 0) {
-      out = arr.copy();
-    } else {
-      try {
-        out = withInputBuffer(mod, arr, (ptr, dt, shape) =>
-          readOutputArray(
-            mod,
-            mod.restoration_denoise_wavelet(
-              ptr, dt, shape,
-              spatialRank, filterLength, levels,
-              sigma ?? 0.0, sigma === null || sigma === undefined,
-              mode === 'soft', method === 'BayesShrink',
-            ),
-          ),
-        );
-      } catch (err) {
-        const msg = translateWasmError(mod, err).message;
-        // Constant image has automatic sigma=0; return copy matching scikit-image.
-        if (sigma === null && msg.includes('denoise_wavelet failed')) {
-          out = arr.copy();
-        } else {
-          throw translateWasmError(mod, err);
-        }
+    return withChannelAxis(asNDArray(image), channel_axis, (arr, multichannel) => {
+      if (convert2ycbcr && (!multichannel || arr.shape[arr.ndim - 1] !== 3)) {
+        throw new Error('convert2ycbcr requires a channel axis of size 3');
       }
-    }
-
-    if (convert2ycbcr) {
-      out = ycbcrToRgb(out);
-    }
-    if (ax !== null && ax !== arr.ndim - 1) {
-      out = out.moveaxis(-1, ax);
-    }
-    return out;
+      const spatialRank = arr.ndim - (multichannel ? 1 : 0);
+      const filterLength = wavelet === 'db2' ? 4 : 2;
+      const minDim = Math.min(...arr.shape.slice(0, spatialRank));
+      const maxLevel = Math.max(0, Math.floor(Math.log2(Math.max(1, Math.floor(minDim / (filterLength - 1))))));
+      const levels = wavelet_levels ?? Math.max(maxLevel - 3, 1);
+      if (levels === 0) {
+        const normalized = imgAsFloat(arr);
+        return normalized === arr ? arr.copy() : normalized;
+      }
+      return withInputBuffer(mod, arr, (ptr, dt, shape) =>
+        readOutputArray(
+          mod,
+          mod.restoration_denoise_wavelet(
+            ptr, dt, shape,
+            spatialRank, filterLength, levels,
+            sigma ?? 0.0, sigma === null,
+            mode === 'soft', method === 'BayesShrink', convert2ycbcr, rescale_sigma,
+          ),
+        ),
+      );
+    });
   }
 
   function estimate_sigma(image: ArrayLikeInput, options: EstimateSigmaOptions = {}): number | number[] {
@@ -900,11 +1057,728 @@ export function createRestorationModule(mod: SlimCVWasmModule) {
     return calibrated;
   }
 
+  function stackExposureImages(images: ArrayLikeInput | ArrayLikeInput[], apiName: string): NDArray {
+    if (!Array.isArray(images)) {
+      const arr = asNDArray(images);
+      if (arr.ndim !== 3 && arr.ndim !== 4) {
+        throw new Error(`${apiName} array input must be 3D (P, H, W) or 4D (P, H, W, C)`);
+      }
+      return arr;
+    }
+    if (images.length === 0) {
+      throw new Error(`${apiName} requires a non-empty sequence of images`);
+    }
+    const items = images.map((img) => asNDArray(img));
+    const first = items[0];
+    if (first.ndim !== 2 && first.ndim !== 3) {
+      if (items.every((item) => item.ndim === 1 || item.ndim === 2)) {
+        // Nested JS 3D/4D array like [[[...]]]
+        const stacked = asNDArray(images);
+        if (stacked.ndim === 3 || stacked.ndim === 4) {
+          return stacked;
+        }
+      }
+      throw new Error(`${apiName} images must be 2D (H, W) or 3D (H, W, C)`);
+    }
+    const shape0 = first.shape;
+    let commonDtype: DTypeName | null = first.dtype;
+    for (let i = 1; i < items.length; ++i) {
+      const item = items[i];
+      if (item.ndim !== shape0.length || item.shape.some((d, idx) => d !== shape0[idx])) {
+        throw new Error(`${apiName} requires all exposure images to have identical shapes`);
+      }
+      if (item.dtype !== commonDtype) {
+        commonDtype = null;
+      }
+    }
+    const targetDtype: DTypeName = commonDtype ?? 'float64';
+    const sliceLen = first.size;
+    const outBuf = allocTypedArray(targetDtype, items.length * sliceLen);
+    for (let i = 0; i < items.length; ++i) {
+      const prepared = commonDtype !== null
+        ? items[i]
+        : (items[i].dtype === 'float32' || items[i].dtype === 'float64' ? items[i].astype('float64') : imgAsFloat(items[i]));
+      (outBuf as any).set(prepared.data as any, i * sliceLen);
+    }
+    return new NDArray(outBuf, [items.length, ...shape0], targetDtype);
+  }
+
+  function toFlatNumberList(vals: ArrayLikeInput): number[] {
+    const arr = asNDArray(vals);
+    const out = new Array<number>(arr.size);
+    const data = arr.data as any;
+    for (let i = 0; i < arr.size; ++i) {
+      out[i] = Number(data[i]);
+    }
+    return out;
+  }
+
+  function poisson_blend(
+    src: ArrayLikeInput,
+    dst: ArrayLikeInput,
+    mask: ArrayLikeInput,
+    centerOrOpts: readonly number[] | null | PoissonBlendOptions = null,
+    methodArg: PoissonBlendMethod = 'normal',
+  ): NDArray {
+    let center: readonly number[] | null = null;
+    let method: PoissonBlendMethod = methodArg;
+    if (isOptionsObject(centerOrOpts)) {
+      const opts = centerOrOpts as PoissonBlendOptions;
+      center = opts.center ?? null;
+      method = opts.method ?? methodArg;
+    } else {
+      center = centerOrOpts ?? null;
+    }
+
+    let srcArr = asNDArray(src);
+    const dstArr = asNDArray(dst);
+    if (srcArr.ndim !== 2 && srcArr.ndim !== 3) {
+      throw new Error('poisson_blend src must be 2D (H, W) or 3D (H, W, C)');
+    }
+    if (dstArr.ndim !== 2 && dstArr.ndim !== 3) {
+      throw new Error('poisson_blend dst must be 2D (H, W) or 3D (H, W, C)');
+    }
+    const sh = srcArr.shape[0];
+    const sw = srcArr.shape[1];
+    const sc = srcArr.ndim === 3 ? srcArr.shape[2] : 1;
+    const dh = dstArr.shape[0];
+    const dw = dstArr.shape[1];
+    const dc = dstArr.ndim === 3 ? dstArr.shape[2] : 1;
+
+    if (sc !== dc) {
+      if (sc === 1 && dc > 1) {
+        const outBuf = allocTypedArray(srcArr.dtype, sh * sw * dc);
+        const sData = srcArr.data as any;
+        const dData = outBuf as any;
+        for (let i = 0; i < sh * sw; ++i) {
+          const val = sData[i];
+          for (let c = 0; c < dc; ++c) dData[i * dc + c] = val;
+        }
+        srcArr = new NDArray(outBuf, [sh, sw, dc], srcArr.dtype);
+      } else if (dc === 1 && sc >= 3 && method === 'monochrome') {
+        const lum = new Float64Array(sh * sw);
+        const sData = srcArr.data as any;
+        for (let i = 0; i < sh * sw; ++i) {
+          lum[i] = 0.299 * Number(sData[i * sc]) + 0.587 * Number(sData[i * sc + 1]) + 0.114 * Number(sData[i * sc + 2]);
+        }
+        srcArr = new NDArray(lum, dstArr.ndim === 3 ? [sh, sw, 1] : [sh, sw], 'float64');
+      } else {
+        throw new Error('src and dst channel counts are incompatible');
+      }
+    }
+
+    let centerY = Math.floor(dh / 2);
+    let centerX = Math.floor(dw / 2);
+    if (center !== null && center !== undefined) {
+      if (center.length !== 2) {
+        throw new Error('center must have length 2 (row, col)');
+      }
+      centerY = Number(center[0]);
+      centerX = Number(center[1]);
+    }
+
+    try {
+      return withInputBuffer(mod, srcArr, (sPtr, sDt, sSh) =>
+        withInputBuffer(mod, dstArr, (dPtr, dDt, dSh) =>
+          withInputBuffer(mod, mask, (mPtr, mDt, mSh) =>
+            readOutputArray(
+              mod,
+              mod.restoration_poisson_blend(
+                sPtr, sDt, sSh,
+                dPtr, dDt, dSh,
+                mPtr, mDt, mSh,
+                centerY, centerX, method,
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function inpaint_telea(
+    image: ArrayLikeInput,
+    mask: ArrayLikeInput,
+    radiusOrOpts: number | InpaintTeleaOptions = 3.0,
+  ): NDArray {
+    const radius = isOptionsObject(radiusOrOpts) ? (radiusOrOpts.radius ?? 3.0) : radiusOrOpts;
+    if (!Number.isFinite(radius) || radius <= 0) {
+      throw new Error('radius must be finite and > 0');
+    }
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
+        withInputBuffer(mod, mask, (mPtr, mDt, mSh) =>
+          readOutputArray(mod, mod.restoration_inpaint_telea(iPtr, iDt, iSh, mPtr, mDt, mSh, radius)),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function calibrate_debevec(
+    images: ArrayLikeInput | ArrayLikeInput[],
+    times: ArrayLikeInput,
+    lamOrOpts: number | CalibrateDebevecOptions = 10.0,
+    samplesArg = 70,
+  ): NDArray {
+    const lam = isOptionsObject(lamOrOpts) ? (lamOrOpts.lam ?? 10.0) : lamOrOpts;
+    const samples = isOptionsObject(lamOrOpts) ? (lamOrOpts.samples ?? samplesArg) : samplesArg;
+    const stacked = stackExposureImages(images, 'calibrate_debevec');
+    const timesVec = toVecDouble(mod, toFlatNumberList(times));
+    try {
+      return withInputBuffer(mod, stacked, (iPtr, iDt, iSh) =>
+        readOutputArray(mod, mod.restoration_calibrate_debevec(iPtr, iDt, iSh, timesVec, lam, samples)),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      timesVec.delete();
+    }
+  }
+
+  function merge_debevec(
+    images: ArrayLikeInput | ArrayLikeInput[],
+    times: ArrayLikeInput,
+    responseOrOpts: ArrayLikeInput | null | MergeDebevecOptions = null,
+  ): NDArray {
+    const response = isOptionsObject(responseOrOpts)
+      ? ((responseOrOpts as MergeDebevecOptions).response ?? null)
+      : responseOrOpts;
+    const stacked = stackExposureImages(images, 'merge_debevec');
+    const timesVec = toVecDouble(mod, toFlatNumberList(times));
+    try {
+      return withInputBuffer(mod, stacked, (iPtr, iDt, iSh) =>
+        withOptionalInputBuffer(mod, response, (rPtr, rDt, rSh) =>
+          readOutputArray(
+            mod,
+            mod.restoration_merge_debevec(iPtr, iDt, iSh, timesVec, rPtr, rDt, rSh),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      timesVec.delete();
+    }
+  }
+
+  function merge_mertens(
+    images: ArrayLikeInput | ArrayLikeInput[],
+    contrastOrOpts: number | MergeMertensOptions = 1.0,
+    saturationArg = 1.0,
+    exposureArg = 0.0,
+  ): NDArray {
+    let contrast_weight = 1.0;
+    let saturation_weight = saturationArg;
+    let exposure_weight = exposureArg;
+    if (isOptionsObject(contrastOrOpts)) {
+      contrast_weight = contrastOrOpts.contrast_weight ?? 1.0;
+      saturation_weight = contrastOrOpts.saturation_weight ?? saturationArg;
+      exposure_weight = contrastOrOpts.exposure_weight ?? exposureArg;
+    } else {
+      contrast_weight = contrastOrOpts;
+    }
+    const stacked = stackExposureImages(images, 'merge_mertens');
+    try {
+      return withInputBuffer(mod, stacked, (iPtr, iDt, iSh) =>
+        readOutputArray(
+          mod,
+          mod.restoration_merge_mertens(iPtr, iDt, iSh, contrast_weight, saturation_weight, exposure_weight),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function tonemap_reinhard(
+    hdr: ArrayLikeInput,
+    gammaOrOpts: number | TonemapReinhardOptions = 1.0,
+    intensityArg = 0.0,
+    lightAdaptArg = 1.0,
+    colorAdaptArg = 0.0,
+  ): NDArray {
+    let gamma = 1.0;
+    let intensity = intensityArg;
+    let light_adapt = lightAdaptArg;
+    let color_adapt = colorAdaptArg;
+    if (isOptionsObject(gammaOrOpts)) {
+      gamma = gammaOrOpts.gamma ?? 1.0;
+      intensity = gammaOrOpts.intensity ?? intensityArg;
+      light_adapt = gammaOrOpts.light_adapt ?? lightAdaptArg;
+      color_adapt = gammaOrOpts.color_adapt ?? colorAdaptArg;
+    } else {
+      gamma = gammaOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, hdr, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.restoration_tonemap_reinhard(ptr, dt, sh, gamma, intensity, light_adapt, color_adapt),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function tonemap_drago(
+    hdr: ArrayLikeInput,
+    gammaOrOpts: number | TonemapDragoOptions = 1.0,
+    saturationArg = 1.0,
+    biasArg = 0.85,
+  ): NDArray {
+    let gamma = 1.0;
+    let saturation = saturationArg;
+    let bias = biasArg;
+    if (isOptionsObject(gammaOrOpts)) {
+      gamma = gammaOrOpts.gamma ?? 1.0;
+      saturation = gammaOrOpts.saturation ?? saturationArg;
+      bias = gammaOrOpts.bias ?? biasArg;
+    } else {
+      gamma = gammaOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, hdr, (ptr, dt, sh) =>
+        readOutputArray(mod, mod.restoration_tonemap_drago(ptr, dt, sh, gamma, saturation, bias)),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function tonemap_durand(
+    hdr: ArrayLikeInput,
+    gammaOrOpts: number | TonemapDurandOptions = 1.0,
+    contrastArg = 4.0,
+    saturationArg = 1.0,
+    sigmaSpatialArg = 8.0,
+    sigmaRangeArg = 0.4,
+  ): NDArray {
+    let gamma = 1.0;
+    let contrast = contrastArg;
+    let saturation = saturationArg;
+    let sigma_spatial = sigmaSpatialArg;
+    let sigma_range = sigmaRangeArg;
+    if (isOptionsObject(gammaOrOpts)) {
+      gamma = gammaOrOpts.gamma ?? 1.0;
+      contrast = gammaOrOpts.contrast ?? contrastArg;
+      saturation = gammaOrOpts.saturation ?? saturationArg;
+      sigma_spatial = gammaOrOpts.sigma_spatial ?? sigmaSpatialArg;
+      sigma_range = gammaOrOpts.sigma_range ?? sigmaRangeArg;
+    } else {
+      gamma = gammaOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, hdr, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.restoration_tonemap_durand(ptr, dt, sh, gamma, contrast, saturation, sigma_spatial, sigma_range),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function tonemap_mantiuk(
+    hdr: ArrayLikeInput,
+    gammaOrOpts: number | TonemapMantiukOptions = 1.0,
+    scaleArg = 0.7,
+    saturationArg = 1.0,
+  ): NDArray {
+    let gamma = 1.0;
+    let scale = scaleArg;
+    let saturation = saturationArg;
+    if (isOptionsObject(gammaOrOpts)) {
+      gamma = gammaOrOpts.gamma ?? 1.0;
+      scale = gammaOrOpts.scale ?? scaleArg;
+      saturation = gammaOrOpts.saturation ?? saturationArg;
+    } else {
+      gamma = gammaOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, hdr, (ptr, dt, sh) =>
+        readOutputArray(mod, mod.restoration_tonemap_mantiuk(ptr, dt, sh, gamma, scale, saturation)),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function dehaze_dcp(
+    image: ArrayLikeInput,
+    patchSizeOrOpts: number | DehazeDcpOptions = 15,
+    omegaArg = 0.95,
+    tMinArg = 0.1,
+    radiusArg = 40,
+    epsArg = 1e-3,
+  ): NDArray {
+    let patch_size = 15;
+    let omega = omegaArg;
+    let t_min = tMinArg;
+    let radius = radiusArg;
+    let eps = epsArg;
+    if (isOptionsObject(patchSizeOrOpts)) {
+      patch_size = patchSizeOrOpts.patch_size ?? 15;
+      omega = patchSizeOrOpts.omega ?? omegaArg;
+      t_min = patchSizeOrOpts.t_min ?? tMinArg;
+      radius = patchSizeOrOpts.radius ?? radiusArg;
+      eps = patchSizeOrOpts.eps ?? epsArg;
+    } else {
+      patch_size = patchSizeOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.restoration_dehaze_dcp(ptr, dt, sh, patch_size | 0, omega, t_min, radius | 0, eps),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function multiband_blend(
+    img1: ArrayLikeInput,
+    img2: ArrayLikeInput,
+    mask: ArrayLikeInput,
+    levelsOrOpts: number | MultibandBlendOptions = 5,
+  ): NDArray {
+    const levels = isOptionsObject(levelsOrOpts) ? (levelsOrOpts.levels ?? 5) : levelsOrOpts;
+    try {
+      return withInputBuffer(mod, img1, (p1, dt1, sh1) =>
+        withInputBuffer(mod, img2, (p2, dt2, sh2) =>
+          withInputBuffer(mod, mask, (mp, mdt, msh) =>
+            readOutputArray(mod, mod.restoration_multiband_blend(p1, dt1, sh1, p2, dt2, sh2, mp, mdt, msh, levels | 0)),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function richardson_lucy_3d(
+    image: ArrayLikeInput,
+    psf: ArrayLikeInput,
+    options: RichardsonLucy3DOptions = {},
+  ): NDArray {
+    const {
+      num_iter = 30,
+      accelerated = true,
+      reflective_bc = true,
+      clip = true,
+      eps = 1e-12,
+    } = options;
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iShape) =>
+        withInputBuffer(mod, psf, (pPtr, pDt, pShape) =>
+          readOutputArray(
+            mod,
+            mod.restoration_richardson_lucy_3d(
+              iPtr, iDt, iShape,
+              pPtr, pDt, pShape,
+              Math.trunc(num_iter), Boolean(accelerated), Boolean(reflective_bc), Boolean(clip), Number(eps),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function deconvolve_tv_admm(
+    image: ArrayLikeInput,
+    psf: ArrayLikeInput,
+    options: DeconvolveTvAdmmOptions = {},
+  ): NDArray {
+    const {
+      lam = 0.01,
+      rho = 1.0,
+      max_iters = 100,
+      tol = 1e-4,
+      isotropic = true,
+    } = options;
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iShape) =>
+        withInputBuffer(mod, psf, (pPtr, pDt, pShape) =>
+          readOutputArray(
+            mod,
+            mod.restoration_deconvolve_tv_admm(
+              iPtr, iDt, iShape,
+              pPtr, pDt, pShape,
+              Number(lam), Number(rho), Math.trunc(max_iters), Number(tol), Boolean(isotropic),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function inpaint_patchmatch(
+    image: ArrayLikeInput,
+    mask: ArrayLikeInput,
+    options: InpaintPatchMatchOptions = {},
+  ): NDArray {
+    const {
+      patch_size = 7,
+      num_iters = 5,
+      pyramid_levels = 3,
+      seed = 42,
+    } = options;
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iShape) =>
+        withInputBuffer(mod, mask, (mPtr, mDt, mShape) =>
+          readOutputArray(
+            mod,
+            mod.restoration_inpaint_patchmatch(
+              iPtr, iDt, iShape,
+              mPtr, mDt, mShape,
+              Math.trunc(patch_size), Math.trunc(num_iters), Math.trunc(pyramid_levels), Number(seed),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function denoise_bm3d(
+    image: ArrayLikeInput,
+    sigma: number,
+    options: DenoiseBm3dOptions = {},
+  ): NDArray {
+    const {
+      stage = 'all',
+      patch_size = 8,
+      search_window = 25,
+      max_matches = 16,
+      step = 3,
+    } = options;
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iShape) =>
+        readOutputArray(
+          mod,
+          mod.restoration_denoise_bm3d(
+            iPtr, iDt, iShape,
+            Number(sigma), stage, Math.trunc(patch_size), Math.trunc(search_window), Math.trunc(max_matches), Math.trunc(step),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function stackImageFrames(frames: NDArrayInput | readonly NDArrayInput[], fnName: string): NDArray | HeapNDArray {
+    if (!Array.isArray(frames)) {
+      const single = frames as NDArrayInput;
+      const arr = single instanceof HeapNDArray ? single : asNDArray(single);
+      if (arr.ndim !== 3 && arr.ndim !== 4) {
+        throw new Error(`${fnName} frames array input must be 3D (N, H, W) or 4D (N, H, W, C)`);
+      }
+      return arr;
+    }
+    if (frames.length === 0) {
+      throw new Error(`${fnName} requires a non-empty sequence of frames`);
+    }
+    const items = frames.map((f) => asNDArray(f));
+    const first = items[0];
+    if (first.ndim !== 2 && first.ndim !== 3) {
+      if (items.every((item) => item.ndim === 1 || item.ndim === 2)) {
+        const stacked = asNDArray(frames as any[]);
+        if (stacked.ndim === 3 || stacked.ndim === 4) {
+          return stacked;
+        }
+      }
+      throw new Error(`${fnName} frames must be 2D (H, W) or 3D (H, W, C)`);
+    }
+    const shape0 = first.shape;
+    let commonDtype: DTypeName | null = first.dtype;
+    for (let i = 1; i < items.length; ++i) {
+      const item = items[i];
+      if (item.ndim !== shape0.length || item.shape.some((d, idx) => d !== shape0[idx])) {
+        throw new Error(`${fnName} requires all frames to have identical shapes`);
+      }
+      if (item.dtype !== commonDtype) {
+        commonDtype = null;
+      }
+    }
+    const targetDtype: DTypeName = commonDtype ?? 'float64';
+    const sliceLen = first.size;
+    const outBuf = allocTypedArray(targetDtype, items.length * sliceLen);
+    for (let i = 0; i < items.length; ++i) {
+      const prepared = items[i].dtype === targetDtype ? items[i] : items[i].astype(targetDtype);
+      (outBuf as any).set(prepared.data as any, i * sliceLen);
+    }
+    return new NDArray(outBuf, [items.length, ...shape0], targetDtype);
+  }
+
+  function superres_btv(
+    frames: NDArrayInput | readonly NDArrayInput[],
+    scaleOrOpts: number | SuperresBtvOptions = 2,
+    options: Omit<SuperresBtvOptions, 'scale'> = {},
+  ): NDArray {
+    let scale = 2;
+    let opts: Omit<SuperresBtvOptions, 'scale'> = options;
+    if (isOptionsObject(scaleOrOpts)) {
+      scale = scaleOrOpts.scale ?? 2;
+      opts = scaleOrOpts;
+    } else {
+      scale = scaleOrOpts;
+    }
+    const {
+      shifts = null,
+      psf_sigma = 0.8,
+      lam = 0.05,
+      alpha = 0.6,
+      p_radius = 2,
+      max_iters = 40,
+    } = opts;
+    const stacked = stackImageFrames(frames, 'superres_btv');
+    try {
+      return withInputBuffer(mod, stacked, (fPtr, fDt, fShape) =>
+        withOptionalInputBuffer(mod, shifts, (sPtr, sDt, sShape) =>
+          readOutputArray(
+            mod,
+            mod.restoration_superres_btv(
+              fPtr, fDt, fShape,
+              Math.trunc(scale),
+              sPtr, sDt, sShape,
+              Number(psf_sigma), Number(lam), Number(alpha), Math.trunc(p_radius), Math.trunc(max_iters),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function focus_stack(
+    images: NDArrayInput | readonly NDArrayInput[],
+    kernelSizeOrOpts: number | FocusStackOptions = 5,
+    levels = 4,
+  ): NDArray {
+    let kernelSizeVal = 5;
+    let levelsVal = levels;
+    if (isOptionsObject(kernelSizeOrOpts)) {
+      kernelSizeVal = kernelSizeOrOpts.kernel_size ?? 5;
+      levelsVal = kernelSizeOrOpts.levels ?? levels;
+    } else {
+      kernelSizeVal = kernelSizeOrOpts;
+    }
+    const stacked = stackImageFrames(images, 'focus_stack');
+    try {
+      return withInputBuffer(mod, stacked, (iPtr, iDt, iShape) =>
+        readOutputArray(
+          mod,
+          ext.restoration_focus_stack(
+            iPtr,
+            iDt,
+            iShape,
+            Math.trunc(kernelSizeVal),
+            Math.trunc(levelsVal),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function merge_burst_hdr_plus(
+    frames: NDArrayInput | readonly NDArrayInput[],
+    tileSizeOrOpts: number | MergeBurstHdrPlusOptions = 16,
+    noise_sigma = 0.02,
+    c_factor = 8.0,
+  ): NDArray {
+    let tileSizeVal = 16;
+    let noiseSigmaVal = noise_sigma;
+    let cFactorVal = c_factor;
+    if (isOptionsObject(tileSizeOrOpts)) {
+      tileSizeVal = tileSizeOrOpts.tile_size ?? 16;
+      noiseSigmaVal = tileSizeOrOpts.noise_sigma ?? noise_sigma;
+      cFactorVal = tileSizeOrOpts.c_factor ?? c_factor;
+    } else {
+      tileSizeVal = tileSizeOrOpts;
+    }
+    const stacked = stackImageFrames(frames, 'merge_burst_hdr_plus');
+    try {
+      return withInputBuffer(mod, stacked, (fPtr, fDt, fShape) =>
+        readOutputArray(
+          mod,
+          ext.restoration_merge_burst_hdr_plus(
+            fPtr,
+            fDt,
+            fShape,
+            Math.trunc(tileSizeVal),
+            Number(noiseSigmaVal),
+            Number(cFactorVal),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function alpha_matting_closed_form(
+    image: NDArrayInput,
+    trimap: NDArrayInput,
+    epsOrOpts: number | AlphaMattingClosedFormOptions = 1e-7,
+    win_radius = 1,
+  ): NDArray {
+    let epsVal = 1e-7;
+    let winRadiusVal = win_radius;
+    if (isOptionsObject(epsOrOpts)) {
+      epsVal = epsOrOpts.eps ?? 1e-7;
+      winRadiusVal = epsOrOpts.win_radius ?? win_radius;
+    } else {
+      epsVal = epsOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iShape) =>
+        withInputBuffer(mod, trimap, (tPtr, tDt, tShape) =>
+          readOutputArray(
+            mod,
+            ext.restoration_alpha_matting_closed_form(
+              iPtr,
+              iDt,
+              iShape,
+              tPtr,
+              tDt,
+              tShape,
+              Number(epsVal),
+              Math.trunc(winRadiusVal),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
+    alpha_matting_closed_form,
     ball_kernel,
+    calibrate_debevec,
     calibrate_denoiser,
     cycle_spin,
+    deconvolve_tv_admm,
+    dehaze_dcp,
     denoise_bilateral,
+    denoise_bm3d,
     denoise_invariant,
     denoise_nl_means,
     denoise_tv_bregman,
@@ -912,9 +1786,25 @@ export function createRestorationModule(mod: SlimCVWasmModule) {
     denoise_wavelet,
     ellipsoid_kernel,
     estimate_sigma,
+    focus_stack,
     inpaint_biharmonic,
+    inpaint_patchmatch,
+    inpaint_telea,
+    merge_burst_hdr_plus,
+    merge_debevec,
+    merge_mertens,
+    multiband_blend,
+    poisson_blend,
     richardson_lucy,
+    richardson_lucy_3d,
     rolling_ball,
+    rolling_ball_fast,
+    rolling_ball_parabolic,
+    superres_btv,
+    tonemap_drago,
+    tonemap_durand,
+    tonemap_mantiuk,
+    tonemap_reinhard,
     unsupervised_wiener,
     unwrap_phase,
     wiener,

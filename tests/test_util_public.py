@@ -26,12 +26,19 @@ EXPORTS = {
 
 @pytest.mark.parametrize('name', EXPORTS)
 def test_native_submodule(name):
+    import json
+    from pathlib import Path
+
+    ext_spec = json.loads((Path(__file__).resolve().parents[1] / 'spec' / 'extensions.json').read_text(encoding='utf-8'))
+    ext_names = {e['api'].rsplit('.', 1)[1] for e in ext_spec['entries'] if e['api'].rsplit('.', 1)[0] == name}
     module = importlib.import_module('slimcv.' + name)
     assert module is getattr(slimcv._core, name) is getattr(slimcv, name)
     assert module.__file__ is None
-    assert sorted(module.__all__) == sorted(EXPORTS[name].split())
+    assert sorted(set(module.__all__) - ext_names) == sorted(EXPORTS[name].split())
     assert set(module.__all__) <= set(dir(module))
     for entry in module.__all__:
+        if entry in ext_names:
+            continue
         function = getattr(module, entry)
         assert type(function).__name__ == 'nb_func'
         assert function.__module__ == 'slimcv._core.' + name

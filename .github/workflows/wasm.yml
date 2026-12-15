@@ -3,29 +3,28 @@ name: WebAssembly
 on:
   push:
     branches: [main]
-    paths:
+    paths: &wasm-paths
       - 'wasm/**'
       - 'cmake/**'
       - 'src/**'
       - 'include/**'
-      - 'third_party/pocketfft/**'
-      - 'third_party/*-LICENSE.txt'
+      - 'gpu/**'
+      - 'third_party/**'
       - LICENSE
+      - NOTICE
       - spec/api.json
+      - spec/extensions.json
       - .github/workflows/wasm.yml
   pull_request:
     branches: [main]
-    paths:
-      - 'wasm/**'
-      - 'cmake/**'
-      - 'src/**'
-      - 'include/**'
-      - 'third_party/pocketfft/**'
-      - 'third_party/*-LICENSE.txt'
-      - LICENSE
-      - spec/api.json
-      - .github/workflows/wasm.yml
+    paths: *wasm-paths
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_artifacts:
+        description: Upload the tested npm tarball
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +38,9 @@ jobs:
         working-directory: wasm
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Read the pinned emsdk version
         id: emsdk
         run: echo "version=$(tr -d '\r\n' < emsdk-version.txt)" >> "$GITHUB_OUTPUT"
@@ -59,6 +61,7 @@ jobs:
       - run: npm run test:unit
       - run: npm test
       - name: Smoke test the packed npm package
+        id: packed
         run: |
           package_dir=$(mktemp -d)
           tarball=$(npm pack --pack-destination "$package_dir")
@@ -66,10 +69,24 @@ jobs:
           npm install --no-audit --no-fund "./$tarball"
           cat > smoke.mjs <<'JS'
           import assert from 'node:assert/strict';
-          import { initSlimCV } from '@slimcv/wasm';
+          import { initSlimCV, NDArray } from '@slimcv/wasm';
 
           const sdk = await initSlimCV();
-          assert.equal(typeof sdk.color.rgb2gray, 'function');
-          await sdk.destroy();
+          try {
+            const rgb = new NDArray(Uint16Array.of(0, 0, 0, 65535, 65535, 65535), [1, 2, 3], 'uint16');
+            const gray = sdk.color.rgb2gray(rgb);
+            assert.deepEqual(gray.shape, [1, 2]);
+            assert.equal(gray.data[0], 0);
+            assert.ok(Math.abs(gray.data[1] - 1) < 1e-12);
+          } finally {
+            await sdk.destroy();
+          }
           JS
           node smoke.mjs
+          echo "tarball=$package_dir/$tarball" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: inputs.release_artifacts
+        with:
+          name: wasm-package
+          path: ${{ steps.packed.outputs.tarball }}
+          if-no-files-found: error

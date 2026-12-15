@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -442,6 +443,7 @@ template<bool Associate, class Input, class Intermediate, class Weight>
 void filter_horizontal(const Input* src, Intermediate* dst, std::size_t rows,
                        std::size_t src_width, std::size_t row_width, std::size_t channels,
                        const AxisWeights<Weight>& plan, int workers, int alpha_shift) {
+    (void)alpha_shift;
     static constexpr bool fixed = std::is_same_v<Weight, std::int32_t>;
     using Accumulator = std::conditional_t<fixed, std::int64_t, double>;
 #ifdef SLIMCV_AVX2
@@ -499,6 +501,7 @@ template<bool Alpha, class Intermediate, class Output, class Weight>
 void filter_vertical(const Intermediate* src, Output* dst, std::size_t y_min,
                      std::size_t row_width, std::size_t channels,
                      const AxisWeights<Weight>& plan, int workers, int alpha_shift) {
+    (void)alpha_shift;
     static constexpr bool fixed = std::is_same_v<Weight, std::int32_t>;
     using Accumulator = std::conditional_t<fixed, std::int64_t, double>;
 #ifdef SLIMCV_AVX2

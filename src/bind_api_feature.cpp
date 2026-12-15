@@ -219,9 +219,16 @@ void bind_api_feature(nb::module_ &m) {
              "learn_gmm",
              "local_binary_pattern",
              "match_template",
+             "match_template_metric",
              "multiscale_basic_features",
              "peak_local_max",
          })
         names.append(name);
+    bind_features_modern(feature, names);
+    bind_detectors_feature(feature, names);
+    bind_mser_feature(feature, names);
+    bind_affine_feature(feature, names);
+    bind_vlad_feature(feature, names);
     feature.attr("__all__") = names;
+    slimcv::bind_api::register_feature_detectors_c6_ext(feature);
 }

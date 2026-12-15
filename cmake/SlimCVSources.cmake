@@ -4,12 +4,23 @@
 set(SLIMCV_SHARED_CORE_SOURCES
     src/active_contour.cpp
     src/adaptive.cpp
+    src/agast.cpp
+    src/akaze.cpp
     src/alpha.cpp
+    src/anisotropic_diffusion.cpp
     src/approximate_polygon.cpp
     src/bezier_curve.cpp
     src/blob_detectors.cpp
     src/block_reduce.cpp
     src/brief.cpp
+    src/calib3d_ba.cpp
+    src/calib3d_camera.cpp
+    src/calib3d_fisheye_stereo.cpp
+    src/calib3d_omni_handeye.cpp
+    src/calib3d_pose_graph.cpp
+    src/calib3d_sfm.cpp
+    src/calib3d_solvers.cpp
+    src/calib3d_vio_direct.cpp
     src/canny.cpp
     src/cascade.cpp
     src/censure.cpp
@@ -17,13 +28,20 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/circle_perimeter.cpp
     src/circle_perimeter_aa.cpp
     src/clahe.cpp
+    src/codecs_hdr_exr.cpp
+    src/codecs_jpeg.cpp
+    src/codecs_png.cpp
+    src/codecs_tiff.cpp
     src/colocalization.cpp
     src/color.cpp
+    src/color_isp.cpp
+    src/comp_photo.cpp
     src/compare_images.cpp
     src/component_consumers.cpp
     src/components.cpp
     src/contrast.cpp
     src/convert.cpp
+    src/convolve_nd.cpp
     src/convex_hull_image.cpp
     src/convex_hull_object.cpp
     src/coords.cpp
@@ -36,8 +54,12 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/data_loaders_a.cpp
     src/data_loaders_b.cpp
     src/data_shepp_logan_phantom.cpp
+    src/deconvolve_admm.cpp
     src/denoise_bilateral.cpp
+    src/denoise_bm3d.cpp
     src/distance.cpp
+    src/distance_transform.cpp
+    src/document_dewarp.cpp
     src/downscale.cpp
     src/draw_coordinates.cpp
     src/draw_ellipse_perimeter.cpp
@@ -46,16 +68,24 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/draw_multiblock_lbp.cpp
     src/draw_polygon.cpp
     src/draw_set_color.cpp
+    src/ecc.cpp
+    src/eikonal.cpp
     src/ellipsoid_stats.cpp
     src/epipolar.cpp
     src/euler_number.cpp
     src/expand_labels.cpp
     src/farid.cpp
+    src/fast_filters.cpp
+    src/feature_affine_cov.cpp
+    src/feature_codes.cpp
     src/feature_descriptors.cpp
+    src/feature_lbd_pc_ght.cpp
     src/felzenszwalb.cpp
     src/fft.cpp
+    src/fiducials.cpp
     src/find_boundaries.cpp
     src/find_contours.cpp
+    src/find_contours_hierarchy.cpp
     src/finite_radon.cpp
     src/fisher_vector.cpp
     src/flood_fill.cpp
@@ -68,16 +98,23 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/gabor.cpp
     src/gabor_filter.cpp
     src/gaussian_nd.cpp
+    src/geom2d_ops.cpp
     src/geometric_models.cpp
+    src/geometry_detectors.cpp
+    src/gpu_heavy_kernels.cpp
+    src/gpu_vulkan_kernels.cpp
     src/gradient_nd.cpp
+    src/grabcut.cpp
     src/graph_paths.cpp
     src/graph_rag.cpp
     src/gray_texture.cpp
     src/h_extrema.cpp
     src/haar_like_features.cpp
     src/hausdorff.cpp
+    src/hdr_enhance.cpp
     src/hessian.cpp
     src/hessian_det.cpp
+    src/hierarchies.cpp
     src/histogram_matching.cpp
     src/hough_circle.cpp
     src/hough_circle_peaks.cpp
@@ -86,24 +123,32 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/hough_line_peaks.cpp
     src/hysteresis.cpp
     src/image.cpp
+    src/image_layout_stats.cpp
     src/image_nd.cpp
     src/inertia.cpp
+    src/inpaint_patchmatch.cpp
+    src/inpaint_telea.cpp
     src/integral.cpp
     src/integrate.cpp
     src/io_suite.cpp
     src/isotropic_morphology.cpp
     src/join_segmentations.cpp
+    src/kmeans.cpp
     src/kitchen.cpp
     src/label_color.cpp
     src/label_pair_metrics.cpp
     src/label_points.cpp
     src/level_set.cpp
+    src/level_set_narrow_band.cpp
     src/li.cpp
+    src/lie.cpp
+    src/linalg.cpp
     src/line_aa.cpp
     src/line_model_nd.cpp
     src/line_nd.cpp
     src/local_extrema.cpp
     src/local_threshold.cpp
+    src/lsd.cpp
     src/map_array.cpp
     src/marching_cubes.cpp
     src/mark_boundaries.cpp
@@ -111,7 +156,9 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/matrix_transform.cpp
     src/max_tree.cpp
     src/max_tree_stages.cpp
+    src/maxflow.cpp
     src/medial_axis.cpp
+    src/medial_axis_3d.cpp
     src/median.cpp
     src/meijering.cpp
     src/mesh_surface_area.cpp
@@ -123,10 +170,15 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/morphological_snakes.cpp
     src/morphology.cpp
     src/morphology_boolean.cpp
+    src/morphology_chords.cpp
     src/multiotsu.cpp
     src/normalized_mutual_information.cpp
+    src/optical_flow_dis.cpp
+    src/optical_flow_pyrlk.cpp
+    src/optimize.cpp
     src/orb.cpp
     src/order_angles_golden_ratio.cpp
+    src/parallel_scan.cpp
     src/peak_local_max.cpp
     src/pearson.cpp
     src/perceptual.cpp
@@ -134,18 +186,23 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/perimeter_crofton.cpp
     src/phase_cross_correlation.cpp
     src/piecewise_affine.cpp
+    src/pixel_ops.cpp
     src/pipeline_batch.cpp
     src/pipeline_cost.cpp
     src/pipeline_gpu.cpp
     src/pipeline_image.cpp
     src/pipeline_tuning.cpp
     src/pipeline_vector.cpp
+    src/pipeline_vulkan.cpp
+    src/poisson_blend.cpp
     src/polygon.cpp
     src/polygon_perimeter.cpp
     src/polynomial.cpp
     src/probabilistic_hough_line.cpp
     src/projective.cpp
     src/quickshift.cpp
+    src/radiomics.cpp
+    src/radix_sort.cpp
     src/random_noise.cpp
     src/random_shapes.cpp
     src/random_walker.cpp
@@ -155,8 +212,10 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/regionprops_state.cpp
     src/regionprops_table.cpp
     src/registration_flows.cpp
+    src/registration_nonrigid.cpp
     src/regular_grid.cpp
     src/regular_seeds.cpp
+    src/remap.cpp
     src/remove_objects_by_distance.cpp
     src/resample.cpp
     src/resize_clip.cpp
@@ -171,37 +230,70 @@ set(SLIMCV_SHARED_CORE_SOURCES
     src/shannon_entropy.cpp
     src/shape_index.cpp
     src/sift.cpp
+    src/simd_portable_hot.cpp
     src/skeletonize.cpp
     src/slic.cpp
+    src/slimcv_c.cpp
+    src/snic.cpp
     src/small_edge.cpp
     src/sparse.cpp
+    src/sparse_cholesky.cpp
+    src/sparse_linalg.cpp
+    src/spatial_assignment.cpp
+    src/spatial_cdt_offset.cpp
+    src/spatial_geometry.cpp
+    src/spatial_index.cpp
     src/spline.cpp
     src/stain.cpp
+    src/stereo_patchmatch.cpp
+    src/stereo_rectify.cpp
+    src/stereo_sgm.cpp
+    src/stitch_panorama.cpp
     src/structural_similarity.cpp
     src/structure_tensor.cpp
     src/subdivide_polygon.cpp
+    src/superres_btv.cpp
     src/symmetric_eigen.cpp
     src/thin.cpp
     src/thin_plate_spline.cpp
     src/threshold.cpp
     src/tomography.cpp
+    src/tomography_3d.cpp
+    src/topology_persistence.cpp
+    src/tracking_bgsub.cpp
+    src/tracking_corr.cpp
+    src/tracking_kalman.cpp
+    src/tracking_mot.cpp
+    src/tracking_video.cpp
     src/tv_bregman.cpp
     src/tv_chambolle.cpp
     src/tv_denoise.cpp
     src/tv_reductions.cpp
     src/unique_rows.cpp
+    src/usac.cpp
     src/util_views.cpp
     src/variation_of_information.cpp
+    src/vision3d_gsplat.cpp
+    src/vision3d_icp.cpp
+    src/vision3d_io.cpp
+    src/vision3d_mesh.cpp
+    src/vision3d_mesh_ops.cpp
+    src/vision3d_mvs.cpp
+    src/vision3d_pointcloud.cpp
+    src/vision3d_poisson.cpp
+    src/vision3d_reg.cpp
+    src/vision3d_tsdf.cpp
+    src/vlad.cpp
     src/warp.cpp
+    src/warp_vectorize.cpp
     src/watershed.cpp
+    src/wavelets.cpp
     src/window.cpp
+    src/windowed_resample.cpp
 )
 
 set(SLIMCV_NATIVE_ONLY_CORE_SOURCES
     src/execution.cpp
-    src/image_layout_stats.cpp
-    src/pixel_ops.cpp
-    src/windowed_resample.cpp
 )
 
 set(SLIMCV_CORE_SOURCES
@@ -214,6 +306,7 @@ set(SLIMCV_AVX2_BASE_SOURCES
     src/simd_adaptive_avx2.cpp
     src/simd_alpha_avx2.cpp
     src/simd_avx2.cpp
+    src/simd_bgsub_avx2.cpp
     src/simd_clahe_avx2.cpp
     src/simd_colocalization_avx2.cpp
     src/simd_color_avx2.cpp
@@ -224,6 +317,7 @@ set(SLIMCV_AVX2_BASE_SOURCES
     src/simd_corner_response_avx2.cpp
     src/simd_downscale_avx2.cpp
     src/simd_farid_avx2.cpp
+    src/simd_fast_avx2.cpp
     src/simd_fft_avx2.cpp
     src/simd_footprint_dense_avx2.cpp
     src/simd_frangi_avx2.cpp
@@ -247,26 +341,31 @@ set(SLIMCV_AVX2_BASE_SOURCES
     src/simd_metrics_avx2.cpp
     src/simd_morphology_avx2.cpp
     src/simd_multiotsu_avx2.cpp
+    src/simd_optical_flow_avx2.cpp
     src/simd_pack_tables_avx2.cpp
     src/simd_pixel_ops_avx2.cpp
     src/simd_projective_avx2.cpp
     src/simd_rank_avx2.cpp
     src/simd_reconstruction_avx2.cpp
+    src/simd_remap_avx2.cpp
     src/simd_resample_avx2.cpp
     src/simd_resize_clip_avx2.cpp
     src/simd_resize_half_avx2.cpp
     src/simd_resize_range_avx2.cpp
+    src/simd_rolling_ball_avx2.cpp
     src/simd_sato_avx2.cpp
     src/simd_shape_index_avx2.cpp
     src/simd_small_edge_avx2.cpp
     src/simd_sparse_avx2.cpp
     src/simd_spline_avx2.cpp
     src/simd_stain_avx2.cpp
+    src/simd_stereo_avx2.cpp
     src/simd_structure_tensor_avx2.cpp
     src/simd_symmetric_eigen_avx2.cpp
     src/simd_threshold_avx2.cpp
     src/simd_tv_bregman_avx2.cpp
     src/simd_tv_chambolle_avx2.cpp
+    src/simd_wavelets_avx2.cpp
     src/simd_window_avx2.cpp
     src/simd_windowed_resample_avx2.cpp
 )
@@ -304,6 +403,7 @@ set(SLIMCV_AVX2_FMA_SOURCES
 
 set(SLIMCV_AVX2_POPCNT_SOURCES
     src/simd_graph_rag_avx2.cpp
+    src/simd_spatial_avx2.cpp
 )
 
 set(SLIMCV_AVX2_SOURCES
@@ -323,10 +423,27 @@ set(SLIMCV_NEON_SOURCES
 
 set(SLIMCV_PYTHON_SOURCES
     src/bind_active_contour.cpp
+    src/bind_api_ba_stitch_ext.cpp
+    src/bind_api_bm3d_sr_ext.cpp
+    src/bind_api_calib3d.cpp
+    src/bind_api_calib3d_sfm_ext.cpp
+    src/bind_api_calib3d_slam_ext.cpp
+    src/bind_api_codecs_a_ext.cpp
+    src/bind_api_codecs_b_ext.cpp
     src/bind_api_color.cpp
+    src/bind_api_color_isp_ext.cpp
+    src/bind_api_comp_photo_ext.cpp
+    src/bind_api_contours_snic_ext.cpp
     src/bind_api_data.cpp
+    src/bind_api_detectors_c6_ext.cpp
+    src/bind_api_detectors_ext.cpp
+    src/bind_api_diff_track_ext.cpp
+    src/bind_api_document_ext.cpp
     src/bind_api_draw.cpp
+    src/bind_api_enhance_reg_ext.cpp
+    src/bind_api_exposed_ext.cpp
     src/bind_api_exposure.cpp
+    src/bind_api_fast_filters_ext.cpp
     src/bind_api_feature.cpp
     src/bind_api_feature_descriptors.cpp
     src/bind_api_feature_detectors.cpp
@@ -337,30 +454,58 @@ set(SLIMCV_PYTHON_SOURCES
     src/bind_api_feature_sift_stages.cpp
     src/bind_api_feature_tensors.cpp
     src/bind_api_feature_texture.cpp
+    src/bind_api_features_modern.cpp
+    src/bind_api_fft.cpp
     src/bind_api_filters.cpp
     src/bind_api_filters_rank.cpp
     src/bind_api_future.cpp
+    src/bind_api_geom2d_ext.cpp
+    src/bind_api_geom_morph_ext.cpp
     src/bind_api_graph.cpp
+    src/bind_api_graph_ext.cpp
     src/bind_api_graph_rag.cpp
+    src/bind_api_hierarchies_ext.cpp
     src/bind_api_io.cpp
+    src/bind_api_linalg.cpp
     src/bind_api_measure.cpp
     src/bind_api_measure_models.cpp
     src/bind_api_measure_regionprops.cpp
     src/bind_api_metrics.cpp
     src/bind_api_morphology.cpp
+    src/bind_api_morphology_ext.cpp
     src/bind_api_morphology_footprints.cpp
+    src/bind_api_mot_video_ext.cpp
+    src/bind_api_nonrigid_ext.cpp
+    src/bind_api_optical_flow_ext.cpp
+    src/bind_api_optimize.cpp
+    src/bind_api_pde_deconv_ext.cpp
     src/bind_api_registration.cpp
+    src/bind_api_remap_ext.cpp
     src/bind_api_restoration.cpp
     src/bind_api_restoration_extra.cpp
     src/bind_api_segmentation.cpp
     src/bind_api_segmentation_algorithms.cpp
+    src/bind_api_sparse_ext.cpp
+    src/bind_api_spatial.cpp
+    src/bind_api_stereo_ext.cpp
+    src/bind_api_tomo_rad_ext.cpp
+    src/bind_api_topo_affine_ext.cpp
+    src/bind_api_tracking.cpp
     src/bind_api_transform.cpp
     src/bind_api_transform_geom.cpp
     src/bind_api_transform_nonlinear.cpp
     src/bind_api_transform_radon_hough.cpp
     src/bind_api_transform_resample.cpp
     src/bind_api_transform_warp.cpp
+    src/bind_api_usac_ext.cpp
     src/bind_api_util.cpp
+    src/bind_api_vision3d.cpp
+    src/bind_api_vision3d_gsplat_ext.cpp
+    src/bind_api_vision3d_mesh_ext.cpp
+    src/bind_api_vision3d_recon_ext.cpp
+    src/bind_api_vision3d_reg_ext.cpp
+    src/bind_api_warp_vec_ext.cpp
+    src/bind_api_wavelets_ext.cpp
     src/bind_approximate_polygon.cpp
     src/bind_array_storage.cpp
     src/bind_blob_detectors.cpp

@@ -24,9 +24,9 @@ from ._core import (
 )
 
 _NATIVE_SUBMODULES = (
-    'color', 'data', 'draw', 'exposure', 'feature', 'filters', 'future', 'graph',
-    'io', 'measure', 'metrics', 'morphology', 'registration', 'restoration',
-    'segmentation', 'transform', 'util',
+    'calib3d', 'color', 'data', 'draw', 'exposure', 'feature', 'fft', 'filters', 'future', 'graph',
+    'io', 'linalg', 'measure', 'metrics', 'morphology', 'optimize', 'registration',
+    'restoration', 'segmentation', 'spatial', 'tracking', 'transform', 'util', 'vision3d',
 )
 for _subname in _NATIVE_SUBMODULES:
     _submod = getattr(_core, _subname)

@@ -23,7 +23,7 @@
     },
     {
       "name": "sdk-portable",
-      "displayName": "Portable SDK Release (No OpenMP, SIMD backends or CUDA)",
+      "displayName": "Portable SDK Release (No OpenMP, SIMD or GPU backends)",
       "binaryDir": "${sourceDir}/build/sdk-portable",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
@@ -34,7 +34,8 @@
         "SLIMCV_AVX2": "OFF",
         "SLIMCV_AVX512": "OFF",
         "SLIMCV_NEON": "OFF",
-        "SLIMCV_CUDA": "OFF"
+        "SLIMCV_CUDA": "OFF",
+        "SLIMCV_VULKAN": "OFF"
       }
     },
     {

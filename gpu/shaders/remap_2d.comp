@@ -1,0 +1,86 @@
+#version 450
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf { float src_f32[]; };
+layout(std430, binding = 1) readonly buffer MapYBuf { float map_y[]; };
+layout(std430, binding = 2) readonly buffer MapXBuf { float map_x[]; };
+layout(std430, binding = 3) writeonly buffer DstBuf { float dst_f32[]; };
+
+layout(push_constant) uniform RemapParams {
+    int src_h;
+    int src_w;
+    int channels;
+    int dst_h;
+    int dst_w;
+    int interp; // 0: nearest, 1: bilinear
+    int border; // 0: constant, 1: reflect, 2: nearest
+    float cval;
+} pc;
+
+float extend_coord(float c, int len, int border) {
+    if (border == 0 || len <= 1) return border == 0 ? c : 0.0;
+    float n = float(len);
+    if (c >= 0.0 && c <= n - 1.0) return c;
+    if (border == 2) return clamp(c, 0.0, n - 1.0);
+    float period = 2.0 * n;
+    if (c < 0.0) {
+        if (c < -period) c = mod(c, period) - period;
+        if (c < -n) return c + period;
+        return -c - 1.0;
+    }
+    float m = mod(c, period);
+    return (m >= n) ? (period - m - 1.0) : m;
+}
+
+int map_border_idx(int x, int len, int border) {
+    if (x >= 0 && x < len) return x;
+    if (border == 0) return -1;
+    if (border == 2) return clamp(x, 0, len - 1);
+    if (len == 1) return 0;
+    int period = 2 * len;
+    int m = x % period;
+    if (m < 0) m += period;
+    return m < len ? m : (period - 1 - m);
+}
+
+void main() {
+    int idx = int(gl_GlobalInvocationID.x);
+    if (idx >= pc.dst_h * pc.dst_w) return;
+    float ry = map_y[idx];
+    float rx = map_x[idx];
+    int ch = pc.channels;
+    if (isnan(ry) || isinf(ry) || isnan(rx) || isinf(rx)) {
+        for (int k = 0; k < ch; ++k) dst_f32[idx * ch + k] = pc.cval;
+        return;
+    }
+    float cy = extend_coord(ry, pc.src_h, pc.border);
+    float cx = extend_coord(rx, pc.src_w, pc.border);
+    if (pc.border == 0 && (cy < -1.0 || cy > float(pc.src_h) || cx < -1.0 || cx > float(pc.src_w))) {
+        for (int k = 0; k < ch; ++k) dst_f32[idx * ch + k] = pc.cval;
+        return;
+    }
+    if (pc.interp == 0) {
+        int iy = map_border_idx(int(floor(cy + 0.5)), pc.src_h, pc.border);
+        int ix = map_border_idx(int(floor(cx + 0.5)), pc.src_w, pc.border);
+        for (int k = 0; k < ch; ++k) {
+            dst_f32[idx * ch + k] = (iy < 0 || ix < 0) ? pc.cval : src_f32[(iy * pc.src_w + ix) * ch + k];
+        }
+        return;
+    }
+    float fy = floor(cy), fx = floor(cx);
+    float dy = cy - fy, dx = cx - fx;
+    float omy = 1.0 - dy, omx = 1.0 - dx;
+    int iy = int(fy), ix = int(fx);
+    int y0 = map_border_idx(iy, pc.src_h, pc.border);
+    int y1 = map_border_idx(iy + 1, pc.src_h, pc.border);
+    int x0 = map_border_idx(ix, pc.src_w, pc.border);
+    int x1 = map_border_idx(ix + 1, pc.src_w, pc.border);
+    for (int k = 0; k < ch; ++k) {
+        float v00 = (y0 < 0 || x0 < 0) ? pc.cval : src_f32[(y0 * pc.src_w + x0) * ch + k];
+        float v01 = (y0 < 0 || x1 < 0) ? pc.cval : src_f32[(y0 * pc.src_w + x1) * ch + k];
+        float v10 = (y1 < 0 || x0 < 0) ? pc.cval : src_f32[(y1 * pc.src_w + x0) * ch + k];
+        float v11 = (y1 < 0 || x1 < 0) ? pc.cval : src_f32[(y1 * pc.src_w + x1) * ch + k];
+        dst_f32[idx * ch + k] = omy * (omx * v00 + dx * v01) + dy * (omx * v10 + dx * v11);
+    }
+}

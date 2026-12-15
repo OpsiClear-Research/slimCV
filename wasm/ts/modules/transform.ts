@@ -1,5 +1,8 @@
+import { isOptionsObject } from '../helpers.js';
 import {
+  HeapNDArray,
   NDArray,
+  NDArrayInput,
   allocTypedArray,
   asNDArray,
   readOutputArray,
@@ -479,7 +482,138 @@ export interface WarpPolarOptions {
   preserve_range?: boolean;
 }
 
+export interface CylindricalWarpOptions {
+  center?: [number, number] | readonly number[] | null;
+  order?: number | string;
+  mode?: string;
+  cval?: number;
+}
+
+export type SphericalWarpOptions = CylindricalWarpOptions;
+
+export interface StitchPanoramaOptions {
+  focal_length?: number | null;
+  projection?: 'cylindrical' | 'spherical' | 'planar' | string;
+  blend_levels?: number;
+  gain_comp?: boolean;
+  seam_method?: 'graphcut' | 'voronoi' | string;
+}
+
+export interface IradonFdkOptions {
+  dso?: number;
+  dsd?: number;
+  volume_shape?: [number, number, number] | readonly number[] | null;
+  filter_name?: 'ramp' | 'shepp-logan' | 'shepp_logan' | 'cosine' | 'hamming' | 'hann' | 'none' | string | null;
+}
+
+export interface IradonCgls3dOptions {
+  dso?: number;
+  dsd?: number;
+  volume_shape?: [number, number, number] | readonly number[] | null;
+  num_iter?: number;
+  damping?: number;
+}
+
+export interface EstimateSkewAngleOptions {
+  max_angle?: number;
+  coarse_step?: number;
+  fine_step?: number;
+}
+
+export interface DeskewDocumentOptions {
+  angle?: number | null;
+  max_angle?: number;
+  border_mode?: string;
+  cval?: number;
+}
+
+export interface DetectDocumentQuadOptions {
+  min_area_ratio?: number;
+}
+
+export interface WarpDocumentQuadOptions {
+  output_shape?: readonly number[] | NDArray | null;
+  order?: number | string;
+  border_mode?: string;
+  cval?: number;
+}
+
+export interface DewarpPageOptions {
+  baselines?: readonly NDArrayInput[] | NDArray | HeapNDArray | null;
+  num_cols?: number;
+  num_rows?: number;
+  cval?: number;
+}
+
+export type SeamEnergyMode = 'forward' | 'backward';
+
+export interface SeamCarveOptions {
+  energy_mode?: SeamEnergyMode | string;
+  protect_mask?: NDArrayInput | null;
+  remove_mask?: NDArrayInput | null;
+}
+
+export type MlsMode = 'affine' | 'similarity' | 'rigid';
+
+export interface WarpMlsOptions {
+  mode?: MlsMode | string;
+  alpha?: number;
+  grid_step?: number;
+}
+
+export interface TraceContoursBezierOptions {
+  turdsize?: number;
+  alphamax?: number;
+  opttolerance?: number;
+}
+
+type WasmExt = SlimCVWasmModule & {
+  transform_seam_carve(
+    imgPtr: number,
+    imgDt: number,
+    imgSh: any,
+    targetHeight: number,
+    targetWidth: number,
+    energyMode: string,
+    hasProtect: boolean,
+    protectPtr: number,
+    protectDt: number,
+    protectSh: any,
+    hasRemove: boolean,
+    removePtr: number,
+    removeDt: number,
+    removeSh: any,
+  ): any;
+  transform_warp_mls(
+    imgPtr: number,
+    imgDt: number,
+    imgSh: any,
+    srcPtr: number,
+    srcDt: number,
+    srcSh: any,
+    dstPtr: number,
+    dstDt: number,
+    dstSh: any,
+    modeStr: string,
+    alpha: number,
+    gridStep: number,
+  ): any;
+  transform_trace_contours_bezier(
+    maskPtr: number,
+    maskDt: number,
+    maskSh: any,
+    turdsize: number,
+    alphamax: number,
+    opttolerance: number,
+  ): {
+    control_points: any;
+    offsets: any;
+    is_hole: any;
+  };
+};
+
 export function createTransformModule(mod: SlimCVWasmModule) {
+  const ext = mod as WasmExt;
   const vecDoublePool: any[] = [];
   let emptyVecDouble: any;
   let defaultRadonThetaVec: any;
@@ -2491,6 +2625,859 @@ export function createTransformModule(mod: SlimCVWasmModule) {
     return withVecDouble(angles, run);
   }
 
+  function windowed_resample(
+    image: ArrayLikeInput,
+    output_shape: [number, number] | readonly number[],
+    method: 'lanczos' | 'bicubic' | 'hamming' | 'box' | 'bilinear' | 'nearest' = 'lanczos',
+    options: {
+      reducing_gap?: number;
+      premultiply_alpha?: boolean;
+      crop?: [number, number, number, number] | null;
+    } = {},
+  ): NDArray {
+    const arr = asNDArray(image);
+    const [x0, y0, x1, y1] = options.crop ?? [0, 0, 0, 0];
+    try {
+      return withInputBuffer(mod, arr, (ptr, dt, sh) => {
+        const out = mod.exposed_windowed_resample(
+          ptr,
+          dt,
+          sh,
+          output_shape[0],
+          output_shape[1],
+          method,
+          options.reducing_gap ?? 0,
+          options.premultiply_alpha ?? true,
+          x0,
+          y0,
+          x1,
+          y1,
+        );
+        try {
+          return readOutputArray(mod, out);
+        } finally {
+          out.delete?.();
+        }
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function spline_filter(
+    image: ArrayLikeInput,
+    order = 3,
+    mode: 'mirror' | 'reflect' | 'nearest' | 'wrap' = 'mirror',
+  ): NDArray {
+    const arr = asNDArray(image);
+    try {
+      return withInputBuffer(mod, arr, (ptr, dt, sh) => {
+        return readOutputArray(mod, mod.exposed_spline_filter(ptr, dt, sh, order, mode));
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function map_coordinates(
+    input: ArrayLikeInput,
+    coordinates: ArrayLikeInput,
+    output: NDArray | null = null,
+    order = 3,
+    mode = 'constant',
+    cval = 0.0,
+    prefilter = true,
+  ): NDArray {
+    const arr = asNDArray(input);
+    const coords = asNDArray(coordinates);
+    try {
+      return withInputBuffer(mod, arr, (iPtr, iDt, iSh) =>
+        withInputBuffer(mod, coords, (cPtr, cDt, cSh) =>
+          readOutputArray(
+            mod,
+            mod.transform_map_coordinates(iPtr, iDt, iSh, cPtr, cDt, cSh, order, mode, cval, prefilter),
+            output ?? undefined,
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function remap(
+    image: ArrayLikeInput,
+    map_y: ArrayLikeInput,
+    map_x: ArrayLikeInput,
+    order: number | 'nearest' | 'bilinear' | 'bicubic' | 'lanczos' = 1,
+    mode = 'constant',
+    cval = 0.0,
+    prefilter = true,
+  ): NDArray {
+    const orderMap: Record<string, number> = {
+      nearest: 0,
+      linear: 1,
+      bilinear: 1,
+      quadratic: 2,
+      cubic: 3,
+      bicubic: 3,
+      quartic: 4,
+      quintic: 5,
+      lanczos: 6,
+    };
+    const ord = typeof order === 'string' ? (orderMap[order.toLowerCase()] ?? 1) : order;
+    const arr = asNDArray(image);
+    const my = asNDArray(map_y);
+    const mx = asNDArray(map_x);
+    try {
+      return withInputBuffer(mod, arr, (iPtr, iDt, iSh) =>
+        withInputBuffer(mod, my, (myPtr, myDt, mySh) =>
+          withInputBuffer(mod, mx, (mxPtr, mxDt, mxSh) =>
+            readOutputArray(
+              mod,
+              mod.transform_remap(iPtr, iDt, iSh, myPtr, myDt, mySh, mxPtr, mxDt, mxSh, ord, mode, cval, prefilter),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function pyramid_collapse(
+    laplacian_pyramid: readonly ArrayLikeInput[],
+  ): NDArray {
+    if (!Array.isArray(laplacian_pyramid) || laplacian_pyramid.length === 0) {
+      throw new Error('laplacian_pyramid must not be empty');
+    }
+    const levels = laplacian_pyramid.map((lv) => asNDArray(lv));
+    const ndim0 = levels[0].ndim;
+    if (ndim0 !== 2 && ndim0 !== 3) {
+      throw new Error('pyramid levels must be 2D (H, W) or 3D (H, W, C)');
+    }
+    const channels = ndim0 === 3 ? levels[0].shape[2] : 1;
+    let allF32 = true;
+    for (const lv of levels) {
+      if (lv.ndim !== ndim0) {
+        throw new Error('all pyramid levels must share the same rank and channel count');
+      }
+      const ch = ndim0 === 3 ? lv.shape[2] : 1;
+      if (ch !== channels || lv.shape[0] <= 0 || lv.shape[1] <= 0 || ch <= 0) {
+        throw new Error('all pyramid levels must have positive dimensions and matching channel count');
+      }
+      if (lv.dtype !== 'float32') {
+        allF32 = false;
+      }
+    }
+
+    const ptrs: number[] = [];
+    const dtypes: number[] = [];
+    const heights: number[] = [];
+    const widths: number[] = [];
+
+    const runWithLevels = (idx: number): NDArray => {
+      if (idx === levels.length) {
+        return withVecDouble(ptrs, (pVec) =>
+          withVecDouble(heights, (hVec) =>
+            withVecDouble(widths, (wVec) => {
+              const dVec = toVecInt(mod, dtypes);
+              try {
+                return readOutputArray(
+                  mod,
+                  mod.transform_pyramid_collapse(pVec, dVec, hVec, wVec, channels),
+                );
+              } finally {
+                dVec.delete();
+              }
+            }),
+          ),
+        );
+      }
+      const lv = levels[idx];
+      return withInputBuffer(mod, lv, (ptr, dt) => {
+        ptrs.push(ptr);
+        dtypes.push(dt);
+        heights.push(lv.shape[0]);
+        widths.push(lv.shape[1]);
+        return runWithLevels(idx + 1);
+      });
+    };
+
+    try {
+      let out = runWithLevels(0);
+      if (ndim0 === 3 && channels === 1) {
+        out = out.reshape(levels[0].shape[0], levels[0].shape[1], 1);
+      }
+      if (allF32) {
+        out = out.astype('float32');
+      }
+      return out;
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function runCylOrSphWarp(
+    spherical: boolean,
+    image: NDArrayInput,
+    focal_length: number,
+    options: CylindricalWarpOptions = {},
+  ): NDArray {
+    const {
+      center = null,
+      order = 'linear',
+      mode = 'constant',
+      cval = 0.0,
+    } = options;
+    let hasCenter = false;
+    let cx = 0.0;
+    let cy = 0.0;
+    if (center !== null && center !== undefined) {
+      if (center.length !== 2) {
+        throw new Error('center must be a 2-element [cx, cy] sequence');
+      }
+      hasCenter = true;
+      cx = Number(center[0]);
+      cy = Number(center[1]);
+    }
+    const orderStr = String(order);
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          spherical
+            ? mod.transform_spherical_warp(ptr, dt, sh, focal_length, hasCenter, cx, cy, orderStr, mode, cval)
+            : mod.transform_cylindrical_warp(ptr, dt, sh, focal_length, hasCenter, cx, cy, orderStr, mode, cval),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function cylindrical_warp(
+    image: NDArrayInput,
+    focal_length: number,
+    options: CylindricalWarpOptions = {},
+  ): NDArray {
+    return runCylOrSphWarp(false, image, focal_length, options);
+  }
+
+  function spherical_warp(
+    image: NDArrayInput,
+    focal_length: number,
+    options: SphericalWarpOptions = {},
+  ): NDArray {
+    return runCylOrSphWarp(true, image, focal_length, options);
+  }
+
+  function stackPanoramaImages(images: NDArrayInput | readonly NDArrayInput[]): NDArray | HeapNDArray {
+    if (!Array.isArray(images)) {
+      const single = images as NDArrayInput;
+      return single instanceof HeapNDArray ? single : asNDArray(single);
+    }
+    if (images.length === 0) {
+      throw new Error('stitch_panorama requires at least one image');
+    }
+    const frames = images.map((im) => asNDArray(im));
+    const first = frames[0];
+    if (first.ndim !== 2 && first.ndim !== 3) {
+      throw new Error('stitch_panorama images must be 2D (H, W) or 3D (H, W, C)');
+    }
+    let allSameDtype = true;
+    for (let i = 1; i < frames.length; ++i) {
+      const f = frames[i];
+      if (f.ndim !== first.ndim || f.shape.some((d, ax) => d !== first.shape[ax])) {
+        throw new Error('stitch_panorama images must all have identical shapes');
+      }
+      if (f.dtype !== first.dtype) {
+        allSameDtype = false;
+      }
+    }
+    const targetDType: DTypeName =
+      allSameDtype && (first.dtype === 'uint8' || first.dtype === 'float32' || first.dtype === 'float64')
+        ? first.dtype
+        : 'float64';
+    const frameElems = first.size;
+    const stackedBuf = allocTypedArray(targetDType, frames.length * frameElems);
+    for (let i = 0; i < frames.length; ++i) {
+      const converted = frames[i].dtype === targetDType ? frames[i] : frames[i].astype(targetDType);
+      (stackedBuf as any).set(converted.data as any, i * frameElems);
+    }
+    return new NDArray(stackedBuf, [frames.length, ...first.shape], targetDType);
+  }
+
+  function stitch_panorama(
+    images: NDArrayInput | readonly NDArrayInput[],
+    options: StitchPanoramaOptions = {},
+  ): NDArray {
+    const {
+      focal_length = null,
+      projection = 'cylindrical',
+      blend_levels = 5,
+      gain_comp = true,
+      seam_method = 'graphcut',
+    } = options;
+    const stacked = stackPanoramaImages(images);
+    const effFocal = focal_length !== null && focal_length !== undefined ? focal_length : 0.0;
+    try {
+      return withInputBuffer(mod, stacked, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.transform_stitch_panorama(
+            ptr,
+            dt,
+            sh,
+            effFocal,
+            projection,
+            blend_levels | 0,
+            Boolean(gain_comp),
+            seam_method,
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function tilted_integral_image(image: NDArrayInput): NDArray {
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(mod, mod.transform_tilted_integral_image(ptr, dt, sh)),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function withOptionalVolumeShape<T>(
+    volumeShape: [number, number, number] | readonly number[] | null | undefined,
+    fn: (vec: any) => T,
+  ): T {
+    if (volumeShape === null || volumeShape === undefined) {
+      return fn(getEmptyVecDouble());
+    }
+    return withVecDouble(volumeShape, fn);
+  }
+
+  function iradon_fdk(
+    projections: NDArrayInput,
+    angles: NDArrayInput,
+    options: IradonFdkOptions = {},
+  ): NDArray {
+    const {
+      dso = 200.0,
+      dsd = 400.0,
+      volume_shape = null,
+      filter_name = 'ramp',
+    } = options;
+    const filterStr = filter_name === null ? 'none' : filter_name;
+    try {
+      return withInputBuffer(mod, projections, (pPtr, pDt, pSh) =>
+        withInputBuffer(mod, angles, (aPtr, aDt, aSh) =>
+          withOptionalVolumeShape(volume_shape, (volShVec) =>
+            readOutputArray(
+              mod,
+              mod.transform_iradon_fdk(pPtr, pDt, pSh, aPtr, aDt, aSh, dso, dsd, volShVec, filterStr),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function iradon_cgls_3d(
+    projections: NDArrayInput,
+    angles: NDArrayInput,
+    options: IradonCgls3dOptions = {},
+  ): NDArray {
+    const {
+      dso = 200.0,
+      dsd = 400.0,
+      volume_shape = null,
+      num_iter = 15,
+      damping = 0.0,
+    } = options;
+    try {
+      return withInputBuffer(mod, projections, (pPtr, pDt, pSh) =>
+        withInputBuffer(mod, angles, (aPtr, aDt, aSh) =>
+          withOptionalVolumeShape(volume_shape, (volShVec) =>
+            readOutputArray(
+              mod,
+              mod.transform_iradon_cgls_3d(
+                pPtr,
+                pDt,
+                pSh,
+                aPtr,
+                aDt,
+                aSh,
+                dso,
+                dsd,
+                volShVec,
+                num_iter | 0,
+                damping,
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function isPlainTransformOptions(v: unknown): v is Record<string, any> {
+    return isOptionsObject(v) && !(v instanceof HeapNDArray);
+  }
+
+  function estimate_skew_angle(
+    image: NDArrayInput,
+    maxAngleOrOpts: number | EstimateSkewAngleOptions = 45.0,
+    coarse_step = 1.0,
+    fine_step = 0.1,
+  ): number {
+    let max_angle = 45.0;
+    let coarseStepVal = coarse_step;
+    let fineStepVal = fine_step;
+    if (isOptionsObject(maxAngleOrOpts)) {
+      max_angle = maxAngleOrOpts.max_angle ?? 45.0;
+      coarseStepVal = maxAngleOrOpts.coarse_step ?? coarse_step;
+      fineStepVal = maxAngleOrOpts.fine_step ?? fine_step;
+    } else {
+      max_angle = maxAngleOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.transform_estimate_skew_angle(
+          ptr,
+          dt,
+          sh,
+          Number(max_angle),
+          Number(coarseStepVal),
+          Number(fineStepVal),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function deskew_document(
+    image: NDArrayInput,
+    angleOrOpts: number | null | DeskewDocumentOptions = null,
+    max_angle = 45.0,
+    border_mode = 'constant',
+    cval = 255.0,
+  ): NDArray {
+    let angleVal: number | null = null;
+    let maxAngleVal = max_angle;
+    let borderModeVal = border_mode;
+    let cvalVal = cval;
+    if (isOptionsObject(angleOrOpts)) {
+      angleVal = angleOrOpts.angle ?? null;
+      maxAngleVal = angleOrOpts.max_angle ?? max_angle;
+      borderModeVal = angleOrOpts.border_mode ?? border_mode;
+      cvalVal = angleOrOpts.cval ?? cval;
+    } else {
+      angleVal = angleOrOpts;
+    }
+    const hasAngle = angleVal !== null && angleVal !== undefined;
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(
+          mod,
+          mod.transform_deskew_document(
+            ptr,
+            dt,
+            sh,
+            hasAngle,
+            hasAngle ? Number(angleVal) : 0.0,
+            Number(maxAngleVal),
+            borderModeVal,
+            Number(cvalVal),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function detect_document_quad(
+    image: NDArrayInput,
+    minAreaRatioOrOpts: number | DetectDocumentQuadOptions = 0.1,
+  ): NDArray {
+    const min_area_ratio = isOptionsObject(minAreaRatioOrOpts)
+      ? (minAreaRatioOrOpts.min_area_ratio ?? 0.1)
+      : minAreaRatioOrOpts;
+    try {
+      return withInputBuffer(mod, image, (ptr, dt, sh) =>
+        readOutputArray(mod, mod.transform_detect_document_quad(ptr, dt, sh, Number(min_area_ratio))),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function parseQuadOutputShape(
+    outputShape: readonly number[] | NDArray | HeapNDArray | null | undefined,
+  ): [number, number] {
+    if (outputShape === null || outputShape === undefined) {
+      return [0, 0];
+    }
+    if (outputShape instanceof NDArray || outputShape instanceof HeapNDArray) {
+      const arr = outputShape instanceof HeapNDArray ? outputShape.toNDArray() : outputShape;
+      if (arr.size !== 2) {
+        throw new RangeError('output_shape must have length 2 [height, width]');
+      }
+      return [Math.trunc(Number(arr.data[0])), Math.trunc(Number(arr.data[1]))];
+    }
+    if (Array.isArray(outputShape) || ArrayBuffer.isView(outputShape)) {
+      const len = (outputShape as ArrayLike<number>).length;
+      if (len !== 2) {
+        throw new RangeError('output_shape must have length 2 [height, width]');
+      }
+      return [
+        Math.trunc(Number((outputShape as ArrayLike<number>)[0])),
+        Math.trunc(Number((outputShape as ArrayLike<number>)[1])),
+      ];
+    }
+    throw new TypeError('output_shape must be null or a 2-element [height, width] sequence');
+  }
+
+  function warp_document_quad(
+    image: NDArrayInput,
+    quad: NDArrayInput,
+    outputShapeOrOpts: readonly number[] | NDArray | HeapNDArray | WarpDocumentQuadOptions | null = null,
+    order: number | string = 1,
+    border_mode = 'constant',
+    cval = 0.0,
+  ): NDArray {
+    let outputShapeVal: readonly number[] | NDArray | HeapNDArray | null = null;
+    let orderVal: number | string = order;
+    let borderModeVal = border_mode;
+    let cvalVal = cval;
+    if (isPlainTransformOptions(outputShapeOrOpts)) {
+      const opts = outputShapeOrOpts as WarpDocumentQuadOptions;
+      outputShapeVal = opts.output_shape ?? null;
+      orderVal = opts.order ?? order;
+      borderModeVal = opts.border_mode ?? border_mode;
+      cvalVal = opts.cval ?? cval;
+    } else {
+      outputShapeVal = outputShapeOrOpts;
+    }
+    const [outH, outW] = parseQuadOutputShape(outputShapeVal);
+    try {
+      return withInputBuffer(mod, image, (imgPtr, imgDt, imgSh) =>
+        withInputBuffer(mod, quad, (qPtr, qDt, qSh) =>
+          readOutputArray(
+            mod,
+            mod.transform_warp_document_quad(
+              imgPtr,
+              imgDt,
+              imgSh,
+              qPtr,
+              qDt,
+              qSh,
+              outH,
+              outW,
+              String(orderVal),
+              borderModeVal,
+              Number(cvalVal),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function encodeDocumentBaselines(
+    baselines: readonly NDArrayInput[] | NDArray | HeapNDArray,
+  ): { pts: NDArray; offsets: NDArray } {
+    if (baselines instanceof NDArray || baselines instanceof HeapNDArray) {
+      const arr = baselines instanceof HeapNDArray ? baselines.toNDArray() : baselines;
+      if (arr.ndim !== 3 || arr.shape[2] !== 2) {
+        throw new RangeError('baselines must be a sequence of (K_i, 2) point arrays');
+      }
+      const m = arr.shape[0];
+      const k = arr.shape[1];
+      if (m === 0) {
+        throw new RangeError('baselines must not be empty when provided');
+      }
+      const f64 = arr.dtype === 'float64' ? arr : arr.astype('float64');
+      const offs = new Int32Array(m + 1);
+      for (let i = 0; i <= m; ++i) {
+        offs[i] = i * k;
+      }
+      return {
+        pts: new NDArray((f64.data as Float64Array).slice(), [m * k, 2], 'float64'),
+        offsets: new NDArray(offs, [m + 1], 'int32'),
+      };
+    }
+    if (!Array.isArray(baselines)) {
+      throw new TypeError('baselines must be null or a sequence of (K_i, 2) point arrays');
+    }
+    if (baselines.length === 0) {
+      throw new RangeError('baselines must not be empty when provided');
+    }
+    const curves = baselines.map((curve) => {
+      const arr = asNDArray(curve);
+      if (arr.ndim !== 2 || arr.shape[1] !== 2) {
+        throw new RangeError('each baseline curve must have shape (K_i, 2)');
+      }
+      return arr.dtype === 'float64' ? arr : arr.astype('float64');
+    });
+    const m = curves.length;
+    const offsets = new Int32Array(m + 1);
+    let totalPts = 0;
+    for (let i = 0; i < m; ++i) {
+      offsets[i] = totalPts;
+      totalPts += curves[i].shape[0];
+    }
+    offsets[m] = totalPts;
+    const ptsData = new Float64Array(totalPts * 2);
+    let cursor = 0;
+    for (let i = 0; i < m; ++i) {
+      ptsData.set(curves[i].data as Float64Array, cursor * 2);
+      cursor += curves[i].shape[0];
+    }
+    return {
+      pts: new NDArray(ptsData, [totalPts, 2], 'float64'),
+      offsets: new NDArray(offsets, [m + 1], 'int32'),
+    };
+  }
+
+  function dewarp_page(
+    image: NDArrayInput,
+    baselinesOrOpts: readonly NDArrayInput[] | NDArray | HeapNDArray | DewarpPageOptions | null = null,
+    num_cols = 16,
+    num_rows = 16,
+    cval = 255.0,
+  ): NDArray {
+    let baselinesVal: readonly NDArrayInput[] | NDArray | HeapNDArray | null = null;
+    let numColsVal = num_cols;
+    let numRowsVal = num_rows;
+    let cvalVal = cval;
+    if (isPlainTransformOptions(baselinesOrOpts)) {
+      const opts = baselinesOrOpts as DewarpPageOptions;
+      baselinesVal = opts.baselines ?? null;
+      numColsVal = opts.num_cols ?? num_cols;
+      numRowsVal = opts.num_rows ?? num_rows;
+      cvalVal = opts.cval ?? cval;
+    } else {
+      baselinesVal = baselinesOrOpts;
+    }
+    const encoded =
+      baselinesVal !== null && baselinesVal !== undefined
+        ? encodeDocumentBaselines(baselinesVal)
+        : null;
+    try {
+      return withInputBuffer(mod, image, (imgPtr, imgDt, imgSh) =>
+        withOptionalInputBuffer(mod, encoded ? encoded.pts : null, (ptsPtr, ptsDt, ptsSh, ptsArr) =>
+          withOptionalInputBuffer(mod, encoded ? encoded.offsets : null, (offPtr, offDt, offSh) =>
+            readOutputArray(
+              mod,
+              mod.transform_dewarp_page(
+                imgPtr,
+                imgDt,
+                imgSh,
+                ptsArr !== null,
+                ptsPtr,
+                ptsDt,
+                ptsSh,
+                offPtr,
+                offDt,
+                offSh,
+                Math.trunc(numColsVal),
+                Math.trunc(numRowsVal),
+                Number(cvalVal),
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function seam_carve(
+    image: NDArrayInput,
+    target_height: number,
+    target_width: number,
+    energyModeOrOpts: SeamEnergyMode | string | SeamCarveOptions = 'forward',
+    protect_mask: NDArrayInput | null = null,
+    remove_mask: NDArrayInput | null = null,
+  ): NDArray {
+    if (
+      !Number.isFinite(target_height) ||
+      !Number.isFinite(target_width) ||
+      target_height <= 0 ||
+      target_width <= 0
+    ) {
+      throw new RangeError('target_height and target_width must be positive');
+    }
+    let energyModeVal: SeamEnergyMode | string = 'forward';
+    let protectMaskVal: NDArrayInput | null = protect_mask;
+    let removeMaskVal: NDArrayInput | null = remove_mask;
+    if (isPlainTransformOptions(energyModeOrOpts)) {
+      const opts = energyModeOrOpts as SeamCarveOptions;
+      energyModeVal = opts.energy_mode ?? 'forward';
+      protectMaskVal = opts.protect_mask ?? null;
+      removeMaskVal = opts.remove_mask ?? null;
+    } else {
+      energyModeVal = energyModeOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, image, (imgPtr, imgDt, imgSh) =>
+        withOptionalInputBuffer(mod, protectMaskVal, (pPtr, pDt, pSh, pArr) =>
+          withOptionalInputBuffer(mod, removeMaskVal, (rPtr, rDt, rSh, rArr) =>
+            readOutputArray(
+              mod,
+              ext.transform_seam_carve(
+                imgPtr,
+                imgDt,
+                imgSh,
+                Math.trunc(target_height),
+                Math.trunc(target_width),
+                String(energyModeVal),
+                pArr !== null,
+                pPtr,
+                pDt,
+                pSh,
+                rArr !== null,
+                rPtr,
+                rDt,
+                rSh,
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function warp_mls(
+    image: NDArrayInput,
+    src_pts: NDArrayInput,
+    dst_pts: NDArrayInput,
+    modeOrOpts: MlsMode | string | WarpMlsOptions = 'rigid',
+    alpha = 1.0,
+    grid_step = 4,
+  ): NDArray {
+    let modeVal: MlsMode | string = 'rigid';
+    let alphaVal = alpha;
+    let gridStepVal = grid_step;
+    if (isPlainTransformOptions(modeOrOpts)) {
+      const opts = modeOrOpts as WarpMlsOptions;
+      modeVal = opts.mode ?? 'rigid';
+      alphaVal = opts.alpha ?? alpha;
+      gridStepVal = opts.grid_step ?? grid_step;
+    } else {
+      modeVal = modeOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, image, (imgPtr, imgDt, imgSh) =>
+        withInputBuffer(mod, src_pts, (srcPtr, srcDt, srcSh) =>
+          withInputBuffer(mod, dst_pts, (dstPtr, dstDt, dstSh) =>
+            readOutputArray(
+              mod,
+              ext.transform_warp_mls(
+                imgPtr,
+                imgDt,
+                imgSh,
+                srcPtr,
+                srcDt,
+                srcSh,
+                dstPtr,
+                dstDt,
+                dstSh,
+                String(modeVal),
+                Number(alphaVal),
+                Math.trunc(gridStepVal),
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function trace_contours_bezier(
+    mask: NDArrayInput,
+    turdsizeOrOpts: number | TraceContoursBezierOptions = 2,
+    alphamax = 1.0,
+    opttolerance = 0.2,
+  ): NDArray[] {
+    let turdsizeVal = 2;
+    let alphamaxVal = alphamax;
+    let opttoleranceVal = opttolerance;
+    if (isPlainTransformOptions(turdsizeOrOpts)) {
+      const opts = turdsizeOrOpts as TraceContoursBezierOptions;
+      turdsizeVal = opts.turdsize ?? 2;
+      alphamaxVal = opts.alphamax ?? alphamax;
+      opttoleranceVal = opts.opttolerance ?? opttolerance;
+    } else {
+      turdsizeVal = turdsizeOrOpts;
+    }
+    if (!Number.isFinite(turdsizeVal) || turdsizeVal < 0) {
+      throw new RangeError('turdsize must be non-negative');
+    }
+    try {
+      const res = withInputBuffer(mod, mask, (ptr, dt, sh) =>
+        ext.transform_trace_contours_bezier(
+          ptr,
+          dt,
+          sh,
+          Math.trunc(turdsizeVal),
+          Number(alphamaxVal),
+          Number(opttoleranceVal),
+        ),
+      );
+      let cpArr: NDArray;
+      let offArr: NDArray;
+      try {
+        cpArr = readOutputArray(mod, res.control_points);
+      } catch (err) {
+        try { res.offsets?.delete?.(); } catch {}
+        try { res.is_hole?.delete?.(); } catch {}
+        throw err;
+      }
+      try {
+        offArr = readOutputArray(mod, res.offsets);
+      } catch (err) {
+        try { res.is_hole?.delete?.(); } catch {}
+        throw err;
+      }
+      try {
+        res.is_hole?.delete?.();
+      } catch {}
+      const cpData = cpArr.data as Float64Array;
+      const offData = offArr.data as Int32Array;
+      const k = Math.max(0, offData.length - 1);
+      const contours: NDArray[] = new Array(k);
+      for (let i = 0; i < k; ++i) {
+        const start = offData[i];
+        const end = offData[i + 1];
+        const nSeg = end - start;
+        contours[i] = new NDArray(cpData.slice(start * 8, end * 8), [nSeg, 4, 2], 'float64');
+      }
+      return contours;
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
     AffineTransform,
     EssentialMatrixTransform,
@@ -2501,7 +3488,12 @@ export function createTransformModule(mod: SlimCVWasmModule) {
     ProjectiveTransform,
     SimilarityTransform,
     ThinPlateSplineTransform,
+    cylindrical_warp,
+    deskew_document,
+    detect_document_quad,
+    dewarp_page,
     downscale_local_mean,
+    estimate_skew_angle,
     estimate_transform,
     frt2,
     hough_circle,
@@ -2513,22 +3505,36 @@ export function createTransformModule(mod: SlimCVWasmModule) {
     integral_image,
     integrate,
     iradon,
+    iradon_cgls_3d,
+    iradon_fdk,
     iradon_sart,
+    map_coordinates,
     matrix_transform,
     order_angles_golden_ratio,
     probabilistic_hough_line,
+    pyramid_collapse,
     pyramid_expand,
     pyramid_gaussian,
     pyramid_laplacian,
     pyramid_reduce,
     radon,
+    remap,
     rescale,
     resize,
     resize_local_mean,
     rotate,
+    seam_carve,
+    spherical_warp,
+    spline_filter,
+    stitch_panorama,
     swirl,
+    tilted_integral_image,
+    trace_contours_bezier,
     warp,
     warp_coords,
+    warp_document_quad,
+    warp_mls,
     warp_polar,
+    windowed_resample,
   };
 }

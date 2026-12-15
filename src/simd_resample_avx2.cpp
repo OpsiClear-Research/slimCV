@@ -256,6 +256,60 @@ std::size_t zoom_sample(const double* input,double* output,const detail::ZoomPla
                         std::size_t begin,std::size_t end) {
     return zoom_sample_typed(input,output,plan,begin,end,PixelType::float64,PixelType::float64);
 }
+void zoom_separable_slice(const double* const* slices,const double* weights,int taps,
+                          double* dst_f64,float* dst_f32,std::size_t inner,double cval) {
+    const auto fill=_mm256_set1_pd(cval);
+    std::size_t u=0;
+    for(;u+4<=inner;u+=4) {
+        auto total=_mm256_setzero_pd();
+        for(int t=0;t<taps;++t) {
+            const auto val=slices[t] ? _mm256_loadu_pd(slices[t]+u) : fill;
+            total=_mm256_add_pd(total,_mm256_mul_pd(val,_mm256_set1_pd(weights[t])));
+        }
+        if(dst_f64)_mm256_storeu_pd(dst_f64+u,total);
+        else _mm_storeu_ps(dst_f32+u,_mm256_cvtpd_ps(total));
+    }
+    for(;u<inner;++u) {
+        double total=0.;
+        for(int t=0;t<taps;++t)total+=(slices[t] ? slices[t][u] : cval)*weights[t];
+        if(dst_f64)dst_f64[u]=total;
+        else dst_f32[u]=float(total);
+    }
+}
+void zoom_separable_rows4(const double* src,std::size_t src_len,
+                          const std::ptrdiff_t* indices,const double* weights,int taps,
+                          std::size_t dst_len,double* dst_f64,float* dst_f32,double cval) {
+    const double* r0=src;
+    const double* r1=src+src_len;
+    const double* r2=src+2*src_len;
+    const double* r3=src+3*src_len;
+    double* d0_64=dst_f64;
+    double* d1_64=dst_f64 ? dst_f64+dst_len : nullptr;
+    double* d2_64=dst_f64 ? dst_f64+2*dst_len : nullptr;
+    double* d3_64=dst_f64 ? dst_f64+3*dst_len : nullptr;
+    float* d0_32=dst_f32;
+    float* d1_32=dst_f32 ? dst_f32+dst_len : nullptr;
+    float* d2_32=dst_f32 ? dst_f32+2*dst_len : nullptr;
+    float* d3_32=dst_f32 ? dst_f32+3*dst_len : nullptr;
+    for(std::size_t i=0;i<dst_len;++i) {
+        const auto* idx=indices+i*6;
+        const auto* w=weights+i*6;
+        auto total=_mm256_setzero_pd();
+        for(int t=0;t<taps;++t) {
+            const auto k=idx[t];
+            const auto val=k<0 ? _mm256_set1_pd(cval)
+                               : _mm256_setr_pd(r0[k],r1[k],r2[k],r3[k]);
+            total=_mm256_add_pd(total,_mm256_mul_pd(val,_mm256_set1_pd(w[t])));
+        }
+        alignas(32) double out[4];
+        _mm256_store_pd(out,total);
+        if(dst_f64) {
+            d0_64[i]=out[0];d1_64[i]=out[1];d2_64[i]=out[2];d3_64[i]=out[3];
+        } else {
+            d0_32[i]=float(out[0]);d1_32[i]=float(out[1]);d2_32[i]=float(out[2]);d3_32[i]=float(out[3]);
+        }
+    }
+}
 std::size_t profile_coordinate_row(double start,double delta,double step,
                                    std::size_t width,double* output){
     std::size_t j=0;const auto first=_mm256_set1_pd(start);

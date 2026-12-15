@@ -1,0 +1,83 @@
+#version 450
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer CostBuf { uint cost_u32[]; };
+layout(std430, binding = 1) buffer AggBuf { uint agg_u32[]; };
+
+layout(push_constant) uniform SgmParams {
+    int height;
+    int width;
+    int disp_count;
+    int dx;
+    int dy;
+    uint p1;
+    uint p2;
+} pc;
+
+shared uint s_prev[512];
+shared uint s_curr[512];
+shared uint s_red[128];
+
+void main() {
+    int s = int(gl_WorkGroupID.x);
+    int x0 = 0, y0 = 0;
+    if (pc.dy == 0) {
+        if (s >= pc.height) return;
+        y0 = s;
+        x0 = pc.dx > 0 ? 0 : pc.width - 1;
+    } else if (pc.dx == 0) {
+        if (s >= pc.width) return;
+        x0 = s;
+        y0 = pc.dy > 0 ? 0 : pc.height - 1;
+    } else {
+        if (s >= pc.width + pc.height - 1) return;
+        if (s < pc.width) {
+            x0 = s;
+            y0 = pc.dy > 0 ? 0 : pc.height - 1;
+        } else {
+            x0 = pc.dx > 0 ? 0 : pc.width - 1;
+            y0 = (pc.dy > 0 ? 1 : 0) + (s - pc.width);
+        }
+    }
+    int sx = pc.dx > 0 ? (pc.width - 1 - x0) : (pc.dx < 0 ? x0 : pc.width);
+    int sy = pc.dy > 0 ? (pc.height - 1 - y0) : (pc.dy < 0 ? y0 : pc.height);
+    int len = 1 + (pc.dx == 0 ? sy : pc.dy == 0 ? sx : min(sx, sy));
+    int tid = int(gl_LocalInvocationID.x);
+
+    int off0 = (y0 * pc.width + x0) * pc.disp_count;
+    for (int d = tid; d < pc.disp_count; d += 128) {
+        uint c = cost_u32[off0 + d];
+        s_prev[d] = c;
+        agg_u32[off0 + d] += c;
+    }
+    barrier();
+
+    for (int t = 1; t < len; ++t) {
+        uint lmin = 0xffffu;
+        for (int d = tid; d < pc.disp_count; d += 128) lmin = min(lmin, s_prev[d]);
+        s_red[tid] = lmin;
+        barrier();
+        for (int stride = 64; stride > 0; stride >>= 1) {
+            if (tid < stride) s_red[tid] = min(s_red[tid], s_red[tid + stride]);
+            barrier();
+        }
+        uint m_prev = s_red[0];
+        uint p2_base = min(m_prev + pc.p2, 0xffffu);
+        int x = x0 + t * pc.dx;
+        int y = y0 + t * pc.dy;
+        int off = (y * pc.width + x) * pc.disp_count;
+        for (int d = tid; d < pc.disp_count; d += 128) {
+            uint c0 = s_prev[d];
+            uint cl = d > 0 ? min(s_prev[d - 1] + pc.p1, 0xffffu) : 0xffffu;
+            uint cr = d + 1 < pc.disp_count ? min(s_prev[d + 1] + pc.p1, 0xffffu) : 0xffffu;
+            uint m_step = min(min(c0, p2_base), min(cl, cr));
+            uint val = min(cost_u32[off + d] + (m_step - m_prev), 0xffffu);
+            s_curr[d] = val;
+            agg_u32[off + d] += val;
+        }
+        barrier();
+        for (int d = tid; d < pc.disp_count; d += 128) s_prev[d] = s_curr[d];
+        barrier();
+    }
+}

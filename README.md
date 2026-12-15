@@ -6,20 +6,21 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/OpsiClear-Research/slimCV?include_prereleases)](https://github.com/OpsiClear-Research/slimCV/releases)
 
-**SlimCV** is a C++20 image processing library with AVX2, OpenMP, and WebAssembly SIMD128/pthreads support. It provides **434** `scikit-image 0.26.0`-compatible image-processing APIs across **17 modules** from a single shared native core — shipped as a NumPy-only Python wheel, a native CMake SDK (`slimcv::slimcv`), and `@slimcv/wasm` (`1.9 MB`).
+**SlimCV** is a C++20 image processing and computer vision library. Use it from Python with NumPy, from the native CMake SDK (`slimcv::slimcv`), or from JavaScript/TypeScript with `@slimcv/wasm`. The native SDK also exposes a [C ABI](#c-abi) for selected operations.
+
+**Current source (0.1.0, beta).** The [API catalogs](#api-coverage) declare **735** functions and classes: **434** targeting scikit-image 0.26.0 and **301** SlimCV extensions. WebAssembly targets **734** of these entries. These counts describe the interfaces, not full parity for every dtype, option or backend. Check the assets for your tag on [GitHub Releases](https://github.com/OpsiClear-Research/slimCV/releases); build from source for the APIs described here.
 
 ## Why SlimCV?
 
-- **Pure image-processing surface:** Covers all `434` image-processing functions and classes without bundling sample datasets, Matplotlib plotting helpers, SciPy, or Dask.
-- **Lean runtime dependencies:** Python requires only `numpy>=1.24` via a thin `nanobind` extension (`python/slimcv/__init__.py` + generated `.pyi` stubs); C++ has no external runtime dependencies beyond the standard library and optional OpenMP.
-- **Deterministic execution & compatibility:** Built with `-ffp-contract=off -fno-fast-math` for IEEE-754 floating-point discipline across GCC 13–15, MSVC 2022, and Emscripten 7.0; supports Python `>= 3.10` and NumPy `>= 1.24` (including NumPy `2.5+`). Defaults to `1` thread; opt into multi-threading via `set_num_threads(n)`.
-- **[Verification](#verification--testing):** KernelVerify records Lean 4 proofs of structural invariants, bounded LLVM IR checks with Z3, sanitizer and numerical tests, and calibrated Gaussian timings. CPU and opt-in CUDA runs produce separate receipts.
+- **Lean Python runtime:** Python ≥ 3.10 and NumPy ≥ 1.24. The `nanobind` extension does not require SciPy or scikit-image at runtime.
+- **CPU first:** Use eager calls or compile reusable pipelines. The default worker limit is one; raise it with `set_num_threads(n)`. Native builds support runtime SIMD dispatch and optional OpenMP. Selected operations can use CUDA, Vulkan or WebGPU.
+- **[Verification](#verification--testing):** Reference comparisons, native and WebAssembly tests, and targeted Lean and Z3 checks have distinct scopes. Device execution requires separate evidence.
 
 ## Quick Start
 
 ### Python
 
-Prebuilt Linux and Windows `x86_64` wheels (`Python 3.11–3.13`) are published on [GitHub Releases](https://github.com/OpsiClear-Research/slimCV/releases) (`pip install slimcv-*.whl`), or build from source (`Python >= 3.10`, C++20 compiler, and CMake):
+Install a matching wheel (release targets: Linux and Windows x86-64, Python 3.11–3.13), or build from the repository root with a C++20 compiler, CMake and OpenMP:
 
 ```bash
 pip install .
@@ -48,7 +49,7 @@ mask = edges > thresh
 
 ### C++20 CMake SDK
 
-Prebuilt `slimcv-sdk-linux-x86_64.tar.gz` and `slimcv-sdk-windows-x86_64.tar.gz` archives are available on [GitHub Releases](https://github.com/OpsiClear-Research/slimCV/releases), or build and install from source:
+Use the `slimcv-sdk-<platform>.tar.gz` release archive or build, test and install the static SDK from source (CMake ≥ 3.20, C and C++ compilers):
 
 ```bash
 cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSLIMCV_INSTALL_SDK=ON
@@ -59,7 +60,7 @@ cmake --install build/native --config Release --prefix build/sdk-install
 
 Native pipeline builds enable `SLIMCV_AVX512` and `SLIMCV_NEON` by default on supported targets. Pointwise kernels check CPU and OS support at runtime: AVX2 and AVX-512 F/BW/DQ/VL with ZMM state enabled (also CD and FMA on MSVC), or ARM64 NEON with floating-point support. Otherwise they use the portable path.
 
-CUDA is off by default. Add `-DSLIMCV_CUDA=ON` at configure time to link the CUDA Driver API and NVRTC (`CUDA::cuda_driver` and `CUDA::nvrtc`, CUDA Toolkit 11.2+). Execution requires a compatible NVIDIA driver and GPU. For faster first use on a known GPU, native builds can also set `-DSLIMCV_CUDA_ARCH=89` (for `sm_89`) to embed kernels for one toolkit-supported architecture; other GPUs and incompatible drivers fall back to runtime compilation.
+OpenMP is on by default; configure with `-DSLIMCV_OPENMP=OFF` to omit it. Native builds enable the dynamic Vulkan loader by default, not CUDA. For a CPU-only build set `-DSLIMCV_VULKAN=OFF -DSLIMCV_CUDA=OFF`. See [device builds and verification](#device-builds-and-verification) for prerequisites and commands.
 
 In your downstream `CMakeLists.txt`:
 
@@ -85,13 +86,27 @@ void detect_edges(const std::uint8_t* rgb, std::size_t depth, std::size_t h, std
 
 The `image.hpp` shape overloads take a `std::span<const std::size_t>` of 1–4 positive spatial extents in place of `height, width`. Use contiguous row-major buffers and omit the trailing RGB channel count from the shape. The `height, width` form remains available for 2D images.
 
+### C ABI
+
+Include [`<slimcv/slimcv_c.h>`](include/slimcv/slimcv_c.h) and link the same `slimcv::slimcv` target. Enable C and C++ in your CMake project; the implementation needs a C++ linker. ABI v1 covers selected 2D filters, resize/remap, distance transform, stereo SGM and pose estimation, plus opaque handles for image pipelines, TSDF volumes and multi-object tracking. It is not a C binding for the whole catalog or a separate shared library.
+
+Supply contiguous buffers in the declared types and sizes. Check for `SLIMCV_OK` (non-null for handle creation), read `slimcv_last_error()` on failure and destroy each handle with its matching `*_destroy` function. See the [C examples](tests/test_c_abi_native.c).
+
 ### WebAssembly (`@slimcv/wasm`)
 
-Prebuilt `@slimcv/wasm` `.tgz` packages are available on [GitHub Releases](https://github.com/OpsiClear-Research/slimCV/releases), or build and test from source:
+Install the `.tgz` release package or build with Node.js 24, Ninja and the [pinned Emscripten SDK](wasm/emsdk-version.txt) activated:
 
 ```bash
-cd wasm && npm ci && bash scripts/build.sh && npm test
+cd wasm
+npm ci
+npm run build
+node scripts/verify_api_completeness.mjs
+npm run test:unit
+npm test
+npm pack --dry-run
 ```
+
+The earlier **1.9 MB** figure is historical. Use `npm pack --dry-run` for the current compressed package and unpacked sizes; the size of `dist/slimcv.wasm` alone is different.
 
 ```js
 import { initSlimCV, NDArray } from '@slimcv/wasm';
@@ -107,9 +122,13 @@ try {
 }
 ```
 
-> **Note:** Multi-threaded pthreads in browsers require cross-origin isolation headers (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`).
+> **Browser requirement:** This SIMD128/pthreads build needs `SharedArrayBuffer` and cross-origin isolation even with one worker. Serve with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
 
-## API Coverage (434 APIs)
+## API Coverage
+
+### Compatibility catalog (434 APIs)
+
+[spec/api.json](spec/api.json) lists 406 functions and 28 classes in 17 modules, with signatures, implementation status and test mappings. The table and architecture diagram below cover this catalog only.
 
 | Module | APIs | Highlights |
 | --- | ---: | --- |
@@ -137,13 +156,29 @@ try {
 - `morphology.isotropic_*`, the `morphology.max_tree` family and `morphology.remove_objects_by_distance`.
 - `segmentation.expand_labels`, `segmentation.random_walker`, `segmentation.slic`, `feature.match_template` and `metrics.structural_similarity` (windowed SSIM).
 
-See [spec/api.json](spec/api.json) for exact signatures and test mappings.
+### SlimCV extensions (301 APIs)
+
+[spec/extensions.json](spec/extensions.json) lists signatures, C++ headers, tests and WebAssembly support. Seven additional modules bring the Python total to 24:
+
+| Module | APIs | Examples |
+| --- | ---: | --- |
+| `calib3d` | 41 | Camera calibration, pose estimation, stereo matching and structure from motion |
+| `fft` | 14 | Real and complex FFTs, cosine/sine transforms and wavelets |
+| `linalg` | 24 | Matrix factorizations, sparse solvers and rotations |
+| `optimize` | 5 | Least squares, L-BFGS and bundle adjustment |
+| `spatial` | 16 | Nearest neighbors, assignment, triangulation and polygon operations |
+| `tracking` | 16 | Kalman filters, multi-object tracking and video stabilization |
+| `vision3d` | 30 | Point cloud registration, `TSDFVolume`, `patchmatch_mvs` and mesh processing |
+
+The other 155 entries extend 13 original modules, including image codecs, computational photography, segmentation and optical flow. The WebAssembly manifest includes **300 of 301** extensions; `feature.match_template_metric` is the exception. The original `feature.match_template` is separate.
+
+**Stereo disparity.** Pass the integer minimum from `calib3d.stereo_bm` or `stereo_sgm` to both `filter_disparity_wls` and `reproject_image_to_3d` as the trailing `min_disparity=0` argument. Use pixels (divide native Q4 values by 16). Nonfinite or below-minimum values are missing; negative disparities can be valid. WLS returns `min_disparity - 1` for unfilled holes. Reprojection with `handle_missing_values=True` maps holes to `(0, 0, 10000)`.
 
 ## Function & Class Graph
 
 ### Module Pipeline & Example Functions
 
-End-to-end view of SlimCV's 17 domain modules (`434` public APIs) and representative functions across each stage:
+Representative functions from the original 17 modules:
 
 ![SlimCV functional architecture across 17 modules and 434 APIs](docs/assets/slimcv-architecture.svg)
 
@@ -224,7 +259,8 @@ Both `dispose()` methods are idempotent. `sdk.destroy()` also cleans up outstand
 - `p.gaussian(x, precision="precise")` is the default. For a **2D `float32`** input, `p.gaussian(x, precision="fast")` uses `float32` weights and accumulation instead of double precision. This can change rounding, threshold masks and results near the limits of `float32`. Other ranks and dtypes are rejected in fast mode. This option is for explicit transforms; `slimcv.filters.gaussian` is unchanged.
 - Sobel, Prewitt and Scharr return a signed derivative in 1D and the root mean square of the directional derivatives in 2D–4D. A leading axis is not a batch of independent images.
 - `float32` and `float64` cast **without** normalization. On floating-point arrays, `scale(x, factor)` and `add(x, offset)` use scalar literals and round to the array dtype after each operation. `clamp(x)` clips to `[0, 1]`.
-- `greater(x, threshold)` compares directly to a double threshold and returns a Boolean mask. Only `invert` and `greater` accept Boolean input.
+- `greater(x, threshold)` compares directly to a double threshold and returns a Boolean mask. The native image engine accepts Boolean input for `invert`, `greater`, `integral` and `remap`.
+- Python also exposes `box_filter`, `iir_gaussian`, `parabolic_envelope`, `integral`, `binary_pointwise` and 2D `remap` as pipeline steps. JavaScript uses camelCase, e.g. `p.boxFilter(x, 2, 'reflect')`.
 
 **Reusing output storage.** For a single input and a single chain of explicit transforms, supply a writable output of the exact result shape and dtype:
 
@@ -247,13 +283,20 @@ for shape in [(128,), (8, 32, 32), (5, 8, 32, 32)]:
 
 Python `run_into` avoids input and output conversion copies and requires aligned, native-endian, C-contiguous NumPy arrays. Use `run` for strided inputs. Web `plan.runInto(out, image)` returns a live `HeapNDArray` supplied by the same SDK, e.g. `out = sdk.allocHeapArray([depth, h, w], 'float32')` for a volume. Use a same-SDK heap input to avoid an upload and call `out.dispose()` when done. Partial overlap is invalid; exact aliasing is allowed only for safe pointwise chains preserving shape and dtype. Scratch space and GPU transfers may still be needed.
 
-**Choosing a backend.** For CUDA support in Python, build from source with `python -m pip install -Ccmake.define.SLIMCV_CUDA=ON .` (see the toolkit requirements above). On Windows, set `CUDA_PATH` to the matching toolkit root so Python can load NVRTC. `slimcv.gpu_available()` checks whether SlimCV can load its kernels on the first visible CUDA device. It returns `False` in a CPU-only build. The first probe or device call can include runtime compilation.
+**Choosing a native backend.** Set `SLIMCV_PIPELINE_BACKEND` before running a plan:
 
-For `run` and `run_into`, `SLIMCV_PIPELINE_BACKEND=auto` starts on CPU and compares measured CPU time with estimated CUDA setup and transfer costs on repeated calls. `cpu` skips CUDA; `cuda` requests the first visible GPU at any size but **still allows CPU fallback** for in-place operation, unsupported inputs or floating-point modes, NaNs in floating-point results and GPU failures. Check `plan.explain()` for `backend=cuda`. For scalar execution set **both** `SLIMCV_PIPELINE_BACKEND=cpu` and `SLIMCV_DISABLE_SIMD=1`.
+| Value | Behavior |
+| --- | --- |
+| `auto` (default) | Explicit image chains start on CPU and may switch to CUDA on repeated calls based on timing and transfer costs. They do not automatically select Vulkan. Separately, some eager kernels such as remap and stereo SGM use work-size thresholds and prefer CUDA, then Vulkan, then CPU. |
+| `cpu` | Use CPU for host calls. Also set `SLIMCV_DISABLE_SIMD=1` to request scalar execution. |
+| `cuda` | Request the first visible CUDA device. Eligible host branches can share uploads and common prefixes; results return to the host. |
+| `vulkan` | Request Vulkan compute. Image chains support selected 1D/2D operations, not `float64` input or precise Gaussian. Gaussian requires 2D `float32` and `precision="fast"`. Some stages, including `integral`, require device FP64 support. |
 
-Eligible branches of one host plan can share a single CUDA upload and reuse their common prefix on the GPU. Each requested result still crosses back to the host. Automatic dispatch accounts for those transfers, including the packed or byte layout of Boolean masks.
+Both GPU preferences **allow CPU fallback** for host `run` and `run_into`, including unsupported layouts, in-place execution, unsupported operations or device failures. For example, GPU pipeline remap accepts interpolation orders 0 and 1, not cubic. Inspect `plan.explain()` after execution for `backend=cpu`, `backend=cuda` or `backend=vulkan`. `slimcv.gpu_available()` probes Vulkan only when `vulkan` is requested and CUDA otherwise. Availability does not establish which backend ran.
 
-**Keeping images on the GPU.** `run` and `run_into` return completed host results. To avoid transferring pixels between calls, upload once and pass each `DeviceImage` to the next plan. Using `rgb` from Quick Start:
+**WebGPU.** JavaScript `plan.run()` and `runInto()` use WebAssembly. `await plan.runAsync(image, { backend: 'auto' })` tries WebGPU for eligible single-input chains of explicit 1D/2D transforms and falls back to WebAssembly if unsupported. Use `'cpu'` to skip WebGPU or `'webgpu'` to reject unsupported cases instead of falling back. WebGPU uses `float32` arithmetic; `allowFloat64Downcast: true` permits precision loss for `float64` inputs or stages and precise Gaussian.
+
+**Keeping images on CUDA.** `DeviceImage` and `run_device` are CUDA-only, independent of the host backend preference. Start Python with `SLIMCV_PIPELINE_BACKEND=cuda` for the availability check below. To avoid transferring pixels between calls, upload once and pass each `DeviceImage` to the next plan. Using `rgb` from Quick Start:
 
 ```python
 if slimcv.gpu_available():
@@ -271,7 +314,7 @@ if slimcv.gpu_available():
 
 - `upload` takes an aligned, C-contiguous NumPy array with a native `uint8`, `float32`, `float64` or `bool` dtype without metadata. Use 1–4 nonempty spatial axes (at most `INT_MAX / 3` pixels). Only pass `rgb=True` for an extra trailing axis of length 3 feeding `rgb2gray`.
 - `image.orient(orientation)` applies an EXIF orientation (1–8). `image.crop(top, left, height, width, orientation=1)` crops first, then applies the orientation without downloading pixels. For example, `image.crop(0, 0, 128, 256, orientation=6)` rotates the top-left rectangle 90° clockwise, producing 256 rows and 128 columns. The rectangle must be nonempty and inside the image. Both operations act on the last two spatial axes of a 2D–4D device image, preserving leading axes, RGB channels and pixel bits.
-- `run_device` accepts one input and one or more outputs made from explicit image transforms. Start with `rgb2gray` for RGB input. Callbacks such as `p.call` are not supported. One output returns a `DeviceImage`; multiple outputs return a tuple in compile order. Shared prefixes stay on the GPU. For example, with an uploaded 2D `float32` image:
+- `run_device` accepts one input and one or more outputs made from supported explicit image transforms. Start with `rgb2gray` for RGB input. Use host plans for callbacks and extended steps such as `remap` and `box_filter`. One output returns a `DeviceImage`; multiple outputs return a tuple in compile order. Shared prefixes stay on the GPU. For example, with an uploaded 2D `float32` image:
 
   ```python
   p = slimcv.Pipeline()
@@ -337,19 +380,19 @@ Measured single-threaded (`1` thread on both sides, `OPENBLAS/MKL/OMP/BLIS_NUM_T
 | `color.xyz_tristimulus_values` *(micro-call)* | `float64` | 0.0006 ms | 0.0009 ms | 0.67x |
 | `data.file_hash` *(SHA-256)* | `float64` | 0.326 ms | 1.897 ms | 0.17x |
 
-These figures describe that receipt only. For a current comparison, install the benchmark dependencies and run the full **406-function** catalog from the repository root. The report under `build/benchmarks/` lists timings, errors and fallbacks separately.
+These figures describe that receipt only. For a current comparison, install the benchmark dependencies and run the **406 functions in the original catalog** from the repository root. This excludes classes and extensions. The report under `build/benchmarks/` lists timings, errors and fallbacks separately.
 
 ```bash
 python -m pip install ".[benchmark]"
 python benchmarks/run_slimcv_bench.py --size 256 --workers 1 --repeats 5 --target-ms 4
 ```
 
-## Optimization gaps
+## Optimization gaps (historical measurements)
 
 <details>
 <summary>CPU and CUDA pipelines, Python catalog results, and native versus WebAssembly timings</summary>
 
-Receipt names are relative to `build/verify-receipts/`. Paired time changes compare the candidate with the previous release: negative means faster. Library ratios divide reference time by SlimCV time: above 1 favors SlimCV. Worker caps are limits, not observed team sizes.
+These measurements describe earlier builds, not the current checkout. Receipt names refer to local files under `build/verify-receipts/`, not packaged evidence. Paired time changes compare the candidate with the previous release: negative means faster. Library ratios divide reference time by SlimCV time: above 1 favors SlimCV. Worker caps are limits, not observed team sizes.
 
 ### CPU pipelines
 
@@ -453,29 +496,88 @@ QEMU NEON and Bochs AVX-512 each reproduced the exact 256² contrast mask (check
 
 ## Verification & Testing
 
+Tagged publication depends on native, Python, WebAssembly (including a packed-package smoke test) and formal checks for the tagged source. It does **not** certify GPU execution, every CPU instruction set, or performance. Rebuild and rerun on the target hardware; retain receipts with the corresponding revision and build settings. A skipped test, a matching result after CPU fallback or an old local log is not device evidence.
+
 | Evidence | Scope |
 | --- | --- |
-| [Lean 4](formal/lean/SlimCVProofs) | Structural models of Gaussian worker partitions, ring-buffer indexing and shared device outputs. SHA-256 pins tie the models to specific C++ source regions; they do not prove the entire implementation. |
-| [LLVM IR + Z3](formal/smt) | Selected resize, FFT, SIMD, Gaussian and threshold-mask computations, with deliberately incorrect variants as negative controls. |
+| API and runtime tests | [Python exports](tests/test_extensions_api.py) and [WebAssembly completeness](wasm/scripts/verify_api_completeness.mjs) check names and kinds. Use the tests linked in each manifest for behavior. Node WebGPU tests use a simulated device, not a browser GPU. |
+| [Lean 4](formal/lean/SlimCVProofs) | Structural models including worker partitions, buffer indexing, stereo paths and TSDF indices. Source pins detect changes to selected code regions; they do not prove that code implements the models. |
+| [Z3](formal/smt) | Selected LLVM IR computations and mathematical models with negative controls. A real-arithmetic identity does not prove floating-point equivalence. |
 | Runtime checks | CPU boundary tests, normal and forced-scalar Gaussian cases, and ASan/UBSan. The separate CUDA run checks actual device dispatch, resident outputs and memory access with Compute Sanitizer. These are sampled checks, not proofs for all inputs. |
 | Measurements | Gaussian throughput and worker scaling on CPU; resident versus transfer-inclusive timings and shared versus independent branches on CUDA. Results apply to the measured workloads and hardware. |
 
-### KernelVerify receipts
+### Formal checks and CPU receipts
 
-Run from the repository root with `python` on `PATH`. For the **CPU** registry, use Linux with GCC, OpenMP, CMake, Ninja, ASan/UBSan, `clang++`, and the [repository Lean toolchain](formal/lean/lean-toolchain). Install KernelVerify C++ v0.3 built with `-DKV_ENABLE_LLVM=ON`, with `kv_slim_resize`, `kv_slim_fft` and `kv_slim_simd` beside `kernelverify`.
+Run from the repository root with `python` on `PATH`. For the formal suite install `z3-solver`, `clang++` and the [repository Lean toolchain](formal/lean/lean-toolchain) including Lake. Require the tools and validate the newly generated receipt:
 
 ```bash
-python -m pip install ".[test]" z3-solver
+python -m pip install z3-solver
+python formal/run_formal.py --all --require-tools --receipt build/verify-receipts/formal-verify.json
+python tools/verify_release_receipts.py --formal-receipt build/verify-receipts/formal-verify.json
+```
+
+For native receipts install KernelVerify C++ v0.3 built with `-DKV_ENABLE_LLVM=ON`, with `kv_slim_resize`, `kv_slim_fft` and `kv_slim_simd` beside `kernelverify`. The full CPU registry requires Linux x86-64 with AVX2, GCC, OpenMP, CMake, Ninja, ASan/UBSan, `clang++`, `llvm-mca` and Z3.
+
+```bash
+python -m pip install -Ccmake.define.SLIMCV_VULKAN=OFF -Ccmake.define.SLIMCV_CUDA=OFF ".[test]" z3-solver
 mkdir -p build/verify-receipts
 kernelverify contract --registry kernelverify.json
 kernelverify receipt --registry kernelverify.json --out build/verify-receipts/kv-cpu.json
 python tools/verify_release_receipts.py --kernelverify-receipt build/verify-receipts/kv-cpu.json
 ```
 
-**CUDA is opt-in.** A CPU receipt does not establish GPU execution. The CUDA registry requires a CUDA-enabled SlimCV build, a visible NVIDIA GPU with a compatible driver, `clang++` for the mask checks and `compute-sanitizer` on `PATH`. CPU fallback does not count.
+The CPU registry includes calibrated native kernel A/B timings and instruction throughput analysis. To run just that check:
 
 ```bash
-python -m pip install -Ccmake.define.SLIMCV_CUDA=ON ".[test]" z3-solver
+kernelverify verify --registry kernelverify.json -v avx2-kernels-perf
+```
+
+### Extension performance receipts
+
+On an idle host with the reference version of SlimCV installed, freeze a new baseline. Keep this file for the comparison; do not overwrite it with candidate measurements.
+
+```bash
+python formal/verify_extensions_perf.py --freeze-baseline build/verify-receipts/extensions-baseline.json
+```
+
+Install the candidate on the same host with the same CPU affinity, then run:
+
+```bash
+kernelverify contract --registry kernelverify-extensions.json
+kernelverify receipt --registry kernelverify-extensions.json --out build/verify-receipts/kv-extensions.json
+python tools/verify_release_receipts.py --kernelverify-receipt build/verify-receipts/kv-extensions.json
+```
+
+The check validates outputs and compares warm, single-worker CPU medians for **11 cases** across the seven additional modules. The original seven cases are joined by a prime-size inverse real FFT (8 × 61 × 67) and convex hulls with all 128, 1,024 or 4,096 points on the boundary. **Freeze a fresh baseline with the reference version installed**; seven-case baselines and receipts no longer qualify. Each candidate median must be at most **1.25×** its own reference time. These workloads do not cover every extension API or establish GPU performance.
+
+### Device builds and verification
+
+Build the native test and Python extension with matching flags. These Bash examples use Ninja and separate build trees. Use a fresh Python environment for each backend. The `--vulkan-only` and `--cuda-only` tests require the requested device; ordinary CPU tests do not. For KernelVerify, keep the matching `test_gpu_backends_native` executable on `PATH` (the configuration subdirectory for multi-config builds).
+
+**Vulkan** requires a Vulkan 1.1 loader and compute-capable driver at runtime, not a Vulkan SDK at build time. Check the reported device: a software Vulkan implementation is not evidence of hardware acceleration.
+
+```bash
+cmake -S . -B build/vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSLIMCV_VULKAN=ON -DSLIMCV_CUDA=OFF
+cmake --build build/vulkan --target test_gpu_backends_native
+python -m pip install -Ccmake.define.SLIMCV_VULKAN=ON -Ccmake.define.SLIMCV_CUDA=OFF ".[test]"
+export PATH="$PWD/build/vulkan:$PATH"
+SLIMCV_PIPELINE_BACKEND=vulkan test_gpu_backends_native --vulkan-only
+python -m pytest -q -rs tests/test_gpu_dispatch.py -k vulkan
+mkdir -p build/verify-receipts
+kernelverify contract --registry kernelverify-vulkan.json
+kernelverify receipt --registry kernelverify-vulkan.json --out build/verify-receipts/kv-vulkan.json
+python tools/verify_release_receipts.py --kernelverify-receipt build/verify-receipts/kv-vulkan.json
+```
+
+**CUDA** requires CUDA Toolkit 11.2+ (Driver API and NVRTC), a compatible NVIDIA driver and a visible GPU. On Windows set `CUDA_PATH` to the toolkit root. First use can include runtime compilation; native builds can embed one architecture with e.g. `-DSLIMCV_CUDA_ARCH=89`. The CUDA registry also needs `clang++`, Z3 and `compute-sanitizer` on `PATH` for mask and memory checks.
+
+```bash
+cmake -S . -B build/cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSLIMCV_CUDA=ON -DSLIMCV_VULKAN=OFF
+cmake --build build/cuda --target test_gpu_backends_native
+python -m pip install -Ccmake.define.SLIMCV_CUDA=ON -Ccmake.define.SLIMCV_VULKAN=OFF ".[test]" z3-solver
+export PATH="$PWD/build/cuda:$PATH"
+SLIMCV_PIPELINE_BACKEND=cuda test_gpu_backends_native --cuda-only
+SLIMCV_PIPELINE_BACKEND=cuda python -m pytest -q tests/test_pipeline_gpu.py
 mkdir -p build/verify-receipts
 kernelverify contract --registry kernelverify-cuda.json
 kernelverify receipt --registry kernelverify-cuda.json --out build/verify-receipts/kv-cuda.json
@@ -515,15 +617,17 @@ Keep the machine idle. The performance check rejects unstable calibration before
 
 ### Broader parity tests
 
-With `.[test]` installed and the native SDK built as above:
+With `.[test]` installed (use Python 3.13 for the pinned reference package) and the native SDK built as above, run from the repository root. The WebAssembly Quick Start lists the separate Node checks.
 
 ```bash
 python -m pytest -q tests/
 SLIMCV_PIPELINE_BACKEND=cpu SLIMCV_DISABLE_SIMD=1 python -m pytest -q tests/
-SLIMCV_PIPELINE_BACKEND=cpu SLIMCV_DISABLE_SIMD=1 ctest --test-dir build/native --output-on-failure
+SLIMCV_PIPELINE_BACKEND=cpu SLIMCV_DISABLE_SIMD=1 ctest --test-dir build/native -C Release --output-on-failure
 ```
 
 ### Pipeline benchmarks
+
+The separate `python formal/verify_perf.py` checks selected AVX2 kernels and requires `clang++` and `llvm-mca`. Treat host calibration and modeled instruction throughput as workload-specific evidence, not a measure of whole-library hardware utilization.
 
 **CPU calibration.** Keep the machine idle and use the same CPU affinity and worker caps for both runs. In the JSON receipt, `stability.stable` describes conditions during the run; `stability.valid` also checks comparability with the baseline. Inspect `stability.warnings` for noisy or drifting calibration, including memory bandwidth, and possible contention. `--strict-stability` makes these warnings fail verification. Use `--preflight` to require two consistent opening calibrations before running workloads; it also enables strict stability. `isolated_cost` separates first-use costs from warm timings and estimates how many calls repay plan setup.
 
@@ -555,12 +659,11 @@ python benchmarks/compare_pipeline.py --quick --workers 1 \
 python benchmarks/verify_pipeline_cuda.py --shape 640 1296 --repeat 21
 ```
 
-**C++ and Node.js.** After the Release SDK and WebAssembly builds above, run these from the repository root (GCC example, default OpenMP build without CUDA). Both probes use one CPU worker and preallocated outputs for the same 256² and 512² contrast masks and Gaussian blurs. Each JSON line reports median and p95 latency, a checksum and maximum error against an independent reference.
+**C++ and Node.js.** After the Release SDK and WebAssembly builds above, run these from the repository root (single-config example). Both probes use one CPU worker and preallocated outputs for the same 256² and 512² contrast masks and Gaussian blurs. Each JSON line reports median and p95 latency, a checksum and maximum error against an independent reference.
 
 ```bash
-g++ -std=c++20 -O3 -Iinclude benchmarks/portable.cpp build/native/libslimcv.a \
-    -fopenmp -pthread -o build/portable
-./build/portable
+cmake --build build/native --config Release --target benchmark_pipeline_portable
+SLIMCV_PIPELINE_BACKEND=cpu ./build/native/benchmark_pipeline_portable
 node wasm/scripts/portable.mjs
 ```
 
@@ -568,17 +671,13 @@ node wasm/scripts/portable.mjs
 
 **Hardware CI.** In the manual CI workflow, select `pipeline_neon` (hosted ARM64) or `pipeline_avx512` (labelled self-hosted runner) to compare native and scalar timings. The contrast probe rejects a different SIMD backend. For a CUDA runner, select `pipeline_cuda` and set `pipeline_cuda_min_devices` to the number of visible devices required. Download the job artifacts for per-device or per-ISA results.
 
-For a Visual Studio build, use the x64 Native Tools Command Prompt for the C++ probe:
-
-```bat
-cl /std:c++20 /EHsc /O2 /MD /openmp /Iinclude benchmarks\portable.cpp build\native\Release\slimcv.lib /Fobuild\portable.obj /Febuild\portable.exe
-build\portable.exe
-```
+For Visual Studio, build the same CMake target and run `build\native\Release\benchmark_pipeline_portable.exe`.
 
 ## Repository Layout & License
 
 - `include/slimcv/image.hpp` & `src/bindings.cpp` — Public C++20 SDK headers and shared C++20/AVX2 core + `nanobind` bindings
 - `python/slimcv/__init__.py` — Minimal Python wrapper exposing compiled submodules
 - `wasm/scripts/build.sh` — Emscripten C++20/SIMD128/pthreads build & TypeScript wrapper
-- [kernelverify.json](kernelverify.json) & [kernelverify-cuda.json](kernelverify-cuda.json) — Native KernelVerify CPU and opt-in CUDA registries. [kernelverify.toml](kernelverify.toml) is only for the legacy Python 0.1 runner.
+- KernelVerify registries: [CPU](kernelverify.json), [extension performance](kernelverify-extensions.json), [CUDA](kernelverify-cuda.json) and [Vulkan](kernelverify-vulkan.json). [kernelverify.toml](kernelverify.toml) is only for the legacy Python 0.1 runner.
+- `build/` and `scratch/` — Local outputs and experiments. Keep binaries and temporary probes out of source control and use fresh builds, not scratch executables, for verification.
 - **License & Attribution:** SlimCV is licensed under **Apache-2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE)). Upstream API interfaces (`scikit-image 0.26.0`), vendored `pocketfft`, and reference notices retain their original BSD/MIT licenses under [third_party/README.md](third_party/README.md).

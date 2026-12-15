@@ -84,11 +84,19 @@ def test_remaining_measure_and_segmentation_imports():
 
 
 def test_native_module_inventory():
+    import json
+    from pathlib import Path
+
+    ext_spec = json.loads((Path(__file__).resolve().parents[1] / "spec" / "extensions.json").read_text(encoding="utf-8"))
+    ext_by_mod = {}
+    for entry in ext_spec["entries"]:
+        mod_name, attr = entry["api"].rsplit(".", 1)
+        ext_by_mod.setdefault(mod_name, set()).add(attr)
     for name, count in (("segmentation", 20), ("restoration", 17), ("graph", 14)):
         module = getattr(xx, name)
         assert module is getattr(xx._core, name)
         assert getattr(module, "__file__", None) is None
-        assert len(set(module.__all__)) == count
+        assert len(set(module.__all__) - ext_by_mod.get(name, set())) == count
         assert all(callable(getattr(module, entry)) for entry in module.__all__)
 
 
@@ -96,11 +104,17 @@ def test_native_module_inventory():
 def test_public_call_signatures(name):
     import ast
     import inspect
+    import json
+    from pathlib import Path
     import re
 
+    ext_spec = json.loads((Path(__file__).resolve().parents[1] / "spec" / "extensions.json").read_text(encoding="utf-8"))
+    ext_names = {e["api"].rsplit(".", 1)[1] for e in ext_spec["entries"] if e["api"].rsplit(".", 1)[0] == name}
     stock = pytest.importorskip("skimage." + name)
     module = getattr(xx, name)
     for entry in module.__all__:
+        if entry in ext_names:
+            continue
         fn = getattr(module, entry)
         if isinstance(fn, type):
             continue

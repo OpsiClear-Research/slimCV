@@ -2094,16 +2094,670 @@ export function createFeatureModule(mod: SlimCVWasmModule) {
     }
   }
 
+  function parsePairInt(
+    val: number | readonly number[],
+    name: string,
+    allowScalar: boolean,
+  ): [number, number] {
+    if (typeof val === 'number') {
+      if (!allowScalar) {
+        throw new Error(`${name} must be a 2-element [first, second] tuple`);
+      }
+      const v = Math.trunc(val);
+      return [v, v];
+    }
+    if (!Array.isArray(val) || val.length !== 2) {
+      throw new Error(`${name} must have length 2`);
+    }
+    return [Math.trunc(val[0]), Math.trunc(val[1])];
+  }
+
+  // -------------------------------------------------------------------------
+  // Modern feature detectors & descriptors
+  // -------------------------------------------------------------------------
+  function fast_detect(
+    image: ArrayLikeInput,
+    thresholdOrOpts: number | { threshold?: number; nonmax_suppression?: boolean; n?: number } = 10.0,
+    nonmax_suppression = true,
+    n = 9,
+  ): [NDArray, NDArray] {
+    let threshold = 10.0;
+    if (isOptionsObject(thresholdOrOpts)) {
+      threshold = thresholdOrOpts.threshold ?? 10.0;
+      nonmax_suppression = thresholdOrOpts.nonmax_suppression ?? true;
+      n = thresholdOrOpts.n ?? 9;
+    } else {
+      threshold = thresholdOrOpts;
+    }
+    if (!Number.isFinite(threshold) || threshold < 0.0) {
+      throw new Error('threshold must be finite and non-negative');
+    }
+    if (n < 1 || n > 16) {
+      throw new Error('n must be between 1 and 16');
+    }
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_fast_detect(ptr, dt, sh, threshold, Boolean(nonmax_suppression), n | 0),
+      );
+      return [readOutputArray(mod, res.keypoints), readOutputArray(mod, res.responses)];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function agast_detect(
+    image: ArrayLikeInput,
+    thresholdOrOpts: number | { threshold?: number; nonmax_suppression?: boolean; type?: string } = 10.0,
+    nonmax_suppression = true,
+    type = 'agast_7_12d',
+  ): [NDArray, NDArray] {
+    let threshold = 10.0;
+    if (isOptionsObject(thresholdOrOpts)) {
+      threshold = thresholdOrOpts.threshold ?? 10.0;
+      nonmax_suppression = thresholdOrOpts.nonmax_suppression ?? true;
+      type = thresholdOrOpts.type ?? 'agast_7_12d';
+    } else {
+      threshold = thresholdOrOpts;
+    }
+    if (!Number.isFinite(threshold) || threshold < 0.0) {
+      throw new Error('threshold must be finite and non-negative');
+    }
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_agast_detect(ptr, dt, sh, threshold, Boolean(nonmax_suppression), type),
+      );
+      return [readOutputArray(mod, res.keypoints), readOutputArray(mod, res.responses)];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function akaze_detect_and_compute(
+    image: ArrayLikeInput,
+    options: {
+      threshold?: number;
+      n_octaves?: number;
+      n_sublevels?: number;
+      diffusivity?: string;
+      descriptor_size?: number;
+      descriptor_channels?: number;
+    } = {},
+  ): [NDArray, NDArray, NDArray, NDArray, NDArray] {
+    const {
+      threshold = 0.001,
+      n_octaves = 4,
+      n_sublevels = 4,
+      diffusivity = 'pm_g2',
+      descriptor_size = 0,
+      descriptor_channels = 3,
+    } = options;
+    if (!Number.isFinite(threshold) || threshold < 0.0) {
+      throw new Error('threshold must be finite and non-negative');
+    }
+    if (n_octaves < 1 || n_octaves > 16) {
+      throw new Error('n_octaves must be between 1 and 16');
+    }
+    if (n_sublevels < 1 || n_sublevels > 16) {
+      throw new Error('n_sublevels must be between 1 and 16');
+    }
+    if (descriptor_channels < 1 || descriptor_channels > 3) {
+      throw new Error('descriptor_channels must be 1, 2, or 3');
+    }
+    const maxBits = 162 * descriptor_channels;
+    if (descriptor_size < 0 || descriptor_size > maxBits) {
+      throw new Error('descriptor_size out of valid range');
+    }
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_akaze_detect_and_compute(
+          ptr, dt, sh,
+          threshold, n_octaves | 0, n_sublevels | 0, diffusivity,
+          descriptor_size | 0, descriptor_channels | 0,
+        ),
+      );
+      return [
+        readOutputArray(mod, res.keypoints),
+        readOutputArray(mod, res.scales),
+        readOutputArray(mod, res.angles),
+        readOutputArray(mod, res.responses),
+        readOutputArray(mod, res.descriptors),
+      ];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function detect_line_segments(
+    image: ArrayLikeInput,
+    options: {
+      scale?: number;
+      sigma_scale?: number;
+      quant?: number;
+      ang_th?: number;
+      log_eps?: number;
+      density_th?: number;
+    } = {},
+  ): [NDArray, NDArray, NDArray, NDArray] {
+    const {
+      scale = 0.8,
+      sigma_scale = 0.6,
+      quant = 2.0,
+      ang_th = 22.5,
+      log_eps = 0.0,
+      density_th = 0.7,
+    } = options;
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_line_segments(ptr, dt, sh, scale, sigma_scale, quant, ang_th, log_eps, density_th),
+      );
+      return [
+        readOutputArray(mod, res.segments),
+        readOutputArray(mod, res.widths),
+        readOutputArray(mod, res.precisions),
+        readOutputArray(mod, res.nfas),
+      ];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function hough_circles_gradient(
+    image: ArrayLikeInput,
+    dpOrOpts: number | {
+      dp?: number;
+      min_dist?: number;
+      param1?: number;
+      param2?: number;
+      min_radius?: number;
+      max_radius?: number;
+    } = {},
+    min_dist = 20.0,
+    param1 = 100.0,
+    param2 = 0.85,
+    min_radius = 5,
+    max_radius = 0,
+  ): [NDArray, NDArray] {
+    let dp = 1.0;
+    if (isOptionsObject(dpOrOpts)) {
+      dp = dpOrOpts.dp ?? 1.0;
+      min_dist = dpOrOpts.min_dist ?? 20.0;
+      param1 = dpOrOpts.param1 ?? 100.0;
+      param2 = dpOrOpts.param2 ?? 0.85;
+      min_radius = dpOrOpts.min_radius ?? 5;
+      max_radius = dpOrOpts.max_radius ?? 0;
+    } else {
+      dp = dpOrOpts;
+    }
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_hough_circles_gradient(
+          ptr, dt, sh, dp, min_dist, param1, param2, min_radius | 0, max_radius | 0,
+        ),
+      );
+      return [readOutputArray(mod, res.circles), readOutputArray(mod, res.scores)];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function detect_ellipses(
+    image: ArrayLikeInput,
+    options: { edge_threshold?: number; min_major_axis?: number; score_threshold?: number } = {},
+  ): [NDArray, NDArray] {
+    const {
+      edge_threshold = 30.0,
+      min_major_axis = 8.0,
+      score_threshold = 0.6,
+    } = options;
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_ellipses(ptr, dt, sh, edge_threshold, min_major_axis, score_threshold),
+      );
+      return [readOutputArray(mod, res.ellipses), readOutputArray(mod, res.scores)];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function corner_subpix_iter(
+    image: ArrayLikeInput,
+    corners: ArrayLikeInput,
+    winSizeOrOpts: number | readonly [number, number] | {
+      win_size?: number | readonly [number, number];
+      zero_zone?: number | readonly [number, number];
+      max_iters?: number;
+      eps?: number;
+    } = {},
+    zero_zone: number | readonly [number, number] = [-1, -1],
+    max_iters = 30,
+    eps = 1e-4,
+  ): NDArray {
+    let win_size: number | readonly [number, number] = [5, 5];
+    if (isOptionsObject(winSizeOrOpts)) {
+      const opts = winSizeOrOpts as {
+        win_size?: number | readonly [number, number];
+        zero_zone?: number | readonly [number, number];
+        max_iters?: number;
+        eps?: number;
+      };
+      win_size = opts.win_size ?? [5, 5];
+      zero_zone = opts.zero_zone ?? [-1, -1];
+      max_iters = opts.max_iters ?? 30;
+      eps = opts.eps ?? 1e-4;
+    } else {
+      win_size = winSizeOrOpts;
+    }
+    const [winY, winX] = parsePairInt(win_size, 'win_size', true);
+    const [zeroY, zeroX] = parsePairInt(zero_zone, 'zero_zone', true);
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
+        withInputBuffer(mod, corners, (cPtr, cDt, cSh) =>
+          readOutputArray(
+            mod,
+            mod.feature_corner_subpix_iter(
+              iPtr, iDt, iSh, cPtr, cDt, cSh, winY, winX, zeroY, zeroX, max_iters | 0, eps,
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function detect_chessboard_sb(
+    image: ArrayLikeInput,
+    pattern_size: readonly [number, number],
+    normalizeOrOpts: boolean | { normalize?: boolean } = {},
+  ): [boolean, NDArray] {
+    const [patCols, patRows] = parsePairInt(pattern_size, 'pattern_size', false);
+    if (patCols < 2 || patRows < 2) {
+      throw new Error('pattern_size dimensions must be >= 2');
+    }
+    const normalize = isOptionsObject(normalizeOrOpts)
+      ? Boolean(normalizeOrOpts.normalize ?? true)
+      : Boolean(normalizeOrOpts);
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_chessboard_sb(ptr, dt, sh, patCols, patRows, normalize),
+      );
+      return [Boolean(res.found), readOutputArray(mod, res.corners)];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function detect_apriltag(
+    image: ArrayLikeInput,
+    familyOrOpts: string | { family?: string } = {},
+  ): [NDArray, NDArray] {
+    const family = isOptionsObject(familyOrOpts)
+      ? (familyOrOpts.family ?? 'tag36h11')
+      : familyOrOpts;
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_apriltag(ptr, dt, sh, family),
+      );
+      return [readOutputArray(mod, res.ids), readOutputArray(mod, res.corners)];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function detect_aruco(
+    image: ArrayLikeInput,
+    dictionaryOrOpts: string | { dictionary?: string } = {},
+  ): [NDArray, NDArray] {
+    const dictionary = isOptionsObject(dictionaryOrOpts)
+      ? (dictionaryOrOpts.dictionary ?? 'dict_4x4_50')
+      : dictionaryOrOpts;
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_aruco(ptr, dt, sh, dictionary),
+      );
+      return [readOutputArray(mod, res.ids), readOutputArray(mod, res.corners)];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function mser(
+    image: ArrayLikeInput,
+    options: {
+      delta?: number;
+      min_area?: number;
+      max_area?: number;
+      max_variation?: number;
+      min_diversity?: number;
+    } = {},
+  ): [NDArray[], NDArray, NDArray] {
+    const {
+      delta = 5.0,
+      min_area = 60,
+      max_area = 14400,
+      max_variation = 0.25,
+      min_diversity = 0.2,
+    } = options;
+    let imgArr = asNDArray(image);
+    if (imgArr.ndim === 3 && imgArr.shape[2] === 3) {
+      const [h, w] = imgArr.shape;
+      const gray = new Float64Array(h * w);
+      const src = imgArr.data as any;
+      for (let i = 0; i < h * w; ++i) {
+        gray[i] = 0.2125 * Number(src[i * 3]) + 0.7154 * Number(src[i * 3 + 1]) + 0.0721 * Number(src[i * 3 + 2]);
+      }
+      imgArr = new NDArray(gray, [h, w], 'float64');
+    } else if (imgArr.ndim !== 2) {
+      throw new Error('mser image must be 2D (H, W) or 3D RGB (H, W, 3)');
+    }
+    try {
+      const res = withInputBuffer(mod, imgArr, (ptr, dt, sh) =>
+        mod.feature_mser(ptr, dt, sh, delta, min_area | 0, max_area | 0, max_variation, min_diversity),
+      );
+      const bboxes = readOutputArray(mod, res.bboxes);
+      const areas = readOutputArray(mod, res.areas);
+      const coords = readOutputArray(mod, res.coords);
+      const offsets = readOutputArray(mod, res.offsets);
+
+      const m = bboxes.shape[0];
+      const offData = offsets.data as BigInt64Array;
+      const coordsData = coords.data as BigInt64Array;
+      const regions: NDArray[] = [];
+      for (let i = 0; i < m; ++i) {
+        const start = Number(offData[i]);
+        const end = Number(offData[i + 1]);
+        const count = end - start;
+        regions.push(new NDArray(coordsData.slice(start * 2, end * 2), [count, 2], 'int64'));
+      }
+      return [regions, bboxes, areas];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function detect_affine_regions(
+    image: ArrayLikeInput,
+    options: {
+      method?: 'harris_affine' | 'hessian_affine' | string;
+      threshold?: number;
+      max_iters?: number;
+      sigma_init?: number;
+      max_regions?: number;
+    } = {},
+  ): [NDArray, NDArray, NDArray] {
+    const {
+      method = 'harris_affine',
+      threshold = 1e-4,
+      max_iters = 16,
+      sigma_init = 1.6,
+      max_regions = 500,
+    } = options;
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_affine_regions(
+          ptr,
+          dt,
+          sh,
+          method,
+          threshold,
+          max_iters | 0,
+          sigma_init,
+          max_regions | 0,
+        ),
+      );
+      return [
+        readOutputArray(mod, res.keypoints),
+        readOutputArray(mod, res.shapes),
+        readOutputArray(mod, res.responses),
+      ];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function vlad_encode(
+    descriptors: ArrayLikeInput,
+    codebook: ArrayLikeInput,
+    options: {
+      power_norm?: boolean;
+      intra_norm?: boolean;
+      l2_norm?: boolean;
+    } = {},
+  ): NDArray {
+    const {
+      power_norm = true,
+      intra_norm = true,
+      l2_norm = true,
+    } = options;
+    try {
+      return withInputBuffer(mod, descriptors, (dPtr, dDt, dSh) =>
+        withInputBuffer(mod, codebook, (cPtr, cDt, cSh) =>
+          readOutputArray(
+            mod,
+            mod.feature_vlad_encode(
+              dPtr,
+              dDt,
+              dSh,
+              cPtr,
+              cDt,
+              cSh,
+              Boolean(power_norm),
+              Boolean(intra_norm),
+              Boolean(l2_norm),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function readResultArrays(res: Record<string, any>, keys: readonly string[]): NDArray[] {
+    const out: NDArray[] = [];
+    let i = 0;
+    try {
+      for (; i < keys.length; ++i) {
+        out.push(readOutputArray(mod, res[keys[i]]));
+      }
+      return out;
+    } catch (err) {
+      for (let j = i + 1; j < keys.length; ++j) {
+        try { res[keys[j]]?.delete?.(); } catch {}
+      }
+      throw err;
+    }
+  }
+
+  /** Compute L2-normalized Line Band Descriptors (LBD) of shape `(L, 8 * n_bands)`. */
+  function compute_lbd(
+    image: ArrayLikeInput,
+    lines: ArrayLikeInput,
+    nBandsOrOpts: number | { n_bands?: number; band_width?: number } = 9,
+    band_width = 7,
+  ): NDArray {
+    let n_bands = 9;
+    if (isOptionsObject(nBandsOrOpts)) {
+      n_bands = nBandsOrOpts.n_bands ?? 9;
+      band_width = nBandsOrOpts.band_width ?? 7;
+    } else {
+      n_bands = nBandsOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
+        withInputBuffer(mod, lines, (lPtr, lDt, lSh) =>
+          readOutputArray(
+            mod,
+            mod.feature_compute_lbd(iPtr, iDt, iSh, lPtr, lDt, lSh, n_bands | 0, band_width | 0),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  /** Match LBD descriptors with ratio test and cross-check, returning `[matches, distances]`. */
+  function match_lbd(
+    desc1: ArrayLikeInput,
+    desc2: ArrayLikeInput,
+    ratioOrOpts: number | { ratio_thresh?: number } = 0.8,
+  ): [NDArray, NDArray] {
+    const ratio_thresh = isOptionsObject(ratioOrOpts)
+      ? (ratioOrOpts.ratio_thresh ?? 0.8)
+      : ratioOrOpts;
+    try {
+      const res = withInputBuffer(mod, desc1, (p1, d1, s1) =>
+        withInputBuffer(mod, desc2, (p2, d2, s2) =>
+          mod.feature_match_lbd(p1, d1, s1, p2, d2, s2, ratio_thresh),
+        ),
+      );
+      const [matches, distances] = readResultArrays(res, ['matches', 'distances']);
+      return [matches, distances];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  /** Compute Kovesi 2D log-Gabor phase congruency, returning `[pc, orientation, feature_type]`. */
+  function phase_congruency(
+    image: ArrayLikeInput,
+    nScaleOrOpts: number | {
+      n_scale?: number;
+      n_orient?: number;
+      min_wave_length?: number;
+      mult?: number;
+      sigma_onf?: number;
+      k?: number;
+    } = 4,
+    n_orient = 6,
+    min_wave_length = 3.0,
+    mult = 2.1,
+    sigma_onf = 0.55,
+    k = 2.0,
+  ): [NDArray, NDArray, NDArray] {
+    let n_scale = 4;
+    if (isOptionsObject(nScaleOrOpts)) {
+      n_scale = nScaleOrOpts.n_scale ?? 4;
+      n_orient = nScaleOrOpts.n_orient ?? 6;
+      min_wave_length = nScaleOrOpts.min_wave_length ?? 3.0;
+      mult = nScaleOrOpts.mult ?? 2.1;
+      sigma_onf = nScaleOrOpts.sigma_onf ?? 0.55;
+      k = nScaleOrOpts.k ?? 2.0;
+    } else {
+      n_scale = nScaleOrOpts;
+    }
+    try {
+      const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_phase_congruency(
+          ptr, dt, sh, n_scale | 0, n_orient | 0, min_wave_length, mult, sigma_onf, k,
+        ),
+      );
+      const [pc, orientation, feature_type] = readResultArrays(res, ['pc', 'orientation', 'feature_type']);
+      return [pc, orientation, feature_type];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  /** Run Ballard Generalized Hough Transform, returning `[detections, scores]`. */
+  function hough_generalized(
+    image_edges: ArrayLikeInput,
+    template_edges: ArrayLikeInput,
+    angleStepOrOpts: number | {
+      angle_step?: number;
+      scale_min?: number;
+      scale_max?: number;
+      scale_step?: number;
+      threshold?: number;
+    } = 15.0,
+    scale_min = 1.0,
+    scale_max = 1.0,
+    scale_step = 0.1,
+    threshold = 0.5,
+  ): [NDArray, NDArray] {
+    let angle_step = 15.0;
+    if (isOptionsObject(angleStepOrOpts)) {
+      angle_step = angleStepOrOpts.angle_step ?? 15.0;
+      scale_min = angleStepOrOpts.scale_min ?? 1.0;
+      scale_max = angleStepOrOpts.scale_max ?? 1.0;
+      scale_step = angleStepOrOpts.scale_step ?? 0.1;
+      threshold = angleStepOrOpts.threshold ?? 0.5;
+    } else {
+      angle_step = angleStepOrOpts;
+    }
+    try {
+      const res = withInputBuffer(mod, image_edges, (iPtr, iDt, iSh) =>
+        withInputBuffer(mod, template_edges, (tPtr, tDt, tSh) =>
+          mod.feature_hough_generalized(
+            iPtr, iDt, iSh, tPtr, tDt, tSh, angle_step, scale_min, scale_max, scale_step, threshold,
+          ),
+        ),
+      );
+      const [detections, scores] = readResultArrays(res, ['detections', 'scores']);
+      return [detections, scores];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  /** Detect and decode QR codes, returning `[text, quad]` tuples. */
+  function detect_and_decode_qr(image: ArrayLikeInput): Array<[string, NDArray]> {
+    try {
+      const vec = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_and_decode_qr(ptr, dt, sh),
+      );
+      const out: Array<[string, NDArray]> = [];
+      try {
+        const n = vec.size();
+        for (let i = 0; i < n; ++i) {
+          const item = vec.get(i);
+          out.push([String(item.text), readOutputArray(mod, item.quad)]);
+        }
+      } finally {
+        vec.delete();
+      }
+      return out;
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  /** Detect and decode 1D barcodes, returning `[symbology, text, bbox]` tuples. */
+  function detect_barcodes(image: ArrayLikeInput): Array<[string, string, NDArray]> {
+    try {
+      const vec = withInputBuffer(mod, image, (ptr, dt, sh) =>
+        mod.feature_detect_barcodes(ptr, dt, sh),
+      );
+      const out: Array<[string, string, NDArray]> = [];
+      try {
+        const n = vec.size();
+        for (let i = 0; i < n; ++i) {
+          const item = vec.get(i);
+          out.push([String(item.symbology), String(item.text), readOutputArray(mod, item.bbox)]);
+        }
+      } finally {
+        vec.delete();
+      }
+      return out;
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
     BRIEF,
     CENSURE,
     Cascade,
     ORB,
     SIFT,
+    agast_detect,
+    akaze_detect_and_compute,
     blob_dog,
     blob_doh,
     blob_log,
     canny,
+    compute_lbd,
     corner_fast,
     corner_foerstner,
     corner_harris,
@@ -2113,9 +2767,19 @@ export function createFeatureModule(mod: SlimCVWasmModule) {
     corner_peaks,
     corner_shi_tomasi,
     corner_subpix,
+    corner_subpix_iter,
     daisy,
+    detect_affine_regions,
+    detect_and_decode_qr,
+    detect_apriltag,
+    detect_aruco,
+    detect_barcodes,
+    detect_chessboard_sb,
+    detect_ellipses,
+    detect_line_segments,
     draw_haar_like_feature,
     draw_multiblock_lbp,
+    fast_detect,
     fisher_vector,
     graycomatrix,
     graycoprops,
@@ -2125,15 +2789,21 @@ export function createFeatureModule(mod: SlimCVWasmModule) {
     hessian_matrix_det,
     hessian_matrix_eigvals,
     hog,
+    hough_circles_gradient,
+    hough_generalized,
     learn_gmm,
     local_binary_pattern,
     match_descriptors,
+    match_lbd,
     match_template,
+    mser,
     multiblock_lbp,
     multiscale_basic_features,
     peak_local_max,
+    phase_congruency,
     shape_index,
     structure_tensor,
     structure_tensor_eigenvalues,
+    vlad_encode,
   };
 }

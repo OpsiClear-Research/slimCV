@@ -1,6 +1,7 @@
 #include "slimcv/restoration_denoise.hpp"
 #include "slimcv/gaussian_nd.hpp"
 #include "slimcv/runtime.hpp"
+#include "slimcv/wavelets.hpp"
 
 #include "border_index.hpp"
 #include "execution.hpp"
@@ -425,75 +426,6 @@ void nonlocal_means(const T* image, T* out, int depth, int rows, int cols, int c
     });
 }
 
-constexpr double root_half = 0.7071067811865476;
-constexpr std::array<double, 4> db2_low{
-    -0.12940952255126037, 0.2241438680420134, 0.8365163037378079, 0.48296291314453416};
-constexpr std::array<double, 4> db2_high{
-    -0.48296291314453416, 0.8365163037378079, -0.2241438680420134, -0.12940952255126037};
-
-template<class T>
-struct WaveletBands {
-    std::array<std::vector<T>, 4> data;
-    int rows;
-    int cols;
-};
-
-template<class T>
-std::pair<T, T> analysis_pair(const T* line, int extent, int stride, int index, int length) {
-    if (length == 2) {
-        const T a = line[(2 * index) * stride];
-        const T b = line[std::min(2 * index + 1, extent - 1) * stride];
-        const T h = static_cast<T>(root_half);
-        return {h * b + h * a, h * a - h * b};
-    }
-    T low = 0;
-    T high = 0;
-    for (int k = 0; k < 4; ++k) {
-        int pos = 2 * index + 1 - k;
-        if (pos < 0 || pos >= extent) pos = int(detail::map_border_index(pos, extent, GaussianBorder::reflect));
-        const T value = line[pos * stride];
-        low += static_cast<T>(db2_low[k]) * value;
-        high += static_cast<T>(db2_high[k]) * value;
-    }
-    return {low, high};
-}
-
-template<class T>
-WaveletBands<T> analyze(const T* input, int rows, int cols, int pitch, bool plane, int length, int workers = 1) {
-    const int r = plane ? (rows + length - 1) / 2 : 1;
-    const int c = (cols + length - 1) / 2;
-    WaveletBands<T> bands{{}, r, c};
-    for (int band = 0; band < (plane ? 4 : 2); ++band)
-        bands.data[band].resize(static_cast<std::size_t>(r) * c);
-    const int row_workers = (plane && workers > 1 && std::size_t(r) * std::size_t(cols) >= 16384)
-        ? std::min(workers, r) : 1;
-    detail::partition(std::size_t(r), row_workers, [&](std::size_t y_begin, std::size_t y_end, std::size_t) {
-        std::vector<T> low(plane ? cols : 0);
-        std::vector<T> high(plane ? cols : 0);
-        for (auto y = int(y_begin); y < int(y_end); ++y) {
-            if (plane) {
-                for (int x = 0; x < cols; ++x) {
-                    const auto pair = analysis_pair(input + x * pitch, rows, cols * pitch, y, length);
-                    low[x] = pair.first;
-                    high[x] = pair.second;
-                }
-            }
-            for (int x = 0; x < c; ++x) {
-                const auto p = static_cast<std::size_t>(y) * c + x;
-                const auto upper = analysis_pair(plane ? low.data() : input, cols, plane ? 1 : pitch, x, length);
-                bands.data[0][p] = upper.first;
-                bands.data[1][p] = upper.second;
-                if (plane) {
-                    const auto lower = analysis_pair(high.data(), cols, 1, x, length);
-                    bands.data[2][p] = lower.first;
-                    bands.data[3][p] = lower.second;
-                }
-            }
-        }
-    });
-    return bands;
-}
-
 template<class T>
 double noise_median(std::vector<T> details) {
     const auto last = std::remove(details.begin(), details.end(), T(0));
@@ -504,85 +436,6 @@ double noise_median(std::vector<T> details) {
     std::nth_element(details.begin(), mid, last);
     const T median = n % 2 ? *mid : (*mid + *std::max_element(details.begin(), mid)) / T(2);
     return static_cast<double>(median) / 0.6744897501960817;
-}
-
-template<class T>
-void synthesis_line(const T* lo, const T* hi, int count, int stride,
-                    T* output, int extent, int step, int length) {
-    if (length == 2) {
-        const auto h = static_cast<T>(root_half);
-        for (int i = 0; i < count; ++i) {
-            const T low = h * lo[i * stride];
-            const T high = h * hi[i * stride];
-            if (2 * i < extent) output[2 * i * step] = low + high;
-            if (2 * i + 1 < extent) output[(2 * i + 1) * step] = low - high;
-        }
-        return;
-    }
-    for (int i = 0; i < extent; ++i) {
-        // Decimation chose analysis origin 2*j+1. The synthesis support
-        // at sample i is therefore indexed by k=2*j+1-i.
-        T low = 0;
-        T high = 0;
-        for (int k = (1 - i) & 1; k < 4; k += 2) {
-            const int j = (i + k - 1) / 2;
-            if (j >= 0 && j < count) {
-                low += static_cast<T>(db2_low[k]) * lo[j * stride];
-                high += static_cast<T>(db2_high[k]) * hi[j * stride];
-            }
-        }
-        output[i * step] = low + high;
-    }
-}
-
-template<class T>
-std::vector<T> synthesize(const WaveletBands<T>& bands, int rows, int cols, bool plane, int length, int workers = 1) {
-    std::vector<T> result(static_cast<std::size_t>(rows) * cols);
-    if (!plane) {
-        synthesis_line(bands.data[0].data(), bands.data[1].data(), bands.cols, 1,
-                       result.data(), cols, 1, length);
-        return result;
-    }
-    std::vector<T> lo(static_cast<std::size_t>(rows) * bands.cols);
-    std::vector<T> hi(lo.size());
-    const int col_workers = (workers > 1 && std::size_t(rows) * std::size_t(bands.cols) >= 16384)
-        ? std::min(workers, bands.cols) : 1;
-    detail::partition(std::size_t(bands.cols), col_workers, [&](std::size_t x_begin, std::size_t x_end, std::size_t) {
-        for (auto x = int(x_begin); x < int(x_end); ++x) {
-            synthesis_line(bands.data[0].data() + x, bands.data[2].data() + x, bands.rows,
-                           bands.cols, lo.data() + x, rows, bands.cols, length);
-            synthesis_line(bands.data[1].data() + x, bands.data[3].data() + x, bands.rows,
-                           bands.cols, hi.data() + x, rows, bands.cols, length);
-        }
-    });
-    const int row_workers = (workers > 1 && std::size_t(rows) * std::size_t(cols) >= 16384)
-        ? std::min(workers, rows) : 1;
-    detail::partition(std::size_t(rows), row_workers, [&](std::size_t y_begin, std::size_t y_end, std::size_t) {
-        for (auto y = int(y_begin); y < int(y_end); ++y) {
-            const auto row = static_cast<std::size_t>(y);
-            synthesis_line(lo.data() + row * bands.cols, hi.data() + row * bands.cols,
-                           bands.cols, 1, result.data() + row * cols, cols, 1, length);
-        }
-    });
-    return result;
-}
-
-template<class T>
-void threshold(std::vector<T>& values, double sigma, double universal, bool soft, bool bayes) {
-    double cutoff = universal;
-    if (bayes) {
-        double squares = 0;
-        for (T v : values) squares += v * v;
-        const double variance = sigma * sigma;
-        cutoff = variance / std::sqrt(std::max(squares / static_cast<double>(values.size()) - variance,
-                                                static_cast<double>(std::numeric_limits<T>::epsilon())));
-    }
-    const T value = static_cast<T>(cutoff);
-    for (T& v : values) {
-        const T magnitude = std::abs(v);
-        if (soft) v = magnitude <= value ? T(0) : std::copysign(magnitude - value, v);
-        else if (magnitude < value) v = 0;
-    }
 }
 
 std::size_t fft_extent(std::size_t n) {
@@ -690,24 +543,20 @@ double estimate_sigma(const T* image, std::size_t rows, std::size_t cols,
         rows > 1000000 || cols > 1000000 || channels > 16 ||
         rows * cols > 16000000 || !finite(image, rows * cols * channels))
         return std::numeric_limits<double>::quiet_NaN();
-    const int r = static_cast<int>(rows);
-    const int c = static_cast<int>(cols);
-    const int pitch = static_cast<int>(channels);
-    const int out_rows = plane ? (r + 3) / 2 : 1;
-    const int out_cols = (c + 3) / 2;
-    std::vector<T> details(static_cast<std::size_t>(out_rows) * out_cols);
-    std::vector<T> line(plane ? cols : 0);
-    for (int y = 0; y < out_rows; ++y) {
-        if (plane) {
-            for (int x = 0; x < c; ++x)
-                line[x] = analysis_pair(image + channel + x * pitch, r, c * pitch, y, 4).second;
-        }
-        for (int x = 0; x < out_cols; ++x) {
-            details[static_cast<std::size_t>(y) * out_cols + x] =
-                analysis_pair(plane ? line.data() : image + channel, c, plane ? 1 : pitch, x, 4).second;
-        }
+    const std::size_t count = rows * cols;
+    std::vector<T> channel_buf(count);
+    for (std::size_t i = 0; i < count; ++i)
+        channel_buf[i] = image[i * channels + channel];
+    if (!plane) {
+        const auto [lo_len, hi_len] = dwt_axis_lengths(cols, WaveletKind::db2, WaveletMode::symmetric);
+        std::vector<T> lo(lo_len), hi(hi_len);
+        dwt_1d(channel_buf.data(), lo.data(), hi.data(), cols, WaveletKind::db2, WaveletMode::symmetric);
+        return noise_median(std::move(hi));
     }
-    return noise_median(std::move(details));
+    const std::array<std::size_t, 2> shape{rows, cols};
+    const std::array<std::size_t, 2> axes{0, 1};
+    auto bands = dwt_nd(channel_buf.data(), shape, axes, WaveletKind::db2, WaveletMode::symmetric);
+    return noise_median(std::move(bands[3].data));
 }
 
 template<class T>
@@ -719,52 +568,15 @@ bool denoise_wavelet(const T* image, T* out, std::size_t rows, std::size_t cols,
         (length != 2 && length != 4) || levels < 0 || levels > 20 ||
         (!automatic_sigma && (!std::isfinite(sigma) || sigma < 0)) ||
         !finite(image, rows * cols * channels)) return false;
-    std::vector<std::pair<int, int>> shapes;
-    int r = static_cast<int>(rows), c = static_cast<int>(cols);
-    for (int level = 0; level < levels; ++level) {
-        if (c < length - 1 || (plane && r < length - 1)) return false;
-        shapes.emplace_back(r, c);
-        r = plane ? (r + length - 1) / 2 : 1;
-        c = (c + length - 1) / 2;
+    const WaveletKind kind = (length == 4) ? WaveletKind::db2 : WaveletKind::haar;
+    if (!plane) {
+        const std::array<std::size_t, 1> spatial{cols};
+        return denoise_wavelet_nd(image, out, spatial, channels, kind, levels,
+                                  sigma, automatic_sigma, soft, bayes, false, true, nullptr);
     }
-    if (levels == 0) {
-        if (automatic_sigma) return false;
-        std::copy_n(image, rows * cols * channels, out);
-        return true;
-    }
-    const int total_workers = get_num_threads();
-    const int ch_workers = (channels > 1 && total_workers > 1) ? std::min(total_workers, int(channels)) : 1;
-    const int inner_workers = (ch_workers == 1) ? total_workers : 1;
-    std::atomic<bool> ok{true};
-    detail::partition(channels, ch_workers, [&](std::size_t ch_begin, std::size_t ch_end, std::size_t) {
-        for (std::size_t ch = ch_begin; ch < ch_end; ++ch) {
-            if (!ok.load(std::memory_order_relaxed)) return;
-            std::vector<WaveletBands<T>> stack;
-            for (const auto& shape : shapes) {
-                const T* input = stack.empty() ? image + ch : stack.back().data[0].data();
-                const int stride = stack.empty() ? static_cast<int>(channels) : 1;
-                stack.push_back(analyze(input, shape.first, shape.second, stride, plane, length, inner_workers));
-            }
-            const int size = plane ? 4 : 2;
-            const double noise = automatic_sigma ? noise_median(stack.front().data[size - 1]) : sigma;
-            if (!std::isfinite(noise) || (soft && noise == 0)) {
-                ok.store(false, std::memory_order_relaxed);
-                return;
-            }
-            const double universal = noise * std::sqrt(2 * std::log(static_cast<double>(rows * cols)));
-            std::vector<T> result;
-            for (std::size_t level = stack.size(); level-- > 0;) {
-                auto& bands = stack[level];
-                if (!result.empty()) bands.data[0] = std::move(result);
-                for (int band = 1; band < size; ++band)
-                    threshold(bands.data[band], noise, universal, soft, bayes);
-                result = synthesize(bands, shapes[level].first, shapes[level].second, plane, length, inner_workers);
-            }
-            for (std::size_t pixel = 0; pixel < result.size(); ++pixel)
-                out[pixel * channels + ch] = result[pixel];
-        }
-    });
-    return ok.load(std::memory_order_relaxed);
+    const std::array<std::size_t, 2> spatial{rows, cols};
+    return denoise_wavelet_nd(image, out, spatial, channels, kind, levels,
+                              sigma, automatic_sigma, soft, bayes, false, true, nullptr);
 }
 
 template<class T>
@@ -1004,42 +816,6 @@ struct PhaseEdge {
     double cost;
 };
 
-void sort_phase_edges(std::vector<PhaseEdge>& edges, std::ptrdiff_t left, std::ptrdiff_t right) {
-    // Keep the reference partition's tie ordering. With equal-cost edges,
-    // the choice of union root can change the global multiple of 2*pi.
-    while (left < right) {
-        std::array<double, 3> candidates{
-            edges[left].cost, edges[left + (right - left) / 2].cost, edges[right].cost};
-        if (candidates[1] < candidates[0]) std::swap(candidates[0], candidates[1]);
-        if (candidates[2] < candidates[1]) std::swap(candidates[1], candidates[2]);
-        if (candidates[1] < candidates[0]) std::swap(candidates[0], candidates[1]);
-        double pivot = candidates[1];
-        if (candidates[0] == candidates[1]) {
-            pivot = candidates[2];
-            if (candidates[1] == candidates[2]) {
-                auto p = left + 1;
-                while (p <= right && edges[p].cost == candidates[0]) ++p;
-                if (p > right) return;
-                pivot = std::max(edges[p].cost, candidates[0]);
-            }
-        }
-        auto a = left;
-        auto b = right;
-        while (a <= b) {
-            while (edges[a].cost < pivot) ++a;
-            while (edges[b].cost >= pivot) --b;
-            if (a < b) std::swap(edges[a++], edges[b--]);
-        }
-        if (a - left < right - a + 1) {
-            sort_phase_edges(edges, left, a - 1);
-            left = a;
-        } else {
-            sort_phase_edges(edges, a, right);
-            right = a - 1;
-        }
-    }
-}
-
 class PhaseGroups {
 public:
     explicit PhaseGroups(std::size_t count) : parent(count), sizes(count, 1), offset(count) {
@@ -1100,26 +876,24 @@ public:
     }
 
     double next() {
-#if defined(_WIN32)
-        seed = seed * 214013u + 2531011u;
-        return static_cast<double>((seed >> 16) & 32767u);
-#elif defined(__GLIBC__)
+#if defined(__GLIBC__)
         const auto lag = (index + 28) % state.size();
         state[index] += state[lag];
         const auto result = state[index] >> 1;
         index = (index + 1) % state.size();
         return static_cast<double>(result);
 #else
-        return 0;
+        seed = seed * 214013u + 2531011u;
+        return static_cast<double>((seed >> 16) & 32767u);
 #endif
     }
 
 private:
-#if defined(_WIN32)
-    std::uint32_t seed = 0;
-#elif defined(__GLIBC__)
+#if defined(__GLIBC__)
     std::array<std::uint32_t, 31> state{};
     std::size_t index = 3;
+#else
+    std::uint32_t seed = 0;
 #endif
 };
 
@@ -1128,8 +902,9 @@ private:
 template<class T>
 bool unwrap_phase(const T* image, double* out, std::size_t depth, std::size_t rows,
                   std::size_t cols, int rank, bool deterministic_boundary) {
-    if (!depth || !rows || !cols || std::max({depth, rows, cols}) > 1000000 ||
-        depth * rows > 16000000 / cols ||
+    if (!depth || !rows || !cols ||
+        depth > std::numeric_limits<std::size_t>::max() / rows ||
+        depth * rows > std::numeric_limits<std::size_t>::max() / cols ||
         rank < 1 || rank > 3 || (rank < 3 && depth != 1) || (rank < 2 && rows != 1))
         return false;
     const auto plane = cols * rows;
@@ -1170,10 +945,7 @@ bool unwrap_phase(const T* image, double* out, std::size_t depth, std::size_t ro
         std::copy_n(image, size, out);
         return true;
     }
-#if !defined(_WIN32) && !defined(__GLIBC__)
-    return false;
-#endif
-    if (!deterministic_boundary || size > 1000000) return false;
+    if (!deterministic_boundary || size > std::numeric_limits<std::uint32_t>::max()) return false;
     for (std::size_t p = 0; p < size; ++p)
         if (std::abs(static_cast<double>(image[p])) > pi + 2e-7) return false;
     using Index = std::ptrdiff_t;
@@ -1214,6 +986,7 @@ bool unwrap_phase(const T* image, double* out, std::size_t depth, std::size_t ro
         costs[p] = cost;
     }
     std::vector<PhaseEdge> edges;
+    if (size > edges.max_size() / static_cast<std::size_t>(rank)) return false;
     edges.reserve(size * rank);
     for (int axis = 0; axis < rank; ++axis) {
         each_edge(axis, [&](std::size_t p, std::size_t q) {
@@ -1262,7 +1035,9 @@ bool unwrap_phase(const T* image, double* out, std::size_t depth, std::size_t ro
             }
         }
     }
-    sort_phase_edges(edges, 0, static_cast<Index>(edges.size()) - 1);
+    std::stable_sort(edges.begin(), edges.end(), [](const PhaseEdge& a, const PhaseEdge& b) {
+        return a.cost < b.cost;
+    });
     PhaseGroups groups(size);
     auto components = size;
     for (const auto& edge : edges) {

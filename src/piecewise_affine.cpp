@@ -1,4 +1,5 @@
 #include "slimcv/piecewise_affine.hpp"
+#include "slimcv/spatial_geometry.hpp"
 #include "execution.hpp"
 
 #include <algorithm>
@@ -327,8 +328,26 @@ private:
 
 bool piecewise_affine_fit(const double* src, const double* dst, std::size_t count,
                           PiecewiseAffineMesh& mesh) {
-    if (!src || !dst || count < 3 || count > piecewise_affine_max_controls ||
-        !bounded(src, 2 * count, 1e12)) return false;
+    if (!src || !dst || count < 3 || !bounded(src, 2 * count, 1e12)) return false;
+    if (count > piecewise_affine_max_controls) {
+        if (!bounded(dst, 2 * count, 1e12)) return false;
+        const auto fast = slimcv::spatial::delaunay_2d_fast(src, count);
+        if (fast.empty()) return false;
+        PiecewiseAffineMesh candidate;
+        candidate.triangles.resize(fast.size());
+        candidate.matrices.resize(fast.size());
+        candidate.simplices.resize(fast.size());
+        for (std::size_t i = 0; i < fast.size(); ++i) {
+            const PiecewiseSimplex tri{fast[i][0], fast[i][1], fast[i][2]};
+            for (const auto index : tri) {
+                if (index < 0 || static_cast<std::size_t>(index) >= count) return false;
+            }
+            if (!fit_triangle(src, dst, tri, candidate.triangles[i], candidate.matrices[i])) return false;
+            candidate.simplices[i] = tri;
+        }
+        mesh = std::move(candidate);
+        return true;
+    }
     std::vector<PiecewiseSimplex> simplices;
     if (!triangulate(src, static_cast<Index>(count), simplices)) return false;
     return piecewise_affine_fit_mesh(src, dst, count, simplices.data(), simplices.size(), mesh);
@@ -357,7 +376,7 @@ bool piecewise_affine_fit_mesh(const double* src, const double* dst, std::size_t
 bool piecewise_affine_apply(const PiecewiseTriangle* triangles, const PiecewiseMatrix* matrices,
                             std::size_t simplex_count, const double* coords,
                             std::size_t rows, double* output) {
-    if (!triangles || !matrices || !simplex_count || simplex_count > max_simplices ||
+    if (!triangles || !matrices || !simplex_count ||
         rows > std::size_t(std::numeric_limits<std::ptrdiff_t>::max()) / (2 * sizeof(double)) ||
         (rows && (!coords || !output))) return false;
     bool all_affine = true;
@@ -368,7 +387,7 @@ bool piecewise_affine_apply(const PiecewiseTriangle* triangles, const PiecewiseM
     }
     if (!rows) return true;
     TriangleGrid grid;
-    if (rows >= simplex_count) grid.build(triangles, simplex_count);
+    if (simplex_count <= max_simplices && rows >= simplex_count) grid.build(triangles, simplex_count);
     std::atomic<bool> supported{true};
     const auto workload = rows * std::min(simplex_count, std::size_t(16));
     detail::partition(rows, detail::active_workers(workload), [&](auto begin, auto end, auto) {

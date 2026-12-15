@@ -171,6 +171,102 @@
       "start_marker": "struct DeviceImage::Storage {",
       "end_marker": "~Storage() { owner->recycle(std::move(buffer)); }\n};",
       "sha256": "37a2f01eab43f90ea6453c11ea3a033fd70aa65ef650d66ee84e1d86e0066101"
+    },
+    {
+      "theorem": "envelope_stack_bounds",
+      "lean_file": "formal/lean/SlimCVProofs/ParabolicEnvelope.lean",
+      "source_file": "src/distance_transform.cpp",
+      "start_marker": "/* SLIMCV_PIN_START: parabolic_envelope */",
+      "end_marker": "/* SLIMCV_PIN_END: parabolic_envelope */",
+      "sha256": "9875760a2772532469fe7d69740b1680c8409727d12f79fa2690c51510296512"
+    },
+    {
+      "theorem": "maxflow_pair_preserves_involution",
+      "lean_file": "formal/lean/SlimCVProofs/MaxFlowGraph.lean",
+      "source_file": "src/maxflow.cpp",
+      "start_marker": "// FORMAL_PIN_START:MAXFLOW_GRAPH",
+      "end_marker": "// FORMAL_PIN_END:MAXFLOW_GRAPH",
+      "sha256": "5ff350cc6bfca4d23e9d5dc4dd5dbcd3e8fdb7999d0596b7fe58f7358ec8c388"
+    },
+    {
+      "theorem": "maxflow_augment_path_invariant",
+      "lean_file": "formal/lean/SlimCVProofs/MaxFlowGraph.lean",
+      "source_file": "src/maxflow.cpp",
+      "start_marker": "// FORMAL_PIN_START:MAXFLOW_AUGMENT",
+      "end_marker": "// FORMAL_PIN_END:MAXFLOW_AUGMENT",
+      "sha256": "d6394a3e6f0705939787c59accdfe159ef5dea69bd2ab605fce1064fa8b51ff4"
+    },
+    {
+      "theorem": "sgm_simd_slot_in_bounds",
+      "lean_file": "formal/lean/SlimCVProofs/SgmPathBounds.lean",
+      "source_file": "src/simd_stereo_avx2.cpp",
+      "start_marker": "// FORMAL_PIN_START:SGM_SIMD",
+      "end_marker": "// FORMAL_PIN_END:SGM_SIMD",
+      "sha256": "ab94807edfeda68590ebb579a7f3e1ebeb963b3095276aa0794c692beb1bbc6c"
+    },
+    {
+      "theorem": "sgm_pingpong_disjoint",
+      "lean_file": "formal/lean/SlimCVProofs/SgmPathBounds.lean",
+      "source_file": "src/stereo_sgm.cpp",
+      "start_marker": "    const std::size_t d_pad = ((D + 15) / 16) * 16;",
+      "end_marker": "                     bwd_dx[dir], yr == height);\n            v_prev[di].swap(v_curr[di]);\n        }\n    }",
+      "sha256": "fd83f55fc47a7a78410d296e2a269197cea8b8be79fc48978ce3d1e7681563cc"
+    },
+    {
+      "theorem": "usac_sample_append_invariant",
+      "lean_file": "formal/lean/SlimCVProofs/UsacSampling.lean",
+      "source_file": "src/usac.cpp",
+      "start_marker": "// FORMAL_PIN_START:USAC_SAMPLE",
+      "end_marker": "// FORMAL_PIN_END:USAC_SAMPLE",
+      "sha256": "1f7ed7b792d0ef1f1d04fe68e80f300cdcfe0697eccefe108e3367eeadab04ea"
+    },
+    {
+      "theorem": "tsdf_world_voxel_injective",
+      "lean_file": "formal/lean/SlimCVProofs/TsdfVoxelIndex.lean",
+      "source_file": "src/vision3d_tsdf.cpp",
+      "start_marker": "// FORMAL_PIN_START:TSDF_VOXEL_INDEX",
+      "end_marker": "// FORMAL_PIN_END:TSDF_VOXEL_INDEX",
+      "sha256": "17bc815750c8dd87965f09eaac444bb03379bbfac74abb04aff89f8fa7e2323e"
+    },
+    {
+      "theorem": "fdk_bilinear_corners_lt",
+      "lean_file": "formal/lean/SlimCVProofs/FdkRayBounds.lean",
+      "source_file": "src/tomography_3d.cpp",
+      "start_marker": "// FORMAL_PIN_START:FDK_RAY_BOUNDS",
+      "end_marker": "// FORMAL_PIN_END:FDK_RAY_BOUNDS",
+      "sha256": "aa830a86753f42a4181fd19ae52177c19973df8103057f4dca6550835e95b84f"
+    },
+    {
+      "theorem": "vk_packed_mask_bits_cover",
+      "lean_file": "formal/lean/SlimCVProofs/VulkanDispatchBounds.lean",
+      "source_file": "src/pipeline_vulkan.cpp",
+      "start_marker": "// FORMAL_PIN_START:VULKAN_DISPATCH_BOUNDS",
+      "end_marker": "// FORMAL_PIN_END:VULKAN_DISPATCH_BOUNDS",
+      "sha256": "ff59d738129336cb7226f3193a4d50c403151133dd0671c3281c7443b6c2b752"
+    },
+    {
+      "theorem": "mot_symm_preserves_quad",
+      "lean_file": "formal/lean/SlimCVProofs/MotKalmanBounds.lean",
+      "source_file": "src/tracking_mot.cpp",
+      "start_marker": "// FORMAL_PIN_START:MOT_KALMAN_PSD",
+      "end_marker": "// FORMAL_PIN_END:MOT_KALMAN_PSD",
+      "sha256": "b1b6599d963e6faf1284c21285907e7c59031950c33eaabe8bba755b219f01ea"
+    },
+    {
+      "theorem": "poisson_world_voxel_injective",
+      "lean_file": "formal/lean/SlimCVProofs/PoissonGridBounds.lean",
+      "source_file": "src/vision3d_poisson.cpp",
+      "start_marker": "// FORMAL_PIN_START:POISSON_GRID_BOUNDS",
+      "end_marker": "// FORMAL_PIN_END:POISSON_GRID_BOUNDS",
+      "sha256": "3e4d70f4977d99f99006b64fbb3f41f7ca32fb55a420c7f7344f24d0e297ace6"
+    },
+    {
+      "theorem": "vk_hook_dispatch_cover",
+      "lean_file": "formal/lean/SlimCVProofs/VulkanHookDispatch.lean",
+      "source_file": "src/gpu_vulkan_kernels.cpp",
+      "start_marker": "// FORMAL_PIN_START:VULKAN_HOOK_DISPATCH",
+      "end_marker": "// FORMAL_PIN_END:VULKAN_HOOK_DISPATCH",
+      "sha256": "e8330567be262d766a1ded6303fc94bcaccd6427165a62aef45c14dbe80cae2b"
     }
   ],
   "checks": [
@@ -287,6 +383,116 @@
       "require_negative_controls": 5
     },
     {
+      "name": "parabolic-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_parabolic_equiv.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "eikonal-quad-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_eikonal_quad.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "sgm-simd-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_sgm_simd.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "fast-simd-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_fast_simd.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "lifting-53-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_lifting_53.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "lie-small-la-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_lie_small_la.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "exact-predicates-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_exact_predicates.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "vulkan-dispatch-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_vulkan_dispatch.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "mot-kalman-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_mot_kalman.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "polygon-clip-refinement",
+      "kind": "llvm",
+      "command": [
+        "python",
+        "formal/smt/verify_polygon_clip.py",
+        "--kernelverify"
+      ],
+      "require_negative_controls": 1
+    },
+    {
+      "name": "schedule-dag-smt",
+      "kind": "boundary",
+      "command": [
+        "python",
+        "formal/verify_schedule.py",
+        "--smt",
+        "--json"
+      ]
+    },
+    {
       "name": "gaussian-boundaries",
       "kind": "boundary",
       "command": [
@@ -355,6 +561,17 @@
         "tools/verify.py",
         "--profile",
         "asan-ubsan"
+      ]
+    },
+    {
+      "name": "avx2-kernels-perf",
+      "kind": "performance",
+      "command": [
+        "python",
+        "formal/verify_perf.py",
+        "--kernelverify",
+        "--receipt",
+        "build/verify-receipts/perf-verify.json"
       ]
     },
     {

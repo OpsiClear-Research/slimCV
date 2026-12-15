@@ -24,6 +24,7 @@
 #include "slimcv/small_edge.hpp"
 #include "slimcv/sparse.hpp"
 #include "slimcv/threshold.hpp"
+#include "slimcv/convolve.hpp"
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 #include <algorithm>
@@ -2351,6 +2352,76 @@ WasmArray filters_window_sample(std::uintptr_t win_ptr, int win_dtype_code, cons
     return out;
 }
 
+WasmArray filters_convolve_nd(std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_sh,
+                              std::uintptr_t k_ptr, int k_dt, const std::vector<double>& k_sh,
+                              const std::string& mode, double cval, bool is_conv) {
+    const auto a = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_sh);
+    const auto k = WasmInputView::from_wasm_heap(k_ptr, k_dt, k_sh);
+    slimcv::ConvolveBorder border = slimcv::ConvolveBorder::reflect;
+    if (mode == "reflect") border = slimcv::ConvolveBorder::reflect;
+    else if (mode == "constant") border = slimcv::ConvolveBorder::constant;
+    else if (mode == "nearest") border = slimcv::ConvolveBorder::nearest;
+    else if (mode == "mirror") border = slimcv::ConvolveBorder::mirror;
+    else if (mode == "wrap") border = slimcv::ConvolveBorder::wrap;
+    else throw std::invalid_argument("Unsupported border mode: " + mode);
+
+    if (a.dtype == WasmDType::Float32 && k.dtype == WasmDType::Float32) {
+        WasmArray out(WasmDType::Float32, a.shape);
+        if (is_conv) slimcv::convolve_into(a.as_typed<float>(), a.shape, k.as_typed<float>(), k.shape, out.mut_ptr<float>(), border, static_cast<float>(cval));
+        else slimcv::correlate_into(a.as_typed<float>(), a.shape, k.as_typed<float>(), k.shape, out.mut_ptr<float>(), border, static_cast<float>(cval));
+        return out;
+    }
+    const auto a64 = view_as_const<double>(a);
+    const auto k64 = view_as_const<double>(k);
+    WasmArray out(WasmDType::Float64, a.shape);
+    if (is_conv) slimcv::convolve_into(a64.data(), a.shape, k64.data(), k.shape, out.mut_ptr<double>(), border, cval);
+    else slimcv::correlate_into(a64.data(), a.shape, k64.data(), k.shape, out.mut_ptr<double>(), border, cval);
+    return out;
+}
+
+WasmArray filters_fftconvolve_nd(std::uintptr_t p1, int dt1, const std::vector<double>& sh1,
+                                 std::uintptr_t p2, int dt2, const std::vector<double>& sh2,
+                                 const std::string& mode_str, bool oa) {
+    const auto a1 = WasmInputView::from_wasm_heap(p1, dt1, sh1);
+    const auto a2 = WasmInputView::from_wasm_heap(p2, dt2, sh2);
+    if (a1.shape.empty() || a1.shape.size() != a2.shape.size()) {
+        throw std::invalid_argument("inputs must have matching nonzero rank");
+    }
+    slimcv::ConvolveMode mode = slimcv::ConvolveMode::full;
+    if (mode_str == "full") mode = slimcv::ConvolveMode::full;
+    else if (mode_str == "same") mode = slimcv::ConvolveMode::same;
+    else if (mode_str == "valid") mode = slimcv::ConvolveMode::valid;
+    else throw std::invalid_argument("mode must be 'full', 'same', or 'valid'");
+
+    bool s1_ge_s2 = true, s2_ge_s1 = true;
+    for (std::size_t d = 0; d < a1.shape.size(); ++d) {
+        if (a1.shape[d] < a2.shape[d]) s1_ge_s2 = false;
+        if (a2.shape[d] < a1.shape[d]) s2_ge_s1 = false;
+    }
+    if (mode == slimcv::ConvolveMode::valid && !s1_ge_s2 && !s2_ge_s1) {
+        throw std::invalid_argument("for 'valid' mode, one array must be at least as large as the other");
+    }
+    std::vector<std::size_t> out_shape(a1.shape.size());
+    for (std::size_t d = 0; d < a1.shape.size(); ++d) {
+        if (mode == slimcv::ConvolveMode::full) out_shape[d] = a1.shape[d] + a2.shape[d] - 1;
+        else if (mode == slimcv::ConvolveMode::same) out_shape[d] = a1.shape[d];
+        else out_shape[d] = s1_ge_s2 ? (a1.shape[d] - a2.shape[d] + 1) : (a2.shape[d] - a1.shape[d] + 1);
+    }
+
+    if (a1.dtype == WasmDType::Float32 && a2.dtype == WasmDType::Float32) {
+        WasmArray out(WasmDType::Float32, out_shape);
+        if (oa) slimcv::oaconvolve_into(a1.as_typed<float>(), a1.shape, a2.as_typed<float>(), a2.shape, out.mut_ptr<float>(), mode);
+        else slimcv::fftconvolve_into(a1.as_typed<float>(), a1.shape, a2.as_typed<float>(), a2.shape, out.mut_ptr<float>(), mode);
+        return out;
+    }
+    const auto f1 = view_as_const<double>(a1);
+    const auto f2 = view_as_const<double>(a2);
+    WasmArray out(WasmDType::Float64, out_shape);
+    if (oa) slimcv::oaconvolve_into(f1.data(), a1.shape, f2.data(), a2.shape, out.mut_ptr<double>(), mode);
+    else slimcv::fftconvolve_into(f1.data(), a1.shape, f2.data(), a2.shape, out.mut_ptr<double>(), mode);
+    return out;
+}
+
 } // namespace slimcv::wasm::filters
 
 namespace slimcv::wasm::capi_detail {
@@ -2470,4 +2541,6 @@ EMSCRIPTEN_BINDINGS(slimcv_filters) {
     function("filters_fft_c2r", &filters_fft_c2r);
     function("filters_fft_c2c", &filters_fft_c2c);
     function("filters_window_sample", &filters_window_sample);
+    function("filters_convolve_nd", &filters_convolve_nd);
+    function("filters_fftconvolve_nd", &filters_fftconvolve_nd);
 }

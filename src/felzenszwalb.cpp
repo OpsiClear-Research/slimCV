@@ -1,5 +1,6 @@
 #include "slimcv/felzenszwalb.hpp"
 #include "slimcv/runtime.hpp"
+#include "execution.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -81,51 +82,74 @@ void fill_costs(const double* image, double* out, Index height, Index width, Ind
 #ifdef SLIMCV_AVX2
     const bool vectorized = fixed_channels && has_avx2();
 #endif
-    const auto fill = [&](Index rows, Index cols, Index first, Index delta) {
-        if (cols == 0) return;
-        for (Index row = 0; row < rows; ++row) {
-            const auto* a = image + (row * width + first) * channels;
-            const auto* b = a + delta * channels;
-            Index col = 0;
+    const auto fill_span = [&](const double* a, const double* b, double* dst, Index cols) {
+        Index col = 0;
 #ifdef SLIMCV_AVX2
-            if constexpr (fixed_channels != 0) {
-                if (vectorized && cols >= 4) {
-                    if constexpr (fixed_channels == 3)
-                        col = simd::felzenszwalb_rgb_cost_row(a, b, out, cols);
-                    else
-                        col = simd::felzenszwalb_gray_cost_row(a, b, out, cols, fixed_channels == 2);
-                    a += col * channels;
-                    b += col * channels;
-                    out += col;
-                }
+        if constexpr (fixed_channels != 0) {
+            if (vectorized && cols >= 4) {
+                if constexpr (fixed_channels == 3)
+                    col = simd::felzenszwalb_rgb_cost_row(a, b, dst, cols);
+                else
+                    col = simd::felzenszwalb_gray_cost_row(a, b, dst, cols, fixed_channels == 2);
+                a += col * channels;
+                b += col * channels;
+                dst += col;
             }
+        }
 #endif
-            if constexpr (fixed_channels == 1) {
-                for (; col < cols; ++col, ++a, ++b) {
-                    const double difference = *a - *b;
-                    const double magnitude = std::fabs(difference);
-                    *out++ = (magnitude == 0.0 || (magnitude >= 0x1p-511 && magnitude <= 0x1p511))
-                        ? magnitude : std::sqrt(difference * difference);
+        if constexpr (fixed_channels == 1) {
+            for (; col < cols; ++col, ++a, ++b) {
+                const double difference = *a - *b;
+                const double magnitude = std::fabs(difference);
+                *dst++ = (magnitude == 0.0 || (magnitude >= 0x1p-511 && magnitude <= 0x1p511))
+                    ? magnitude : std::sqrt(difference * difference);
+            }
+        } else {
+            const auto count = fixed_channels ? fixed_channels : channels;
+            for (; col < cols; ++col, a += channels, b += channels) {
+                double squared = 0;
+                for (Index channel = 0; channel < count; ++channel) {
+                    const double difference = a[channel] - b[channel];
+                    squared += difference * difference;
                 }
-            } else {
-                const auto count = fixed_channels ? fixed_channels : channels;
-                for (; col < cols; ++col, a += channels, b += channels) {
-                    double squared = 0;
-                    for (Index channel = 0; channel < count; ++channel) {
-                        const double difference = a[channel] - b[channel];
-                        squared += difference * difference;
-                    }
-                    *out++ = std::sqrt(squared);
-                }
+                *dst++ = std::sqrt(squared);
             }
         }
     };
-    fill(height, width - 1, 0, 1);
+    const auto fill = [&](Index rows, Index cols, Index first, Index delta, double* dst_base) {
+        if (rows <= 0 || cols <= 0) return;
+        const std::size_t work = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols)
+            * static_cast<std::size_t>(channels);
+        const int workers = detail::active_workers(work);
+        if (rows == 1) {
+            detail::partition(static_cast<std::size_t>(cols), workers,
+                [&](std::size_t c_begin, std::size_t c_end, std::size_t) {
+                    const auto* a = image + (first + static_cast<Index>(c_begin)) * channels;
+                    const auto* b = a + delta * channels;
+                    fill_span(a, b, dst_base + c_begin, static_cast<Index>(c_end - c_begin));
+                });
+            return;
+        }
+        detail::partition(static_cast<std::size_t>(rows), workers,
+            [&](std::size_t r_begin, std::size_t r_end, std::size_t) {
+                for (Index row = static_cast<Index>(r_begin); row < static_cast<Index>(r_end); ++row) {
+                    const auto* a = image + (row * width + first) * channels;
+                    const auto* b = a + delta * channels;
+                    fill_span(a, b, dst_base + row * cols, cols);
+                }
+            });
+    };
+    double* cursor = out;
+    fill(height, width - 1, 0, 1, cursor);
+    cursor += height * (width - 1);
     // Vertical edges form one contiguous span in both image streams.
-    if (height > 1)
-        fill(1, (height - 1) * width, 0, width);
-    fill(height - 1, width - 1, 0, width + 1);
-    fill(height - 1, width - 1, 1, width - 1);
+    if (height > 1) {
+        fill(1, (height - 1) * width, 0, width, cursor);
+        cursor += (height - 1) * width;
+    }
+    fill(height - 1, width - 1, 0, width + 1, cursor);
+    cursor += (height - 1) * (width - 1);
+    fill(height - 1, width - 1, 1, width - 1, cursor);
 }
 
 template<class Position>

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -53,6 +54,7 @@ decltype(auto) dispatch_type(PixelType type, F run) {
 
 template<std::size_t Bytes>
 void copy_pixel(Byte* dst, const Byte* src, std::size_t pixel_bytes) {
+    (void)pixel_bytes;
     if constexpr (Bytes == 0) {
         std::memcpy(dst, src, pixel_bytes);
     } else {
@@ -205,7 +207,7 @@ struct BandAccumulator {
         if (std::isfinite(min_val) && std::isfinite(max_val) && !has_nan) {
             if (count == 1) centered.origin = value;
             // Welford's update in coordinates relative to the first sample and a shared scale.
-            else centered.merge(CenteredMoments{value}, double(count - 1), 1.0);
+            else centered.merge(CenteredMoments{value, 0.0, 0.0, 0.0}, double(count - 1), 1.0);
         }
 
         const double magnitude = std::abs(value);

@@ -7,14 +7,54 @@ import sys
 
 import pytest
 
+from formal.smt.c_checks import EIKONAL_CONTROLS, EIKONAL_PROOFS, LIE_SMALL_LA_CONTROLS, LIE_SMALL_LA_PROOFS
 from formal.smt.checks import MASK_CONTROLS, MASK_PROOFS
+from formal.smt.cycle5_checks import EXACT_PRED_CONTROLS, EXACT_PRED_PROOFS
+from formal.smt.cycle6_checks import MOT_KALMAN_CONTROLS, MOT_KALMAN_PROOFS, POLYGON_CLIP_CONTROLS, POLYGON_CLIP_PROOFS
 from formal.smt.gaussian_checks import GAUSSIAN_CONTROLS, GAUSSIAN_PROOFS
+from formal.smt.parabolic_checks import PARABOLIC_CONTROLS, PARABOLIC_PROOFS
+from formal.verify_extensions_perf import EXTRA_CASES
 from tools.verify_release_receipts import validate_kernelverify_receipt
 
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "/build/another-checkout"
 BINARY = sha256(b"test executable").hexdigest()
+BINARY64_CHECKS = {
+    "eikonal-quad-refinement": (EIKONAL_PROOFS, EIKONAL_CONTROLS),
+    "exact-predicates-refinement": (EXACT_PRED_PROOFS, EXACT_PRED_CONTROLS),
+    "lie-small-la-refinement": (LIE_SMALL_LA_PROOFS, LIE_SMALL_LA_CONTROLS),
+    "mot-kalman-refinement": (MOT_KALMAN_PROOFS, MOT_KALMAN_CONTROLS),
+    "polygon-clip-refinement": (POLYGON_CLIP_PROOFS, POLYGON_CLIP_CONTROLS),
+}
+LLVM_CHECKS = {
+    **BINARY64_CHECKS,
+    "gaussian-refinement": (GAUSSIAN_PROOFS, GAUSSIAN_CONTROLS),
+    "mask-refinement": (MASK_PROOFS, MASK_CONTROLS),
+    "parabolic-refinement": (PARABOLIC_PROOFS, PARABOLIC_CONTROLS),
+}
+AVX2_METRICS = {
+    "bool_speedup": 3.1, "poly_speedup": 2.4, "sgm_speedup": 3.2, "fast9_speedup": 1.9,
+    "orient2d_filter_speedup": 1.8, "dis_stats_speedup": 2.1, "dram_bw_gbs": 25.7, "peak_avx2_gops": 87.2,
+}
+EXTENSION_MODULES = json.loads((ROOT / "spec/extensions.json").read_bytes())["modules"]
+EXTENSION_CASES = (*EXTENSION_MODULES, *EXTRA_CASES)
+
+
+def _extension_metrics(cases):
+    return {
+        f"{case}_{suffix}": value
+        for case in cases
+        for suffix, value in (("median_ns", 125), ("baseline_ns", 100), ("ratio", 1.25))
+    }
+
+
+def _metrics(name):
+    if name == "avx2-kernels-perf":
+        return AVX2_METRICS.copy()
+    if name == "extensions-perf-cpu":
+        return _extension_metrics(EXTENSION_CASES)
+    return {"median_ns": 123}
 
 
 def _check(spec):
@@ -25,15 +65,12 @@ def _check(spec):
         "digest_scope": "direct_command_only", "status": "tested",
     }
     if kind == "llvm":
-        names, controls = {
-            "gaussian-refinement": (GAUSSIAN_PROOFS, GAUSSIAN_CONTROLS),
-            "mask-refinement": (MASK_PROOFS, MASK_CONTROLS),
-        }.get(spec["name"], (("equivalence",), ("mutant",)))
+        names, controls = LLVM_CHECKS.get(spec["name"], (("equivalence",), ("mutant",)))
         proofs = [{"name": name, "status": "proved", "detail": "UNSAT"} for name in sorted(names)]
         proofs.extend({"name": name, "status": "caught", "detail": "SAT"} for name in sorted(controls))
         row.update(status="proved", result={"passed": True, "checks": proofs})
     elif kind == "performance":
-        row.update(status="measured", result={"passed": True, "metrics": {"median_ns": 123}})
+        row.update(status="measured", result={"passed": True, "metrics": _metrics(spec["name"])})
     return row
 
 
@@ -66,11 +103,13 @@ def _receipt(filename="kernelverify.json"):
     }
 
 
-@pytest.mark.parametrize("filename", ["kernelverify.json", "kernelverify-cuda.json"])
+@pytest.mark.parametrize("filename", [
+    "kernelverify.json", "kernelverify-cuda.json", "kernelverify-vulkan.json", "kernelverify-extensions.json",
+])
 def test_cli_uses_trusted_registry_not_receipt_path(filename, tmp_path):
     receipt = _receipt(filename)
     path = tmp_path / "receipt.json"
-    command = [sys.executable, str(ROOT / "tools/verify_release_receipts.py"), "--kernelverify-receipt", str(path)]
+    command = [sys.executable, "-S", str(ROOT / "tools/verify_release_receipts.py"), "--kernelverify-receipt", str(path)]
     path.write_text(json.dumps(receipt), encoding="utf-8")
     subprocess.run(command, cwd=tmp_path, check=True)
 
@@ -103,6 +142,23 @@ def test_native_rejects_inconsistent_summary(section, change):
         validate_kernelverify_receipt(receipt)
 
 
+@pytest.mark.parametrize("damage", ["optional", "skipped", "failed", "missing"])
+def test_vulkan_requires_successful_forced_native_execution(damage):
+    receipt = _receipt("kernelverify-vulkan.json")
+    checks = receipt["project_checks"]["checks"]
+    native = next(row for row in checks if row["name"] == "vulkan-native")
+    if damage == "optional":
+        native["command"].remove("--vulkan-only")
+    elif damage == "skipped":
+        native["status"] = "skipped"
+    elif damage == "failed":
+        native["exit_code"] = 1
+    else:
+        checks.remove(native)
+    with pytest.raises(AssertionError, match="vulkan-native"):
+        validate_kernelverify_receipt(receipt)
+
+
 def test_project_checks_must_cover_each_name_once():
     receipt = _receipt("kernelverify-cuda.json")
     checks = receipt["project_checks"]["checks"]
@@ -128,6 +184,72 @@ def test_measured_check_cannot_be_downgraded(change):
         validate_kernelverify_receipt(receipt)
 
 
+@pytest.mark.parametrize("key", AVX2_METRICS)
+def test_avx2_requires_each_kernel_and_calibration(key):
+    receipt = _receipt()
+    row = next(r for r in receipt["project_checks"]["checks"] if r["name"] == "avx2-kernels-perf")
+    metrics = row["result"]["metrics"]
+    metrics["unrelated"] = metrics.pop(key)
+    with pytest.raises(AssertionError, match=key):
+        validate_kernelverify_receipt(receipt)
+
+
+@pytest.mark.parametrize("key, value", [
+    ("sgm_speedup", False), ("fast9_speedup", "2.5"), ("dram_bw_gbs", float("inf")), ("peak_avx2_gops", 0),
+])
+def test_avx2_rejects_invalid_measurements(key, value):
+    receipt = _receipt()
+    row = next(r for r in receipt["project_checks"]["checks"] if r["name"] == "avx2-kernels-perf")
+    row["result"]["metrics"][key] = value
+    with pytest.raises(AssertionError, match=key):
+        validate_kernelverify_receipt(receipt)
+
+
+@pytest.mark.parametrize("case", EXTENSION_CASES)
+def test_extensions_require_each_case(case):
+    receipt = _receipt("kernelverify-extensions.json")
+    metrics = receipt["project_checks"]["checks"][0]["result"]["metrics"]
+    metrics["other_median_ns"] = metrics.pop(f"{case}_median_ns")
+    with pytest.raises(AssertionError, match=case):
+        validate_kernelverify_receipt(receipt)
+
+
+def test_extensions_reject_seven_module_receipt():
+    receipt = _receipt("kernelverify-extensions.json")
+    receipt["project_checks"]["checks"][0]["result"]["metrics"] = _extension_metrics(EXTENSION_MODULES)
+    with pytest.raises(AssertionError, match="fft_prime"):
+        validate_kernelverify_receipt(receipt)
+
+
+@pytest.mark.parametrize("case", EXTRA_CASES)
+def test_extensions_reject_regression_hidden_by_rounded_ratio(case):
+    receipt = _receipt("kernelverify-extensions.json")
+    metrics = receipt["project_checks"]["checks"][0]["result"]["metrics"]
+    metrics[f"{case}_median_ns"] = 125.00001
+    with pytest.raises(AssertionError, match=f"{case}_ratio exceeds"):
+        validate_kernelverify_receipt(receipt)
+
+
+def test_extensions_accept_rounded_ratios_and_improvements():
+    receipt = _receipt("kernelverify-extensions.json")
+    metrics = receipt["project_checks"]["checks"][0]["result"]["metrics"]
+    metrics.update(fft_median_ns=80, fft_baseline_ns=900, fft_ratio=0.088889)
+    validate_kernelverify_receipt(receipt)
+
+
+@pytest.mark.parametrize("change", [
+    {"fft_median_ns": -1}, {"fft_baseline_ns": 0}, {"fft_ratio": True},
+    {"fft_ratio": float("nan")}, {"fft_baseline_ns": float("inf")}, {"fft_ratio": 1.0},
+    {"fft_median_ns": 126, "fft_ratio": 1.26}, {"fft_median_ns": 125.00001},
+])
+def test_extensions_reject_invalid_or_regressed_measurements(change):
+    receipt = _receipt("kernelverify-extensions.json")
+    metrics = receipt["project_checks"]["checks"][0]["result"]["metrics"]
+    metrics.update(change)
+    with pytest.raises(AssertionError, match="fft"):
+        validate_kernelverify_receipt(receipt)
+
+
 @pytest.mark.parametrize("damage", ["missing", "duplicate", "no-proof", "unknown", "failed"])
 def test_proof_and_control_thresholds_are_per_check(damage):
     receipt = _receipt()
@@ -145,6 +267,19 @@ def test_proof_and_control_thresholds_are_per_check(damage):
     else:
         result["passed"] = False
     with pytest.raises(AssertionError):
+        validate_kernelverify_receipt(receipt)
+
+
+@pytest.mark.parametrize(("name", "obligation"), [
+    (name, obligation) for name, (proofs, controls) in BINARY64_CHECKS.items()
+    for obligation in sorted(proofs | controls)
+])
+def test_binary64_refinement_requires_named_proofs_and_controls(name, obligation):
+    receipt = _receipt()
+    row = next(r for r in receipt["project_checks"]["checks"] if r["name"] == name)
+    claim = next(c for c in row["result"]["checks"] if c["name"] == obligation)
+    claim["name"] = "unrelated"
+    with pytest.raises(AssertionError, match=name):
         validate_kernelverify_receipt(receipt)
 
 

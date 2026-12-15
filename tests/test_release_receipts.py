@@ -114,7 +114,7 @@ def _kernelverify_receipt():
 @pytest.fixture(params=["formal", "kernelverify"])
 def proof_receipt(request):
     if request.param == "formal":
-        receipt = _formal_receipt()
+        receipt = _current_formal_receipt()
         return receipt, vrr.validate_formal_receipt, receipt["source_pins"]
     receipt = _kernelverify_receipt()
     return receipt, vrr.validate_kernelverify_receipt, receipt["layers"]["structural"]["pins"]
@@ -178,7 +178,7 @@ def _change_field(receipt, path, value):
     ("suites.smt.scripts.0.exit_code", 0.0),
 ])
 def test_formal_requires_executed_suites_and_pins(path, invalid):
-    receipt = _formal_receipt()
+    receipt = _current_formal_receipt()
     _change_field(receipt, path, invalid)
     with pytest.raises(AssertionError):
         vrr.validate_formal_receipt(receipt)
@@ -186,11 +186,37 @@ def test_formal_requires_executed_suites_and_pins(path, invalid):
 
 def _current_formal_receipt():
     from formal.run_formal import verify_source_pins
+    from formal.smt.c_checks import (
+        EIKONAL_CONTROLS,
+        EIKONAL_PROOFS,
+        FAST_CONTROLS,
+        FAST_PROOFS,
+        LIE_SMALL_LA_CONTROLS,
+        LIE_SMALL_LA_PROOFS,
+        LIFTING_CONTROLS,
+        LIFTING_PROOFS,
+        SGM_CONTROLS,
+        SGM_PROOFS,
+    )
     from formal.smt.checks import MASK_CONTROLS, MASK_PROOFS
+    from formal.smt.cycle5_checks import (
+        EXACT_PRED_CONTROLS,
+        EXACT_PRED_PROOFS,
+        VULKAN_DISPATCH_CONTROLS,
+        VULKAN_DISPATCH_PROOFS,
+    )
+    from formal.smt.cycle6_checks import (
+        MOT_KALMAN_CONTROLS,
+        MOT_KALMAN_PROOFS,
+        POLYGON_CLIP_CONTROLS,
+        POLYGON_CLIP_PROOFS,
+    )
     from formal.smt.gaussian_checks import GAUSSIAN_CONTROLS, GAUSSIAN_PROOFS
+    from formal.smt.parabolic_checks import PARABOLIC_CONTROLS, PARABOLIC_PROOFS
 
     receipt = _formal_receipt()
     receipt["schema_version"] = 2
+    receipt["tools"] = {"lean": "Lean (version 4.36.0-test)", "lake": "Lake version 5.0.0-test"}
     receipt["source_pins"] = verify_source_pins(ROOT, ROOT / "formal/source_pins.json")
     smt = receipt["suites"]["smt"]
     smt["scripts"] = [
@@ -200,15 +226,43 @@ def _current_formal_receipt():
         ]}
         for name in ("verify_resize_cast.py", "verify_fft_angle.py", "verify_simd_equiv.py")
     ]
-    for name, proofs, controls in (("gaussian", GAUSSIAN_PROOFS, GAUSSIAN_CONTROLS),
-                                   ("mask", MASK_PROOFS, MASK_CONTROLS)):
+    checked_scripts = (
+        ("verify_gaussian_equiv.py", GAUSSIAN_PROOFS, GAUSSIAN_CONTROLS),
+        ("verify_mask_equiv.py", MASK_PROOFS, MASK_CONTROLS),
+        ("verify_parabolic_equiv.py", PARABOLIC_PROOFS, PARABOLIC_CONTROLS),
+        ("verify_eikonal_quad.py", EIKONAL_PROOFS, EIKONAL_CONTROLS),
+        ("verify_sgm_simd.py", SGM_PROOFS, SGM_CONTROLS),
+        ("verify_fast_simd.py", FAST_PROOFS, FAST_CONTROLS),
+        ("verify_lifting_53.py", LIFTING_PROOFS, LIFTING_CONTROLS),
+        ("verify_lie_small_la.py", LIE_SMALL_LA_PROOFS, LIE_SMALL_LA_CONTROLS),
+        ("verify_exact_predicates.py", EXACT_PRED_PROOFS, EXACT_PRED_CONTROLS),
+        ("verify_vulkan_dispatch.py", VULKAN_DISPATCH_PROOFS, VULKAN_DISPATCH_CONTROLS),
+        ("verify_mot_kalman.py", MOT_KALMAN_PROOFS, MOT_KALMAN_CONTROLS),
+        ("verify_polygon_clip.py", POLYGON_CLIP_PROOFS, POLYGON_CLIP_CONTROLS),
+    )
+    negative_total = 3
+    for script, proofs, controls in checked_scripts:
         checks = [{"name": n, "kind": "positive", "status": "PROVED", "detail": "proof"}
                   for n in sorted(proofs)]
         checks.extend({"name": n, "kind": "negative", "status": "CAUGHT", "detail": "counterexample"}
                       for n in sorted(controls))
-        smt["scripts"].append({"script": f"verify_{name}_equiv.py", "exit_code": 0, "passed": True, "checks": checks})
-    smt["caught_negative_controls"] = 3 + len(GAUSSIAN_CONTROLS) + len(MASK_CONTROLS)
+        smt["scripts"].append({"script": script, "exit_code": 0, "passed": True, "checks": checks})
+        negative_total += len(controls)
+    smt["caught_negative_controls"] = negative_total
     return receipt
+
+
+@pytest.mark.parametrize(("path", "invalid"), [
+    ("tools", _MISSING), ("tools", []), ("tools.lean", _MISSING), ("tools.lake", _MISSING),
+    ("tools.lean", None), ("tools.lake", None), ("tools.lean", 4), ("tools.lake", " "),
+    ("tools.lean", "available"), ("tools.lake", "error: no default toolchain configured"),
+    ("tools.lean", "Lake version 5.0.0 (Lean version 4.36.0)"),
+])
+def test_current_formal_requires_project_tool_versions(path, invalid):
+    receipt = _current_formal_receipt()
+    _change_field(receipt, path, invalid)
+    with pytest.raises(AssertionError, match="tools"):
+        vrr.validate_formal_receipt(receipt)
 
 
 def test_current_formal_requires_all_pinned_slices():
@@ -217,6 +271,30 @@ def test_current_formal_requires_all_pinned_slices():
     entries = receipt["source_pins"]["entries"]
     entries[-1] = entries[0]
     with pytest.raises(AssertionError, match="pin"):
+        vrr.validate_formal_receipt(receipt)
+
+
+@pytest.mark.parametrize("make_receipt", [_formal_receipt, _current_formal_receipt])
+def test_legacy_or_downgraded_formal_receipt_cannot_bypass_named_proofs(make_receipt):
+    receipt = make_receipt()
+    receipt["schema_version"] = 1
+    for script in receipt["suites"]["smt"]["scripts"]:
+        script.pop("checks", None)
+    with pytest.raises(AssertionError, match="schema_version"):
+        vrr.validate_formal_receipt(receipt)
+
+
+@pytest.mark.parametrize("witness", [
+    "eikonal.binary64.boundary_updates",
+    "lie.binary64.small_angle_samples",
+    "mot_kalman.binary64.mahalanobis_samples",
+    "polygon_clip.binary64.boundary_samples",
+])
+def test_real_proofs_and_caught_mutant_cannot_replace_compiled_witness(witness):
+    receipt = _current_formal_receipt()
+    for script in receipt["suites"]["smt"]["scripts"]:
+        script["checks"] = [row for row in script["checks"] if row["name"] != witness]
+    with pytest.raises(AssertionError, match="missing or invalid proofs"):
         vrr.validate_formal_receipt(receipt)
 
 
@@ -279,7 +357,7 @@ def test_kernelverify_rejects_invalid_evidence(path, invalid):
 
 
 @pytest.mark.parametrize(("flag", "make_receipt"), [
-    ("--formal-receipt", _formal_receipt), ("--kernelverify-receipt", _kernelverify_receipt),
+    ("--formal-receipt", _current_formal_receipt), ("--kernelverify-receipt", _kernelverify_receipt),
 ])
 def test_proof_receipt_cli(flag, make_receipt, tmp_path, capsys):
     path = tmp_path / "receipt.json"

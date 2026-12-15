@@ -1785,5 +1785,9 @@ void bind_api_measure(nb::module_ &m) {
                              "RansacModelProtocol",
                              "ransac"})
         names.append(name);
+    bind_usac_measure(sub, names);
+    bind_contours_measure(sub, names);
+    bind_topology_measure(sub, names);
+    bind_radiomics_measure(sub, names);
     sub.attr("__all__") = names;
 }

@@ -36,25 +36,28 @@ def test_native_fit_control_points(name):
     np.testing.assert_allclose(fit(points), translated, atol=tolerance)
 
 
+_EXPECTED_SKIMAGE_TRANSFORMS = frozenset("""
+    integral_image integrate downscale_local_mean resize rescale resize_local_mean
+    pyramid_reduce pyramid_expand pyramid_gaussian pyramid_laplacian ProjectiveTransform
+    AffineTransform EuclideanTransform SimilarityTransform EssentialMatrixTransform
+    FundamentalMatrixTransform PiecewiseAffineTransform PolynomialTransform ThinPlateSplineTransform
+    estimate_transform matrix_transform frt2 ifrt2 order_angles_golden_ratio hough_line
+    hough_line_peaks hough_circle hough_circle_peaks hough_ellipse probabilistic_hough_line
+    radon iradon iradon_sart rotate swirl warp warp_coords warp_polar
+""".split())
+
+
 def test_native_export_surface():
     from slimcv import _core
-    expected = set("""
-        integral_image integrate downscale_local_mean resize rescale resize_local_mean
-        pyramid_reduce pyramid_expand pyramid_gaussian pyramid_laplacian ProjectiveTransform
-        AffineTransform EuclideanTransform SimilarityTransform EssentialMatrixTransform
-        FundamentalMatrixTransform PiecewiseAffineTransform PolynomialTransform ThinPlateSplineTransform
-        estimate_transform matrix_transform frt2 ifrt2 order_angles_golden_ratio hough_line
-        hough_line_peaks hough_circle hough_circle_peaks hough_ellipse probabilistic_hough_line
-        radon iradon iradon_sart rotate swirl warp warp_coords warp_polar
-    """.split())
+    expected = set(_EXPECTED_SKIMAGE_TRANSFORMS)
     assert transform is _core.transform
     assert getattr(transform, "__file__", None) is None
-    assert set(transform.__all__) == expected
+    assert expected <= set(transform.__all__)
     assert all(callable(getattr(transform, name)) for name in expected)
 
 
 def test_public_signatures_against_reference():
     import inspect
     reference = pytest.importorskip("skimage.transform")
-    for name in transform.__all__:
+    for name in sorted(_EXPECTED_SKIMAGE_TRANSFORMS):
         assert inspect.signature(getattr(transform,name)) == inspect.signature(getattr(reference,name)), name

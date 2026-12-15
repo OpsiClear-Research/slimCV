@@ -1058,5 +1058,12 @@ NB_MODULE(_core, m) {
     bind_api_graph(m);
     bind_api_io(m);
     bind_api_future(m);
+    bind_api_fft(m);
+    bind_api_linalg(m);
+    bind_api_optimize(m);
+    bind_api_spatial(m);
+    bind_api_calib3d(m);
+    bind_api_tracking(m);
+    bind_api_vision3d(m);
     bind_pipeline(m);
 }

@@ -168,6 +168,150 @@
       "sha256": "5f5b761c738a4fd957f6c416da8d91598758408bf14005a1c2806fbb756a671b",
       "bytes": 333,
       "lean_module": "SlimCVProofs/DeviceBranches.lean"
+    },
+    {
+      "path": "src/distance_transform.cpp",
+      "start_marker": "/* SLIMCV_PIN_START: parabolic_envelope */",
+      "end_marker": "/* SLIMCV_PIN_END: parabolic_envelope */",
+      "sha256": "12a9b0db885ee0e70dc35dc83f88cad65b1a84797a6459295ba2e33c91b33178",
+      "bytes": 1909,
+      "lean_module": "SlimCVProofs/ParabolicEnvelope.lean"
+    },
+    {
+      "path": "src/maxflow.cpp",
+      "start_marker": "// FORMAL_PIN_START:MAXFLOW_GRAPH",
+      "end_marker": "// FORMAL_PIN_END:MAXFLOW_GRAPH",
+      "sha256": "663d908c9a0a35589730f08a2734b61cc86b891a39310df3d2c7791d506e3a45",
+      "bytes": 575,
+      "lean_module": "SlimCVProofs/MaxFlowGraph.lean"
+    },
+    {
+      "path": "src/maxflow.cpp",
+      "start_marker": "// FORMAL_PIN_START:MAXFLOW_AUGMENT",
+      "end_marker": "// FORMAL_PIN_END:MAXFLOW_AUGMENT",
+      "sha256": "8abf2d779219b8d8e0e0d84a146c906539f9da974a2057a38bb87cfbc3f884c3",
+      "bytes": 1964,
+      "lean_module": "SlimCVProofs/MaxFlowGraph.lean"
+    },
+    {
+      "path": "src/eikonal.cpp",
+      "start_marker": "// FORMAL_PIN_START:EIKONAL_QUAD",
+      "end_marker": "// FORMAL_PIN_END:EIKONAL_QUAD",
+      "sha256": "aae67a9b3690f8f8cbf89d0472ed47674f223ab24d559f12f7bfa1fd35c606f1",
+      "bytes": 2004,
+      "lean_module": "formal/smt/verify_eikonal_quad.py"
+    },
+    {
+      "path": "src/simd_stereo_avx2.cpp",
+      "start_marker": "// FORMAL_PIN_START:SGM_SIMD",
+      "end_marker": "// FORMAL_PIN_END:SGM_SIMD",
+      "sha256": "ede3c13d1d2ddfa9f24c0e88cc6829229f40d6ea64fca1925bf5231673f3c0d2",
+      "bytes": 2709,
+      "lean_module": "SlimCVProofs/SgmPathBounds.lean"
+    },
+    {
+      "path": "src/stereo_sgm.cpp",
+      "start_marker": "    const std::size_t d_pad = ((D + 15) / 16) * 16;",
+      "end_marker": "                     bwd_dx[dir], yr == height);\n            v_prev[di].swap(v_curr[di]);\n        }\n    }",
+      "sha256": "3d869e0ad3c28040bf264a19a6a5fa9243cde787a89fc66c5559f997b28b628e",
+      "bytes": 5008,
+      "lean_module": "SlimCVProofs/SgmPathBounds.lean"
+    },
+    {
+      "path": "src/simd_fast_avx2.cpp",
+      "start_marker": "// FORMAL_PIN_START:FAST_SIMD",
+      "end_marker": "// FORMAL_PIN_END:FAST_SIMD",
+      "sha256": "f69f6acffb7ed30f48a451b6017b39e41934ce1c0dd5d5c02743ad2302ee86b1",
+      "bytes": 2497,
+      "lean_module": "formal/smt/verify_fast_simd.py"
+    },
+    {
+      "path": "src/wavelets.cpp",
+      "start_marker": "// FORMAL_PIN_START:LIFTING_53",
+      "end_marker": "// FORMAL_PIN_END:LIFTING_53",
+      "sha256": "e0032b42ecf91a08644ea698b5019461c188fdc29637d2fea36739f2451bf6ef",
+      "bytes": 2007,
+      "lean_module": "formal/smt/verify_lifting_53.py"
+    },
+    {
+      "path": "src/lie.cpp",
+      "start_marker": "// FORMAL_PIN_START:LIE_SMALL_ANGLE",
+      "end_marker": "// FORMAL_PIN_END:LIE_SMALL_ANGLE",
+      "sha256": "304066e6231fb44ef9403b655bcd1199f61419d4ad0834dbc30020bd62010241",
+      "bytes": 5075,
+      "lean_module": "formal/smt/verify_lie_small_la.py"
+    },
+    {
+      "path": "src/usac.cpp",
+      "start_marker": "// FORMAL_PIN_START:USAC_SAMPLE",
+      "end_marker": "// FORMAL_PIN_END:USAC_SAMPLE",
+      "sha256": "53a5a76acaec63b3804e05cb4a8733fd3df4551fbe473316c73287ac24650e59",
+      "bytes": 3037,
+      "lean_module": "SlimCVProofs/UsacSampling.lean"
+    },
+    {
+      "path": "src/spatial_geometry.cpp",
+      "start_marker": "// FORMAL_PIN_START:EXACT_PREDICATES",
+      "end_marker": "// FORMAL_PIN_END:EXACT_PREDICATES",
+      "sha256": "efdf2bf35e83688ecadfdc265b423394e3783f8a29274798029d239f2b715baa",
+      "bytes": 52332,
+      "lean_module": "formal/smt/verify_exact_predicates.py"
+    },
+    {
+      "path": "src/vision3d_tsdf.cpp",
+      "start_marker": "// FORMAL_PIN_START:TSDF_VOXEL_INDEX",
+      "end_marker": "// FORMAL_PIN_END:TSDF_VOXEL_INDEX",
+      "sha256": "ef145a74ae8d5eac7ebfc9dff11ed0d58facff3a00c609bde35a5adb184f2019",
+      "bytes": 1526,
+      "lean_module": "SlimCVProofs/TsdfVoxelIndex.lean"
+    },
+    {
+      "path": "src/tomography_3d.cpp",
+      "start_marker": "// FORMAL_PIN_START:FDK_RAY_BOUNDS",
+      "end_marker": "// FORMAL_PIN_END:FDK_RAY_BOUNDS",
+      "sha256": "2fe674ed4795677fa4bc1917b85fdd8600390cccb96e2a33c82832c0249a9a70",
+      "bytes": 2419,
+      "lean_module": "SlimCVProofs/FdkRayBounds.lean"
+    },
+    {
+      "path": "src/pipeline_vulkan.cpp",
+      "start_marker": "// FORMAL_PIN_START:VULKAN_DISPATCH_BOUNDS",
+      "end_marker": "// FORMAL_PIN_END:VULKAN_DISPATCH_BOUNDS",
+      "sha256": "1feb889ddf80349c872567cee3952bdb4288b316d7c0a8360ae86a229c4a0670",
+      "bytes": 348,
+      "lean_module": "SlimCVProofs/VulkanDispatchBounds.lean"
+    },
+    {
+      "path": "src/tracking_mot.cpp",
+      "start_marker": "// FORMAL_PIN_START:MOT_KALMAN_PSD",
+      "end_marker": "// FORMAL_PIN_END:MOT_KALMAN_PSD",
+      "sha256": "08b34ffa0b4239b4c25d925f94c9ed301c6809e4fddfd7243342a73228729b9b",
+      "bytes": 1633,
+      "lean_module": "SlimCVProofs/MotKalmanBounds.lean"
+    },
+    {
+      "path": "src/vision3d_poisson.cpp",
+      "start_marker": "// FORMAL_PIN_START:POISSON_GRID_BOUNDS",
+      "end_marker": "// FORMAL_PIN_END:POISSON_GRID_BOUNDS",
+      "sha256": "29023731092c4bde4cf1b643ccfec81ffd07511bee7eb6f9066423be08841a2d",
+      "bytes": 855,
+      "lean_module": "SlimCVProofs/PoissonGridBounds.lean"
+    },
+    {
+      "path": "src/geom2d_ops.cpp",
+      "start_marker": "// FORMAL_PIN_START:POLYGON_CLIP_INVARIANTS",
+      "end_marker": "// FORMAL_PIN_END:POLYGON_CLIP_INVARIANTS",
+      "sha256": "18e91724e1caa36264393abb576066a2f5ceb9ebc32af71a4981e5b86a159d9b",
+      "bytes": 3055,
+      "lean_module": "formal/smt/verify_polygon_clip.py"
+    },
+    {
+      "path": "src/gpu_vulkan_kernels.cpp",
+      "start_marker": "// FORMAL_PIN_START:VULKAN_HOOK_DISPATCH",
+      "end_marker": "// FORMAL_PIN_END:VULKAN_HOOK_DISPATCH",
+      "sha256": "1c18aa6a59fd2cacbc3c8496160a1393d87fff36bb22b06d72369f49deaa89e6",
+      "bytes": 1217,
+      "lean_module": "SlimCVProofs/VulkanHookDispatch.lean"
     }
   ]
 }

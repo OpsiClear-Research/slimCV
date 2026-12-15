@@ -137,7 +137,14 @@ slimcv_add_consumer_test(
 )
 
 # Minimal consumer and spectral/corner native consumers.
-slimcv_add_consumer_test(TARGET consumer SOURCES main.cpp)
+slimcv_add_consumer_test(TARGET consumer SOURCES main.cpp UNDEBUG)
+slimcv_add_consumer_test(NAME gpu_dispatch UNDEBUG)
+foreach(_backend IN ITEMS CUDA VULKAN)
+    if(DEFINED SLIMCV_EXPECT_${_backend})
+        target_compile_definitions(gpu_dispatch_consumer PRIVATE
+            SLIMCV_EXPECT_${_backend}=$<BOOL:${SLIMCV_EXPECT_${_backend}}>)
+    endif()
+endforeach()
 foreach(_pipeline IN ITEMS
     gradient_nd image_nd rank_nd
     pipeline pipeline_image pipeline_nd pipeline_ir pipeline_compiler pipeline_tiles
@@ -145,6 +152,10 @@ foreach(_pipeline IN ITEMS
 )
     slimcv_add_consumer_test(NAME ${_pipeline} SOURCES ../test_${_pipeline}_native.cpp UNDEBUG FP_MODE STRICT)
 endforeach()
+if(TARGET CUDA::cuda_driver)
+    # This client also exercises the CUDA driver API directly.
+    target_link_libraries(pipeline_gpu_consumer PRIVATE CUDA::cuda_driver)
+endif()
 slimcv_add_consumer_test(
     NAME pipeline_resources
     SOURCES ../test_pipeline_resources_native.cpp
@@ -159,7 +170,7 @@ foreach(_spectral IN ITEMS
     gabor symmetric_eigen structure_tensor corner_response kitchen
     hessian shape_index hessian_det sato meijering frangi
 )
-    slimcv_add_consumer_test(NAME ${_spectral} SOURCES ../test_${_spectral}_native.cpp)
+    slimcv_add_consumer_test(NAME ${_spectral} SOURCES ../test_${_spectral}_native.cpp UNDEBUG)
 endforeach()
 
 # Exercise the installed public headers and static library for the newer core
@@ -181,6 +192,7 @@ foreach(_family IN ITEMS
     slimcv_add_consumer_test(
         NAME ${_family}
         SOURCES ../test_${_family}_native.cpp
+        UNDEBUG
         ARGS ${_family_test_args}
     )
 endforeach()
@@ -308,10 +320,11 @@ slimcv_add_consumer_test(
 slimcv_add_consumer_test(
     NAME structural_similarity
     FP_MODE STRICT_ROUNDING
+    UNDEBUG
     ARGS 0x1.88dacc0000000p-2 0x1.88dacb8cd48dbp-2
 )
 
-slimcv_add_consumer_test(NAME local_extrema)
+slimcv_add_consumer_test(NAME local_extrema UNDEBUG)
 
 set(_golden_deps)
 if(_slimcv_is_linux_x64)
@@ -335,7 +348,7 @@ slimcv_add_consumer_test(
 )
 
 foreach(_strict_only IN ITEMS pearson hausdorff ellipsoid_stats expand_labels)
-    slimcv_add_consumer_test(NAME ${_strict_only} FP_MODE STRICT_ROUNDING)
+    slimcv_add_consumer_test(NAME ${_strict_only} FP_MODE STRICT_ROUNDING UNDEBUG)
 endforeach()
 
 slimcv_add_consumer_test(NAME haar_like_feature_drawing FP_MODE STRICT_ROUNDING UNDEBUG)

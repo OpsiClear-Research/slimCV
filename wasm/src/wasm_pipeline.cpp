@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -267,9 +268,11 @@ pipe::CatalogGuard<Value> catalog_guard(pipe::InputRule rule, std::size_t count,
 class WasmPlan {
     pipe::Plan<Value> plan_;
     val unpack_;
+    std::vector<std::shared_ptr<AlignedByteBuffer>> aux_buffers_;
 
 public:
-    WasmPlan(pipe::Plan<Value> plan, val unpack) : plan_(std::move(plan)), unpack_(std::move(unpack)) {}
+    WasmPlan(pipe::Plan<Value> plan, val unpack, std::vector<std::shared_ptr<AlignedByteBuffer>> aux_buffers = {})
+        : plan_(std::move(plan)), unpack_(std::move(unpack)), aux_buffers_(std::move(aux_buffers)) {}
 
     val run(const val& inputs) const {
         return execute([&] {
@@ -330,6 +333,24 @@ class WasmPipeline {
     pipe::Pipeline<Value> graph_;
     std::vector<pipe::Node> nodes_;
     pipe::Signature<Value> signature_;
+    std::vector<std::shared_ptr<AlignedByteBuffer>> aux_buffers_;
+
+    const void* unpack_aux(const val& arr, pipe::DType& out_dtype) {
+        ImageMetadata meta;
+        const val bytes = invoke_js(unpack_, arr, meta.buffer(), false, false);
+        auto view = meta.view(false);
+        auto buf = std::make_shared<AlignedByteBuffer>();
+        if (!view.data) {
+            transfer(view, bytes, *buf);
+        } else {
+            const auto nbytes = pipe::ImageEngine::byte_size(view);
+            buf->resize(nbytes);
+            std::memcpy(buf->data(), view.data, nbytes);
+        }
+        out_dtype = view.dtype;
+        aux_buffers_.push_back(buf);
+        return buf->data();
+    }
 
     // A JS node is just a graph-checked index, not a separate Embind allocation.
     std::size_t store(pipe::Node node) {
@@ -403,13 +424,67 @@ public:
         else if (name == "clamp") op = pipe::Op::clamp;
         else if (name == "greater") op = pipe::Op::greater;
         else if (name == "invert") op = pipe::Op::invert;
+        else if (name == "box_filter") op = pipe::Op::box_filter;
+        else if (name == "iir_gaussian") op = pipe::Op::iir_gaussian;
+        else if (name == "parabolic_envelope") op = pipe::Op::parabolic_envelope;
+        else if (name == "integral") op = pipe::Op::integral;
         else throw std::invalid_argument("Unknown pipeline transform");
         const auto border = reflect ? Border::reflect : Border::nearest;
         const auto precision = fast ? pipe::GaussianPrecision::fast : pipe::GaussianPrecision::precise;
         return store(graph_.transform(nodes_.at(id), {op, parameter, border, truncate, precision}));
     }
 
-    WasmPlan compile(const val& outputs) const { return WasmPlan(graph_.compile(nodes(outputs)), unpack_); }
+    std::size_t box_filter(std::size_t id, double radius, bool reflect) {
+        const auto border = reflect ? Border::reflect : Border::nearest;
+        return store(graph_.transform(nodes_.at(id), {pipe::Op::box_filter, radius, border}));
+    }
+
+    std::size_t iir_gaussian(std::size_t id, double sigma, bool reflect) {
+        const auto border = reflect ? Border::reflect : Border::nearest;
+        return store(graph_.transform(nodes_.at(id), {pipe::Op::iir_gaussian, sigma, border}));
+    }
+
+    std::size_t remap(std::size_t id, val map_y, val map_x, int order, bool reflect, double cval) {
+        pipe::DType dt_y = pipe::DType::f64;
+        pipe::DType dt_x = pipe::DType::f64;
+        const void* ptr_y = unpack_aux(map_y, dt_y);
+        const void* ptr_x = unpack_aux(map_x, dt_x);
+        if (dt_y != dt_x) throw std::invalid_argument("remap coordinate maps must have matching dtypes");
+        const auto border = reflect ? Border::reflect : Border::nearest;
+        pipe::Transform t{pipe::Op::remap, 0.0, border, 4.0, pipe::GaussianPrecision::precise,
+                          pipe::BinaryOp::sub, ptr_y, ptr_x, dt_y, order, cval};
+        return store(graph_.transform(nodes_.at(id), t));
+    }
+
+    std::size_t parabolic_envelope(std::size_t id, double scale, bool lower) {
+        pipe::Transform t{pipe::Op::parabolic_envelope, scale, Border::nearest, 4.0,
+                          pipe::GaussianPrecision::precise, pipe::BinaryOp::sub,
+                          nullptr, nullptr, pipe::DType::f64, lower ? 1 : 0, 0.0};
+        return store(graph_.transform(nodes_.at(id), t));
+    }
+
+    std::size_t integral(std::size_t id) {
+        return store(graph_.transform(nodes_.at(id), {pipe::Op::integral}));
+    }
+
+    std::size_t binary_pointwise(std::size_t id, val other, const std::string& op) {
+        pipe::BinaryOp bop;
+        if (op == "sub") bop = pipe::BinaryOp::sub;
+        else if (op == "mul") bop = pipe::BinaryOp::mul;
+        else if (op == "div") bop = pipe::BinaryOp::div;
+        else if (op == "min") bop = pipe::BinaryOp::min;
+        else if (op == "max") bop = pipe::BinaryOp::max;
+        else throw std::invalid_argument("Unknown binary_pointwise operator");
+        pipe::DType aux_dt = pipe::DType::f64;
+        const void* ptr = unpack_aux(other, aux_dt);
+        pipe::Transform t{pipe::Op::binary_pointwise, 0.0, Border::nearest, 4.0,
+                          pipe::GaussianPrecision::precise, bop, ptr, nullptr, aux_dt, 1, 0.0};
+        return store(graph_.transform(nodes_.at(id), t));
+    }
+
+    WasmPlan compile(const val& outputs) const {
+        return WasmPlan(graph_.compile(nodes(outputs)), unpack_, aux_buffers_);
+    }
 };
 } // namespace
 } // namespace slimcv::wasm
@@ -433,5 +508,11 @@ EMSCRIPTEN_BINDINGS(slimcv_pipeline) {
         .function("catalog", &WasmPipeline::catalog)
         .function("variants", &WasmPipeline::variants)
         .function("transform", &WasmPipeline::transform)
+        .function("boxFilter", &WasmPipeline::box_filter)
+        .function("iirGaussian", &WasmPipeline::iir_gaussian)
+        .function("remap", &WasmPipeline::remap)
+        .function("parabolicEnvelope", &WasmPipeline::parabolic_envelope)
+        .function("integral", &WasmPipeline::integral)
+        .function("binaryPointwise", &WasmPipeline::binary_pointwise)
         .function("compile", &WasmPipeline::compile);
 }

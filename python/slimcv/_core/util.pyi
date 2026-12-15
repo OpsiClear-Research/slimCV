@@ -43,7 +43,13 @@ def slice_along_axes(image: object | None, slices: object | None, axes: object |
 
 def unique_rows(ar: object | None) -> numpy.ndarray: ...
 
-__all__: list = ['invert', 'img_as_float', 'img_as_float32', 'img_as_float64', 'img_as_ubyte', 'img_as_uint', 'img_as_int', 'img_as_bool', 'dtype_limits', 'view_as_blocks', 'view_as_windows', 'compare_images', 'crop', 'label_points', 'map_array', 'montage', 'random_noise', 'regular_grid', 'regular_seeds', 'slice_along_axes', 'unique_rows']
+def alpha_composite(dst: object | None, src: object | None) -> numpy.ndarray: ...
+
+def orient_2d(image: object | None, op: object | None) -> numpy.ndarray: ...
+
+def band_stats(image: object | None, mask: object | None = None, *, channel_axis: object | None = None) -> dict: ...
+
+__all__: list = ['invert', 'img_as_float', 'img_as_float32', 'img_as_float64', 'img_as_ubyte', 'img_as_uint', 'img_as_int', 'img_as_bool', 'dtype_limits', 'view_as_blocks', 'view_as_windows', 'compare_images', 'crop', 'label_points', 'map_array', 'montage', 'random_noise', 'regular_grid', 'regular_seeds', 'slice_along_axes', 'unique_rows', 'alpha_composite', 'orient_2d', 'band_stats']
 
 class FailedEstimationAccessError(AttributeError):
     pass

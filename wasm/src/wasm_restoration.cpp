@@ -1,5 +1,6 @@
 #include "wasm_ndarray.hpp"
 #include "execution.hpp"
+#include "restoration_wavelet_internal.hpp"
 #include "slimcv/denoise_bilateral.hpp"
 #include "slimcv/image.hpp"
 #include "slimcv/restoration_denoise.hpp"
@@ -9,6 +10,7 @@
 #include "slimcv/tv_bregman.hpp"
 #include "slimcv/tv_chambolle.hpp"
 #include "slimcv/tv_denoise.hpp"
+#include "slimcv/wavelets.hpp"
 
 #include <emscripten/bind.h>
 
@@ -229,6 +231,100 @@ WasmArray rolling_ball(
         std::memcpy(out.bytes.data(), res.bytes.data(), res.bytes.size());
     }
     return out;
+}
+
+template <class Integer>
+void store_truncated_int(Integer* dst, const double* src, std::size_t n) {
+    constexpr int digits = std::numeric_limits<Integer>::digits;
+    const double upper = std::ldexp(1.0, digits);
+    const double lower = std::is_signed_v<Integer> ? -upper : 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double t = std::trunc(src[i]);
+        if (!std::isfinite(src[i]) || t < lower || t >= upper) {
+            throw std::domain_error("rolling_ball integer result outside representable range");
+        }
+        dst[i] = static_cast<Integer>(t);
+    }
+}
+
+WasmArray pack_double_as_dtype(const std::vector<double>& vals, WasmDType dt, const std::vector<std::size_t>& shape) {
+    const std::size_t n = vals.size();
+    WasmArray out(dt, shape);
+    switch (dt) {
+        case WasmDType::Float64:
+            if (n) std::memcpy(out.mut_ptr<double>(), vals.data(), n * sizeof(double));
+            break;
+        case WasmDType::Float32: {
+            float* dst = out.mut_ptr<float>();
+            for (std::size_t i = 0; i < n; ++i) dst[i] = static_cast<float>(vals[i]);
+            break;
+        }
+        case WasmDType::Bool: {
+            std::uint8_t* dst = out.mut_ptr<std::uint8_t>();
+            for (std::size_t i = 0; i < n; ++i) dst[i] = vals[i] != 0.0 ? 1 : 0;
+            break;
+        }
+        case WasmDType::UInt8: store_truncated_int(out.mut_ptr<std::uint8_t>(), vals.data(), n); break;
+        case WasmDType::Int8: store_truncated_int(out.mut_ptr<std::int8_t>(), vals.data(), n); break;
+        case WasmDType::UInt16: store_truncated_int(out.mut_ptr<std::uint16_t>(), vals.data(), n); break;
+        case WasmDType::Int16: store_truncated_int(out.mut_ptr<std::int16_t>(), vals.data(), n); break;
+        case WasmDType::UInt32: store_truncated_int(out.mut_ptr<std::uint32_t>(), vals.data(), n); break;
+        case WasmDType::Int32: store_truncated_int(out.mut_ptr<std::int32_t>(), vals.data(), n); break;
+        case WasmDType::UInt64: store_truncated_int(out.mut_ptr<std::uint64_t>(), vals.data(), n); break;
+        case WasmDType::Int64: store_truncated_int(out.mut_ptr<std::int64_t>(), vals.data(), n); break;
+        default: throw std::invalid_argument("Unsupported dtype for rolling_ball");
+    }
+    return out;
+}
+
+WasmArray rolling_ball_parabolic(
+    std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_shape_js,
+    double radius, const std::vector<double>& sampling, bool light_background
+) {
+    const auto img = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_shape_js);
+    if (img.dtype == WasmDType::Complex64 || img.dtype == WasmDType::Complex128) {
+        throw std::invalid_argument("complex valued input is not supported");
+    }
+    if (img.shape.empty()) {
+        throw std::invalid_argument("rolling_ball_parabolic requires rank >= 1");
+    }
+    if (img.dtype == WasmDType::Float32) {
+        WasmArray out = WasmArray::create<float>(img.shape);
+        slimcv::rolling_ball_parabolic_into(
+            img.as_typed<float>(), out.mut_ptr<float>(),
+            img.shape, radius, sampling, light_background);
+        return out;
+    }
+    auto src = view_as_const<double>(img);
+    std::vector<double> bg(img.n);
+    slimcv::rolling_ball_parabolic_into(
+        src.data(), bg.data(), img.shape, radius, sampling, light_background);
+    return pack_double_as_dtype(bg, img.dtype, img.shape);
+}
+
+WasmArray rolling_ball_fast(
+    std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_shape_js,
+    double radius, int shrink_factor, bool light_background, bool nansafe, int workers
+) {
+    const auto img = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_shape_js);
+    if (img.dtype == WasmDType::Complex64 || img.dtype == WasmDType::Complex128) {
+        throw std::invalid_argument("complex valued input is not supported");
+    }
+    if (img.shape.empty()) {
+        throw std::invalid_argument("rolling_ball_fast requires rank >= 1");
+    }
+    if (img.dtype == WasmDType::Float32) {
+        WasmArray out = WasmArray::create<float>(img.shape);
+        slimcv::rolling_ball_fast_into(
+            img.as_typed<float>(), out.mut_ptr<float>(),
+            img.shape, radius, shrink_factor, light_background, nansafe, workers);
+        return out;
+    }
+    auto src = view_as_const<double>(img);
+    std::vector<double> bg(img.n);
+    slimcv::rolling_ball_fast_into(
+        src.data(), bg.data(), img.shape, radius, shrink_factor, light_background, nansafe, workers);
+    return pack_double_as_dtype(bg, img.dtype, img.shape);
 }
 
 template <class T>
@@ -1307,35 +1403,44 @@ WasmArray denoise_tv_chambolle(
 WasmArray denoise_wavelet(
     std::uintptr_t img_ptr, int img_dt, const std::vector<double>& img_shape_js,
     int spatial_rank, int filter_length, int levels,
-    double sigma, bool automatic_sigma, bool soft, bool bayes
+    double sigma, bool automatic_sigma, bool soft, bool bayes, bool convert_ycbcr, bool rescale_sigma
 ) {
     const auto view = WasmInputView::from_wasm_heap(img_ptr, img_dt, img_shape_js);
-    if (spatial_rank != 1 && spatial_rank != 2) {
+    const auto rank = static_cast<std::size_t>(spatial_rank);
+    if ((rank != 1 && rank != 2) || (view.shape.size() != rank && view.shape.size() != rank + 1)) {
         throw std::invalid_argument("denoise_wavelet supports 1D or 2D spatial axes");
     }
-    const std::size_t rows = spatial_rank == 2 ? view.shape[0] : 1;
-    const std::size_t cols = view.shape[static_cast<std::size_t>(spatial_rank - 1)];
-    const std::size_t channels = view.shape.size() == static_cast<std::size_t>(spatial_rank)
-        ? 1 : view.shape[static_cast<std::size_t>(spatial_rank)];
-
-    if (view.dtype == WasmDType::Float32) {
-        auto src = view_as_const<float>(view);
-        WasmArray out = WasmArray::create<float>(view.shape);
-        if (!slimcv::denoise_wavelet(src.data(), out.mut_ptr<float>(), rows, cols, channels,
-                                        spatial_rank == 2, filter_length, levels, sigma,
-                                        automatic_sigma, soft, bayes)) {
+    if (filter_length != 2 && filter_length != 4)
+        throw std::invalid_argument("unsupported wavelet filter length");
+    const std::size_t channels = view.shape.size() == rank ? 1 : view.shape.back();
+    const auto kind = filter_length == 4 ? WaveletKind::db2 : WaveletKind::haar;
+    const auto run = [&]<class T>(const T* src, bool clip, bool negative) {
+        auto out = WasmArray::create<T>(view.shape);
+        auto* dst = out.template mut_ptr<T>();
+        if (!slimcv::denoise_wavelet_nd(src, dst, {view.shape.data(), rank}, channels, kind, levels,
+                                        sigma, automatic_sigma, soft, bayes, convert_ycbcr, rescale_sigma)) {
             throw std::runtime_error("denoise_wavelet failed");
         }
+        if (clip) slimcv::detail::clip_integer_wavelet(dst, view.n, negative);
         return out;
+    };
+    if (view.dtype == WasmDType::Float32) return run(view.as_typed<float>(), false, false);
+    if (view.dtype == WasmDType::Float64) return run(view.as_typed<double>(), false, false);
+
+    // Keep the original range available until the explicit sigma is converted.
+    const auto [dtype_min, dtype_max] = real_dtype_bounds(view.dtype);
+    auto src = copy_cast_real<double>(view.ptr, view.n, view.dtype);
+    bool negative = false;
+    if (rescale_sigma && !automatic_sigma && !src.empty()) {
+        const auto [lo, hi] = std::minmax_element(src.begin(), src.end());
+        negative = *lo < 0;
+        sigma *= slimcv::detail::wavelet_sigma_scale(*lo, *hi, dtype_max);
+    } else if (dtype_min < 0) {
+        negative = std::any_of(src.begin(), src.end(), [](double x) { return x < 0; });
     }
-    auto src = view_as_const<double>(view);
-    WasmArray out = WasmArray::create<double>(view.shape);
-    if (!slimcv::denoise_wavelet(src.data(), out.mut_ptr<double>(), rows, cols, channels,
-                                    spatial_rank == 2, filter_length, levels, sigma,
-                                    automatic_sigma, soft, bayes)) {
-        throw std::runtime_error("denoise_wavelet failed");
-    }
-    return out;
+    const double scale = 1.0 / dtype_max;
+    for (double& x : src) x = std::clamp(x * scale, -1.0, 1.0);
+    return run(src.data(), true, negative);
 }
 
 std::vector<double> estimate_sigma(
@@ -1719,6 +1824,8 @@ EMSCRIPTEN_BINDINGS(slimcv_restoration) {
     function("restoration_ball_kernel", &ball_kernel);
     function("restoration_ellipsoid_kernel", &ellipsoid_kernel);
     function("restoration_rolling_ball", &rolling_ball);
+    function("restoration_rolling_ball_parabolic", &rolling_ball_parabolic);
+    function("restoration_rolling_ball_fast", &rolling_ball_fast);
     function("restoration_denoise_bilateral", &denoise_bilateral);
     function("restoration_denoise_nl_means", &denoise_nl_means);
     function("restoration_denoise_tv_bregman", &denoise_tv_bregman);

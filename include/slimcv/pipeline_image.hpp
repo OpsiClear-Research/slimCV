@@ -12,23 +12,30 @@ namespace slimcv::pipeline {
 
 enum class Op {
     rgb2gray, gaussian, sobel, greater, invert, prewitt, scharr,
-    cast_f32, cast_f64, scale, add, clamp
+    cast_f32, cast_f64, scale, add, clamp,
+    box_filter, iir_gaussian, remap, parabolic_envelope, integral, binary_pointwise
 };
 enum class GaussianPrecision { precise, fast };
+enum class BinaryOp { sub, mul, div, min, max };
+enum class DType { u8, f32, f64, boolean };
 struct Transform {
     Op op;
-    double parameter = 0; // Gaussian sigma, strict comparison threshold, scale factor or addend
+    double parameter = 0; // Gaussian sigma, box radius, parabolic scale, strict comparison threshold, scale factor or addend
     Border border = Border::nearest;
     double truncate = 4;
     GaussianPrecision precision = GaussianPrecision::precise;
+    BinaryOp binary_op = BinaryOp::sub;
+    const void* aux_a = nullptr;
+    const void* aux_b = nullptr;
+    DType aux_dtype = DType::f64;
+    int aux_order = 1;
+    double aux_cval = 0.0;
 
     constexpr bool valid_precision() const noexcept {
         return precision == GaussianPrecision::precise ||
                (op == Op::gaussian && precision == GaussianPrecision::fast);
     }
 };
-
-enum class DType { u8, f32, f64, boolean };
 // Nonempty, naturally aligned, contiguous spatial axes with optional
 // interleaved RGB. Booleans occupy one byte each. The caller owns the buffer.
 // Five-field aggregate initialization describes a 2D image as before.

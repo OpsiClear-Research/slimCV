@@ -2,10 +2,10 @@
 // orb_descriptor_positions.txt (BSD-3-Clause; third_party/scikit-image-LICENSE.txt).
 #include "slimcv/orb.hpp"
 #include "slimcv/gaussian_nd.hpp"
-#include "slimcv/structure_tensor.hpp"
 #include "execution.hpp"
 #include "resample_detail.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -415,68 +415,134 @@ T orientation_at(const T* center, Index cols) {
 }
 
 template<class T>
+double harris_response_at(const T* image, Index cols, Index row, Index col,
+                          T harris_k, const std::array<double, 9>& w) {
+    // Surviving FAST peaks obey 16 <= row <= rows - 16 and 16 <= col <= cols - 16,
+    // so the 11x11 Sobel+Gaussian neighborhood is strictly interior.
+    T v[9][11];
+    for (int dr = -4; dr <= 4; ++dr) {
+        const T* prev_row = image + (row + dr - 1) * cols + col;
+        const T* next_row = image + (row + dr + 1) * cols + col;
+        T* out = v[dr + 4];
+        for (int dc = -5; dc <= 5; ++dc) {
+            out[dc + 5] = T(double(next_row[dc]) - double(prev_row[dc]));
+        }
+    }
+    T h[11][9];
+    for (int dr = -5; dr <= 5; ++dr) {
+        const T* cur_row = image + (row + dr) * cols + col;
+        T* out = h[dr + 5];
+        for (int dc = -4; dc <= 4; ++dc) {
+            out[dc + 4] = T(double(cur_row[dc + 1]) - double(cur_row[dc - 1]));
+        }
+    }
+    T prr[9][9], prc[9][9], pcc[9][9];
+    for (int yr = 0; yr < 9; ++yr) {
+        for (int xc = 0; xc < 9; ++xc) {
+            const T dr_val = T(2.0 * double(v[yr][xc + 1]) + (double(v[yr][xc]) + double(v[yr][xc + 2])));
+            const T dc_val = T(2.0 * double(h[yr + 1][xc]) + (double(h[yr][xc]) + double(h[yr + 2][xc])));
+            prr[yr][xc] = T(dr_val * dr_val);
+            prc[yr][xc] = T(dr_val * dc_val);
+            pcc[yr][xc] = T(dc_val * dc_val);
+        }
+    }
+    const auto smooth9_col = [&](const T (&plane)[9][9], int xc) -> T {
+        const double sum = double(plane[4][xc]) * w[4]
+            + (double(plane[0][xc]) + double(plane[8][xc])) * w[0]
+            + (double(plane[1][xc]) + double(plane[7][xc])) * w[1]
+            + (double(plane[2][xc]) + double(plane[6][xc])) * w[2]
+            + (double(plane[3][xc]) + double(plane[5][xc])) * w[3];
+        return T(sum);
+    };
+    T row_rr[9], row_rc[9], row_cc[9];
+    for (int xc = 0; xc < 9; ++xc) {
+        row_rr[xc] = smooth9_col(prr, xc);
+        row_rc[xc] = smooth9_col(prc, xc);
+        row_cc[xc] = smooth9_col(pcc, xc);
+    }
+    const auto smooth9_row = [&](const T (&arr)[9]) -> T {
+        const double sum = double(arr[4]) * w[4]
+            + (double(arr[0]) + double(arr[8])) * w[0]
+            + (double(arr[1]) + double(arr[7])) * w[1]
+            + (double(arr[2]) + double(arr[6])) * w[2]
+            + (double(arr[3]) + double(arr[5])) * w[3];
+        return T(sum);
+    };
+    const T rr = smooth9_row(row_rr);
+    const T rc = smooth9_row(row_rc);
+    const T cc = smooth9_row(row_cc);
+    const T determinant = rr * cc - rc * rc;
+    const T trace = rr + cc;
+    return double(determinant - harris_k * (trace * trace));
+}
+
+template<class T>
 OrbOctave detect(const T* image, Index rows, Index cols, int fast_n,
                  double threshold, double k, const std::array<double, 9>& weights, bool orient) {
     if (rows < 7 || cols < 7) return {};
     const auto count = std::size_t(rows * cols);
-    std::vector<T> score(count);
-    std::array<Index, 16> offsets;
-    for (std::size_t i = 0; i < offsets.size(); ++i)
-        offsets[i] = ring[i].row * cols + ring[i].col;
-
-    detail::partition(std::size_t(rows - 6), detail::active_workers(count),
-        [&](auto begin, auto end, auto) {
-            const T fast_threshold = T(threshold);
-            for (Index row = Index(begin) + 3; row < Index(end) + 3; ++row) {
-                const T* image_row = image + row * cols;
-                T* score_row = score.data() + row * cols;
-                for (Index col = 3; col < cols - 3; ++col)
-                    score_row[col] = fast_score(image_row + col, offsets, fast_n, fast_threshold);
-            }
-        });
-
     OrbOctave result{};
-    std::vector<std::uint8_t> selected(2 * std::size_t(cols));
-    auto* previous_selected = selected.data();
-    auto* current_selected = previous_selected + cols;
-    for (Index row = 3; row < rows - 3; ++row) {
-        const T* current_score = score.data() + row * cols;
-        const T* previous_score = current_score - cols;
-        const T* next_score = current_score + cols;
-        for (Index col = 3; col < cols - 3; ++col) {
-            current_selected[col] = 0;
-            const T value = current_score[col];
-            if (value <= 0 || previous_selected[col - 1] || previous_selected[col]
-                    || previous_selected[col + 1] || current_selected[col - 1])
-                continue;
-            if (value < previous_score[col - 1] || value < previous_score[col]
-                    || value < previous_score[col + 1] || value < current_score[col - 1]
-                    || value < current_score[col + 1] || value < next_score[col - 1]
-                    || value < next_score[col] || value < next_score[col + 1])
-                continue;
-            // Adjacent local maxima necessarily tie. Visit ties in the
-            // reference's row-major order before filtering the 16px border.
-            result.had_fast_peaks = true;
-            current_selected[col] = 1;
-            if (in_bounds(double(row), double(col), rows, cols, 16))
-                result.points.push_back({row, col, 0, double(value)});
+    {
+        std::vector<T> score(count);
+        std::array<Index, 16> offsets;
+        for (std::size_t i = 0; i < offsets.size(); ++i)
+            offsets[i] = ring[i].row * cols + ring[i].col;
+
+        detail::partition(std::size_t(rows - 6), detail::active_workers(count),
+            [&](auto begin, auto end, auto) {
+                const T fast_threshold = T(threshold);
+                for (Index row = Index(begin) + 3; row < Index(end) + 3; ++row) {
+                    const T* image_row = image + row * cols;
+                    T* score_row = score.data() + row * cols;
+                    for (Index col = 3; col < cols - 3; ++col)
+                        score_row[col] = fast_score(image_row + col, offsets, fast_n, fast_threshold);
+                }
+            });
+
+        std::vector<std::uint8_t> selected(2 * std::size_t(cols));
+        auto* previous_selected = selected.data();
+        auto* current_selected = previous_selected + cols;
+        for (Index row = 3; row < rows - 3; ++row) {
+            const T* current_score = score.data() + row * cols;
+            const T* previous_score = current_score - cols;
+            const T* next_score = current_score + cols;
+            for (Index col = 3; col < cols - 3; ++col) {
+                current_selected[col] = 0;
+                const T value = current_score[col];
+                if (value <= 0 || previous_selected[col - 1] || previous_selected[col]
+                        || previous_selected[col + 1] || current_selected[col - 1])
+                    continue;
+                if (value < previous_score[col - 1] || value < previous_score[col]
+                        || value < previous_score[col + 1] || value < current_score[col - 1]
+                        || value < current_score[col + 1] || value < next_score[col - 1]
+                        || value < next_score[col] || value < next_score[col + 1])
+                    continue;
+                // Adjacent local maxima necessarily tie. Visit ties in the
+                // reference's row-major order before filtering the 16px border.
+                result.had_fast_peaks = true;
+                current_selected[col] = 1;
+                if (in_bounds(double(row), double(col), rows, cols, 16))
+                    result.points.push_back({row, col, 0, double(value)});
+            }
+            std::swap(previous_selected, current_selected);
         }
-        std::swap(previous_selected, current_selected);
     }
 
     if (result.points.empty()) return result;
 
-    const std::vector<double> coefficients(weights.begin(), weights.end());
-    const auto border = GaussianBorder::constant;
-    const std::vector<GaussianPass> passes{{0, coefficients, border}, {1, coefficients, border}};
-    // The FAST peaks already carry their scores, so reuse the score image for rr.
-    std::vector<T> fields(2 * count);
-    T* rr_field = score.data();
-    T* rc_field = fields.data();
-    T* cc_field = rc_field + count;
-    void* outputs[] = {rr_field, rc_field, cc_field};
-    if (!structure_tensor_into(image, pixel_type<T>, outputs,
-                               {std::size_t(rows), std::size_t(cols)}, passes, {border, border}))
+    const double bound = std::sqrt(double(std::numeric_limits<T>::max())) / 64.0;
+    std::atomic<bool> in_range{true};
+    detail::partition(count, detail::active_workers(count),
+        [&](auto begin, auto end, auto) {
+            for (auto i = begin; i < end; ++i) {
+                const double val = double(image[i]);
+                if (!std::isfinite(val) || std::abs(val) > bound) {
+                    in_range.store(false, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
+    if (!in_range.load(std::memory_order_relaxed))
         throw std::invalid_argument("ORB input exceeded its numerical range");
 
     std::sort(result.points.begin(), result.points.end(), [](const auto& a, const auto& b) {
@@ -484,17 +550,15 @@ OrbOctave detect(const T* image, Index rows, Index cols, int fast_n,
         if (a.row != b.row) return a.row < b.row;
         return a.col < b.col;
     });
-    detail::partition(result.points.size(), detail::active_workers(count),
+    const std::size_t work = std::max(count, result.points.size() * 256);
+    detail::partition(result.points.size(), detail::active_workers(work),
         [&](auto begin, auto end, auto) {
             const T harris_k = T(k);
             for (auto i = begin; i < end; ++i) {
                 auto& point = result.points[i];
                 const Index at = point.row * cols + point.col;
                 if (orient) point.orientation = double(orientation_at(image + at, cols));
-                const T rr = rr_field[at], rc = rc_field[at], cc = cc_field[at];
-                const T determinant = rr * cc - rc * rc;
-                const T trace = rr + cc;
-                point.response = double(determinant - harris_k * (trace * trace));
+                point.response = harris_response_at(image, cols, point.row, point.col, harris_k, weights);
             }
         });
     return result;

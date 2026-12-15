@@ -332,7 +332,7 @@ object match_template(object image, object pattern, bool pad, std::string mode, 
         if (!fast.is_none())
             return fast;
     }
-    if ((a.ndim() == 1 || a.ndim() == 4) && mode != "empty" &&
+    if ((a.ndim() != 2 || mode != "constant") && mode != "empty" &&
         (mode != "constant" || PyLong_CheckExact(constant.ptr()) || PyFloat_CheckExact(constant.ptr()) ||
          PyBool_Check(constant.ptr()) || PyArray_IsScalar(constant.ptr(), Floating) ||
          PyArray_IsScalar(constant.ptr(), Integer))) {
@@ -401,6 +401,138 @@ object match_template(object image, object pattern, bool pad, std::string mode, 
     auto result = n.attr("zeros_like")(numerator, "dtype"_a = dt);
     result[mask] = numerator[mask] / denom[mask];
     return result[nb::tuple(slices)];
+}
+
+object match_template_metric(object image, object pattern, std::string metric, object mask_obj,
+                             bool pad, std::string mode, object constant) {
+    static constexpr const char *metrics[]{"sqdiff", "sqdiff_normed", "ccorr", "ccorr_normed",
+                                           "ccoeff", "ccoeff_normed"};
+    if (std::find(std::begin(metrics), std::end(metrics), metric) == std::end(metrics))
+        throw nb::value_error("Unsupported template matching metric.");
+    if (mask_obj.is_none() && metric == "ccoeff_normed")
+        return match_template(image, pattern, pad, mode, constant);
+
+    auto a = prepare(image, nb::none(), false), b = packed(pattern);
+    if (a.ndim() < 1 || a.ndim() > 4)
+        throw nb::value_error("The parameter `image` must have 1 to 4 dimensions");
+    if (a.ndim() != b.ndim())
+        throw nb::value_error("Image and template must have the same dimensionality.");
+    if (!a.size() || !b.size())
+        throw nb::value_error("Image and template must not be empty.");
+    for (int i = 0; i < a.ndim(); ++i)
+        if (b.shape(i) > a.shape(i))
+            throw nb::value_error("Image must be larger than template.");
+
+    auto n = np();
+    auto dt = a.dtype().num() == NPY_FLOAT ? "float32" : "float64";
+    object w;
+    if (mask_obj.is_none()) {
+        w = n.attr("ones_like")(b, "dtype"_a = dt);
+    } else {
+        auto m = packed(mask_obj);
+        if (!sb::shapes_equal(b, m))
+            throw nb::value_error("Template and mask must have the same shape.");
+        auto mf = m.attr("astype")(dt, "copy"_a = false);
+        w = mf * mf;
+    }
+    auto tmpl = b.attr("astype")(dt, "copy"_a = false);
+    auto input = a.attr("astype")(dt, "copy"_a = false);
+
+    list padding, slices, valid, reverse_axes;
+    std::vector<int> dims, fft_axes;
+    for (int i = 0; i < a.ndim(); ++i) {
+        int k = int(b.shape(i));
+        padding.append(nb::make_tuple(k, k));
+        int start = pad ? (k - 1) / 2 : k - 1;
+        slices.append(span(start, start + a.shape(i) - (pad ? 0 : k - 1), 1));
+        valid.append(span(k, a.shape(i) + 2 * k - 1, 1));
+        reverse_axes.append(reverse());
+        int len = int(a.shape(i)) + 3 * k - 1;
+        for (;; ++len) {
+            int x = len;
+            for (int factor : {2, 3, 5})
+                while (x > 1 && x % factor == 0)
+                    x /= factor;
+            if (x <= 1)
+                break;
+        }
+        dims.push_back(len);
+        fft_axes.push_back(i);
+    }
+    if (pad) {
+        input = mode == "constant" ? n.attr("pad")(input, padding, mode, "constant_values"_a = constant)
+                                   : n.attr("pad")(input, padding, mode);
+    } else {
+        input = n.attr("pad")(input, padding, "constant");
+    }
+
+    auto spectrum = [&](object x) -> object {
+        object space = n.attr("zeros")(dims, dt);
+        list roi;
+        for (auto length : x.attr("shape"))
+            roi.append(nb::slice(0, nb::cast<int>(length), 1));
+        space[nb::tuple(roi)] = x;
+        return core().attr("fft_r2c")(space, fft_axes, sb::current_workers());
+    };
+    auto correlate_fft = [&](object field_spec, object kernel) -> object {
+        object rev = kernel[nb::tuple(reverse_axes)];
+        object prod = field_spec * spectrum(rev);
+        object res = core().attr("fft_c2r")(prod, dims, fft_axes, sb::current_workers());
+        return res[nb::tuple(valid)];
+    };
+
+    auto spec_i = spectrum(input);
+    auto eps = n.attr("finfo")(dt).attr("eps");
+    object out;
+    if (metric == "ccoeff" || metric == "ccoeff_normed") {
+        double w_sum = real(w.attr("sum")());
+        if (w_sum <= 0.) {
+            list out_shape;
+            for (int i = 0; i < a.ndim(); ++i)
+                out_shape.append(pad ? a.shape(i) : a.shape(i) - b.shape(i) + 1);
+            return n.attr("zeros")(nb::tuple(out_shape), "dtype"_a = dt);
+        }
+        auto t_mean = (w * tmpl).attr("sum")() / nb::float_(w_sum);
+        auto t_centered = tmpl - t_mean;
+        auto w_t_centered = w * t_centered;
+        auto num = correlate_fft(spec_i, w_t_centered);
+        if (metric == "ccoeff") {
+            out = num;
+        } else {
+            auto s_wi = correlate_fft(spec_i, w);
+            auto s_wi2 = correlate_fft(spectrum(input * input), w);
+            auto var_i = n.attr("maximum")(s_wi2 - s_wi * s_wi / nb::float_(w_sum), 0);
+            auto var_t = (w * t_centered * t_centered).attr("sum")();
+            auto denom = n.attr("sqrt")(var_i * var_t);
+            auto valid_mask = n.attr("greater")(denom, eps);
+            out = n.attr("zeros_like")(num, "dtype"_a = dt);
+            out[valid_mask] = num[valid_mask] / denom[valid_mask];
+        }
+    } else {
+        auto wt = w * tmpl;
+        auto s_wti = correlate_fft(spec_i, wt);
+        auto s_wt2 = (w * tmpl * tmpl).attr("sum")();
+        if (metric == "ccorr") {
+            out = s_wti;
+        } else {
+            auto s_wi2 = correlate_fft(spectrum(input * input), w);
+            if (metric == "sqdiff") {
+                out = n.attr("maximum")(s_wi2 - nb::float_(2.) * s_wti + s_wt2, 0);
+            } else if (metric == "sqdiff_normed") {
+                auto num = n.attr("maximum")(s_wi2 - nb::float_(2.) * s_wti + s_wt2, 0);
+                auto denom = n.attr("sqrt")(n.attr("maximum")(s_wi2, 0) * s_wt2);
+                auto valid_mask = n.attr("greater")(denom, eps);
+                out = n.attr("zeros_like")(num, "dtype"_a = dt);
+                out[valid_mask] = num[valid_mask] / denom[valid_mask];
+            } else { // ccorr_normed
+                auto denom = n.attr("sqrt")(n.attr("maximum")(s_wi2, 0) * s_wt2);
+                auto valid_mask = n.attr("greater")(denom, eps);
+                out = n.attr("zeros_like")(s_wti, "dtype"_a = dt);
+                out[valid_mask] = s_wti[valid_mask] / denom[valid_mask];
+            }
+        }
+    }
+    return out[nb::tuple(slices)];
 }
 object basic(object im, bool intensity, bool edges, bool texture, double lo, double hi, object count, object,
              object channel) {
@@ -673,6 +805,9 @@ void bind_descriptors(nb::module_ &f) {
           "orientations"_a = 8, "normalization"_a = "l1", "sigmas"_a = none, "ring_radii"_a = none,
           "visualize"_a = false);
     f.def("match_template", &match_template, "image"_a, "template"_a, "pad_input"_a = false,
+          "mode"_a = "constant", "constant_values"_a = 0);
+    f.def("match_template_metric", &match_template_metric, "image"_a, "template"_a,
+          "metric"_a = "ccoeff_normed", "mask"_a = none, "pad_input"_a = false,
           "mode"_a = "constant", "constant_values"_a = 0);
     f.def("multiscale_basic_features", &basic, "image"_a, "intensity"_a = true, "edges"_a = true,
           "texture"_a = true, "sigma_min"_a = .5, "sigma_max"_a = 16, "num_sigma"_a = none,

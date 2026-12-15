@@ -260,6 +260,7 @@ _INT_OPS = {"add": operator.add, "sub": operator.sub, "mul": operator.mul,
 _ICMP = {"eq": operator.eq, "ne": operator.ne, "slt": operator.lt, "sle": operator.le,
          "sgt": operator.gt, "sge": operator.ge, "ult": z3.ULT, "ule": z3.ULE,
          "ugt": z3.UGT, "uge": z3.UGE}
+_FP_OPS = {"fadd": z3.fpAdd, "fsub": z3.fpSub, "fmul": z3.fpMul}
 _FCMP = {"eq": z3.fpEQ, "lt": z3.fpLT, "le": z3.fpLEQ, "gt": z3.fpGT,
          "ge": z3.fpGEQ, "ne": lambda a, b: z3.Not(z3.fpEQ(a, b))}
 
@@ -355,6 +356,15 @@ def bitcast(source, target):
 
 def intrinsic(name, result_type, args):
     """Scalar or lane-wise semantics of generic and x86 AVX2 intrinsics."""
+    if name.startswith("llvm.fabs."):
+        width = result_type.width
+        prefix = "" if result_type.count == 1 else f"v{result_type.count}"
+        if (result_type.atom not in ("float", "double") or name != f"llvm.fabs.{prefix}f{width}"
+                or len(args) != 1 or args[0].ty != result_type):
+            raise IRError(f"malformed intrinsic {name}")
+        # Bitwise sign clearing preserves signed-zero and NaN payload semantics.
+        mask = bv((1 << (width - 1)) - 1, width)
+        return Value(result_type, tuple(x & mask for x in args[0].lanes), args[0].valid)
     if name.startswith("llvm.x86.avx2."):
         tag = name.removeprefix("llvm.x86.avx2.")
         if tag == "pblendvb":
@@ -437,7 +447,7 @@ def instruction(text, env):
             words.append(result)
             valid.append(z3.And(ok, guard))
         return Value(target, tuple(words), tuple(valid)), True
-    if op in ("icmp", "fcmp") or op in _INT_OPS or op in ("fadd", "fsub"):
+    if op in ("icmp", "fcmp") or op in _INT_OPS or op in _FP_OPS:
         if op in ("icmp", "fcmp"):
             pred, rest = rest.split(None, 1)
         first, second = operands(rest)
@@ -459,8 +469,7 @@ def instruction(text, env):
             elif op == "fcmp":
                 word = truth_bit(fcmp(pred, x, y))
             else:
-                calc = z3.fpAdd if op == "fadd" else z3.fpSub
-                word = fp_bits(calc(z3.RNE(), fp(x), fp(y)))
+                word = fp_bits(_FP_OPS[op](z3.RNE(), fp(x), fp(y)))
             words.append(word)
             valid.append(z3.And(x_ok, y_ok, guard))
         return Value(target, tuple(words), tuple(valid)), z3.And(*safety)

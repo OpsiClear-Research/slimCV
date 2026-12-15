@@ -951,5 +951,6 @@ void bind_api_util(nb::module_& m) {
                       "label_points", "map_array", "montage", "random_noise", "regular_grid", "regular_seeds",
                       "slice_along_axes", "unique_rows"})
         names.append(name);
+    bind_exposed_util(sub, names);
     sub.attr("__all__") = names;
 }

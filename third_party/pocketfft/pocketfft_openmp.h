@@ -2642,6 +2642,12 @@ template<typename T0> class pocketfft_c
     template<typename T> POCKETFFT_NOINLINE void exec(cmplx<T> c[], T0 fct, bool fwd, cmplx<T> work[]) const
       { packplan ? packplan->exec(c,fct,fwd,work) : blueplan->exec(c,fct,fwd,work); }
 
+    template<typename T> void exec(cmplx<T> c[], T0 fct, bool fwd) const
+      {
+      arr<cmplx<T>> work(scratch_size());
+      exec(c,fct,fwd,work.data());
+      }
+
     size_t length() const { return len; }
   };
 

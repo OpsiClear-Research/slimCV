@@ -18,6 +18,9 @@
 namespace slimcv::simd {
 std::size_t zoom_grid_sample_typed(const void*,void*,const detail::ZoomPlan&,
                                   std::size_t,std::size_t,PixelType,PixelType,std::ptrdiff_t*);
+void zoom_separable_slice(const double* const*,const double*,int,double*,float*,std::size_t,double);
+void zoom_separable_rows4(const double*,std::size_t,const std::ptrdiff_t*,const double*,int,
+                          std::size_t,double*,float*,double);
 }
 #endif
 
@@ -279,6 +282,155 @@ template<class Input,class Output,bool Boolean=false> void sample_into(const Inp
         }
     });
 }
+struct AxisTable {
+    std::vector<std::ptrdiff_t> indices;
+    std::vector<double> weights;
+};
+
+AxisTable build_axis_table(std::size_t src_len,std::size_t dst_len,std::size_t padding,
+                           int order,GaussianBorder border) {
+    AxisTable table;
+    table.indices.resize(dst_len*6);
+    table.weights.resize(dst_len*6);
+    const auto taps=std::size_t(order+1);
+    const double scale=double(src_len-2*padding)/double(dst_len);
+    for(std::size_t i=0;i<dst_len;++i) {
+        double coordinate=(double(i)+.5)*scale-.5+double(padding);
+        if(border!=GaussianBorder::constant && border!=GaussianBorder::nearest)
+            coordinate=map_coordinate(coordinate,std::ptrdiff_t(src_len),border);
+        const auto w=spline_weights(coordinate,order);
+        std::copy_n(w.data(),6,table.weights.data()+i*6);
+        const auto start=std::ptrdiff_t(std::floor(coordinate+(order&1 ? 0. : .5)))-order/2;
+        for(std::size_t tap=0;tap<taps;++tap) {
+            auto index=start+std::ptrdiff_t(tap);
+            if(border==GaussianBorder::constant && (index<0 || std::size_t(index)>=src_len))
+                table.indices[i*6+tap]=-1;
+            else
+                table.indices[i*6+tap]=std::ptrdiff_t(map_coordinate(double(index),std::ptrdiff_t(src_len),border));
+        }
+    }
+    return table;
+}
+
+template<class DstType>
+void resample_axis(const double* src,DstType* dst,std::size_t outer,std::size_t src_len,
+                   std::size_t dst_len,std::size_t inner,const AxisTable& table,
+                   int taps,double cval,[[maybe_unused]] bool allow_simd) {
+    const auto total_work=outer*dst_len*inner*std::size_t(taps);
+    const int workers=active_workers(total_work);
+#ifdef SLIMCV_AVX2
+    const bool vectorized=allow_simd && has_avx2();
+#endif
+    if(inner==1) {
+        partition(outer,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+            auto o=begin;
+#ifdef SLIMCV_AVX2
+            if(vectorized) {
+                for(;o+4<=end;o+=4) {
+                    if constexpr(std::is_same_v<DstType,double>)
+                        simd::zoom_separable_rows4(src+o*src_len,src_len,table.indices.data(),
+                            table.weights.data(),taps,dst_len,dst+o*dst_len,nullptr,cval);
+                    else
+                        simd::zoom_separable_rows4(src+o*src_len,src_len,table.indices.data(),
+                            table.weights.data(),taps,dst_len,nullptr,dst+o*dst_len,cval);
+                }
+            }
+#endif
+            for(;o<end;++o) {
+                const double* srow=src+o*src_len;
+                DstType* drow=dst+o*dst_len;
+                for(std::size_t i=0;i<dst_len;++i) {
+                    const auto* idx=table.indices.data()+i*6;
+                    const auto* w=table.weights.data()+i*6;
+                    double total=0.;
+                    for(int t=0;t<taps;++t) {
+                        const auto k=idx[t];
+                        total+=(k<0 ? cval : srow[k])*w[t];
+                    }
+                    drow[i]=static_cast<DstType>(total);
+                }
+            }
+        });
+        return;
+    }
+    const auto slices_count=outer*dst_len;
+    partition(slices_count,workers,[&](std::size_t begin,std::size_t end,std::size_t) {
+        for(auto work_idx=begin;work_idx<end;++work_idx) {
+            const auto o=work_idx/dst_len,i=work_idx%dst_len;
+            const auto* idx=table.indices.data()+i*6;
+            const auto* w=table.weights.data()+i*6;
+            const double* slices[6]{};
+            for(int t=0;t<taps;++t)
+                slices[t]=idx[t]<0 ? nullptr : src+(o*src_len+std::size_t(idx[t]))*inner;
+            DstType* dst_slice=dst+work_idx*inner;
+#ifdef SLIMCV_AVX2
+            if(vectorized && inner>=4) {
+                if constexpr(std::is_same_v<DstType,double>)
+                    simd::zoom_separable_slice(slices,w,taps,dst_slice,nullptr,inner,cval);
+                else
+                    simd::zoom_separable_slice(slices,w,taps,nullptr,dst_slice,inner,cval);
+                continue;
+            }
+#endif
+            for(std::size_t u=0;u<inner;++u) {
+                double total=0.;
+                for(int t=0;t<taps;++t)total+=(slices[t] ? slices[t][u] : cval)*w[t];
+                dst_slice[u]=static_cast<DstType>(total);
+            }
+        }
+    });
+}
+
+template<class T>
+void separable_zoom(std::vector<double>& coefficients,T* output,
+                    const std::vector<std::size_t>& source_shape,
+                    const std::vector<std::size_t>& output_shape,
+                    std::size_t source_count,std::size_t padding,
+                    const ZoomOptions& options) {
+    const auto rank=source_shape.size();
+    std::vector<std::size_t> axis_order(rank);
+    for(std::size_t d=0;d<rank;++d)axis_order[d]=d;
+    std::sort(axis_order.begin(),axis_order.end(),[&](std::size_t a,std::size_t b) {
+        const double ra=double(output_shape[a])/double(source_shape[a]);
+        const double rb=double(output_shape[b])/double(source_shape[b]);
+        if(ra!=rb)return ra<rb;
+        return a>b;
+    });
+    auto cur_shape=source_shape;
+    auto cur_count=source_count;
+    std::vector<double> scratch;
+    const double* src_ptr=coefficients.data();
+    const int taps=options.order+1;
+    for(std::size_t pass=0;pass<rank;++pass) {
+        const auto d=axis_order[pass];
+        const auto src_len=cur_shape[d],dst_len=output_shape[d];
+        std::size_t outer=1,inner=1;
+        for(std::size_t j=0;j<d;++j)outer*=cur_shape[j];
+        for(std::size_t j=d+1;j<rank;++j)inner*=cur_shape[j];
+        auto next_shape=cur_shape;
+        next_shape[d]=dst_len;
+        const auto next_count=size(next_shape);
+        const auto table=build_axis_table(src_len,dst_len,padding,options.order,options.border);
+        if(pass+1==rank) {
+            resample_axis<T>(src_ptr,output,outer,src_len,dst_len,inner,table,taps,options.cval,options.allow_simd);
+        } else {
+            double* dst_ptr=nullptr;
+            if(src_ptr==coefficients.data()) {
+                scratch.resize(next_count);
+                dst_ptr=scratch.data();
+            } else {
+                coefficients.resize(next_count);
+                dst_ptr=coefficients.data();
+            }
+            resample_axis<double>(src_ptr,dst_ptr,outer,src_len,dst_len,inner,table,taps,options.cval,options.allow_simd);
+            src_ptr=dst_ptr;
+        }
+        cur_shape=std::move(next_shape);
+        cur_count=next_count;
+        (void)cur_count;
+    }
+}
+
 template<class T,bool Boolean=false> void zoom(const T* input,T* output,PixelType type,
                const std::vector<std::size_t>& input_shape,
                const std::vector<std::size_t>& output_shape,const ZoomOptions& options) {
@@ -325,6 +477,12 @@ template<class T,bool Boolean=false> void zoom(const T* input,T* output,PixelTyp
         }
         spline_filter_into(coefficients.data(),coefficients.data(),source_shape,options.order,
                            options.border,options.legacy_reflect,options.allow_simd);
+        if constexpr(std::is_floating_point_v<T>) {
+            if(input_shape.size()>=3) {
+                separable_zoom<T>(coefficients,output,source_shape,output_shape,source_count,padding,options);
+                return;
+            }
+        }
     }
     const ZoomGrid grid{source_shape,output_shape,source_count,output_count,padding,options.order,options.border};
     const auto apply=[&](const ZoomGeometry& geometry) {

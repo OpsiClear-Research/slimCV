@@ -40,5 +40,8 @@ std::vector<std::uint8_t> sift_extract(const void* image, int height, int width,
                                       PixelType type, const SiftOptions& options,
                                       const std::vector<SiftKeypoint>& keypoints,
                                       bool* descriptor_has_zero_norm = nullptr);
+void sift_root_normalize_into(const void* descriptors, void* output,
+                              std::size_t n_descriptors, std::size_t cols,
+                              PixelType source_type, PixelType target_type);
 
 } // namespace slimcv

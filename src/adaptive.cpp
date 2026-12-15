@@ -1,4 +1,5 @@
 #include "slimcv/adaptive.hpp"
+#include "slimcv/median.hpp"
 #include "border_index.hpp"
 #include "slimcv/runtime.hpp"
 #include "execution.hpp"
@@ -103,29 +104,19 @@ template<class T> void median(const T* input,T* output,std::size_t count,const s
     for(std::size_t d=0;d<shape.size();++d){area=checked_product(area,window[d]);if(window[d]>std::size_t(std::numeric_limits<std::ptrdiff_t>::max())-shape[d])throw std::overflow_error("adaptive padding overflow");padded[d]=shape[d]+window[d]-1;}
     if(area==1){std::copy_n(input,count,output);return;}
     if(count==1){output[0]=border==GaussianBorder::constant ? T(cval) : input[0];return;}
-    if(zero_strides) {
-        // SciPy's zero-stride offset table has sentinel=max_size*0+1.
-        // Mapped coordinate 1 consequently selects cval even in nonconstant
-        // modes. Interior coordinates share the table at the window center.
-        const auto ip=strides(shape);std::vector<std::vector<std::size_t>> valid(shape.size());
-        for(std::size_t d=0;d<shape.size();++d){valid[d].resize(shape[d]);for(std::size_t x=0;x<shape[d];++x){const auto radius=window[d]/2;const auto representative=window[d]>=shape[d] || x<radius || x>=shape[d]-radius ? x : radius;for(std::size_t k=0;k<window[d];++k){const auto coordinate=detail::map_border_index(std::ptrdiff_t(representative)+std::ptrdiff_t(k)-std::ptrdiff_t(radius),shape[d],border);valid[d][x]+=coordinate>=0 && coordinate!=1;}}}
-        const double value=input[0];
-        detail::partition(count,workers,[&](auto begin,auto end,auto){for(auto i=begin;i<end;++i){auto remainder=i;std::size_t good=1;for(std::size_t d=0;d<shape.size();++d){good*=valid[d][remainder/ip[d]];remainder%=ip[d];}const bool select_value=value<cval ? area/2<good : area/2>=area-good;output[i]=T(select_value ? value : cval);}});
-        return;
-    }
-    const auto pp=strides(padded),ip=strides(shape);
-    std::size_t padded_count=1;for(auto n:padded)padded_count=checked_product(padded_count,n);
-    std::vector<T> storage(padded_count);
-    detail::partition(padded_count,workers,[&](auto begin,auto end,auto) {
-        for(auto i=begin;i<end;++i) {
-            auto remainder=i;std::size_t position=0;bool constant=false;
-            for(std::size_t d=0;d<shape.size();++d){const auto coordinate=remainder/pp[d];remainder%=pp[d];const auto x=detail::map_border_index(std::ptrdiff_t(coordinate)-std::ptrdiff_t(window[d]/2),shape[d],border);if(x<0){constant=true;break;}position+=std::size_t(x)*ip[d];}
-            storage[i]=constant ? T(cval) : input[position];
-        }
-    });
-    std::vector<std::size_t> offsets(area);
-    for(std::size_t tap=0;tap<area;++tap){auto remainder=tap;for(auto d=shape.size();d-->0;){offsets[tap]+=(remainder%window[d])*pp[d];remainder/=window[d];}}
-    if(shape.size()==2 && window[0]==3 && window[1]==3) {
+    if(!zero_strides && shape.size()==2 && window[0]==3 && window[1]==3) {
+        const auto pp=strides(padded),ip=strides(shape);
+        std::size_t padded_count=1;for(auto n:padded)padded_count=checked_product(padded_count,n);
+        std::vector<T> storage(padded_count);
+        detail::partition(padded_count,workers,[&](auto begin,auto end,auto) {
+            for(auto i=begin;i<end;++i) {
+                auto remainder=i;std::size_t position=0;bool constant=false;
+                for(std::size_t d=0;d<shape.size();++d){const auto coordinate=remainder/pp[d];remainder%=pp[d];const auto x=detail::map_border_index(std::ptrdiff_t(coordinate)-std::ptrdiff_t(window[d]/2),shape[d],border);if(x<0){constant=true;break;}position+=std::size_t(x)*ip[d];}
+                storage[i]=constant ? T(cval) : input[position];
+            }
+        });
+        std::vector<std::size_t> offsets(9);
+        for(std::size_t tap=0;tap<9;++tap)offsets[tap]=(tap/3)*pp[0]+(tap%3);
         detail::partition(shape[0],workers,[&](auto begin,auto end,auto) {
             for(auto row=begin;row<end;++row){std::size_t done=0;
 #ifdef SLIMCV_AVX2
@@ -135,10 +126,19 @@ template<class T> void median(const T* input,T* output,std::size_t count,const s
             }
         });return;
     }
-    detail::partition(count,workers,[&](auto begin,auto end,auto) {
-        std::vector<T> values(area);
-        for(auto i=begin;i<end;++i){auto remainder=i;std::size_t base=0;for(std::size_t d=0;d<shape.size();++d){base+=(remainder/ip[d])*pp[d];remainder%=ip[d];}for(std::size_t tap=0;tap<area;++tap)values[tap]=storage[base+offsets[tap]];std::nth_element(values.begin(),values.begin()+std::ptrdiff_t(area/2),values.end());output[i]=values[area/2];}
-    });
+    std::vector<std::vector<std::size_t>> coordinates(area,std::vector<std::size_t>(shape.size()));
+    for(std::size_t tap=0;tap<area;++tap) {
+        auto remainder=tap;
+        for(auto d=shape.size();d-->0;){coordinates[tap][d]=remainder%window[d];remainder/=window[d];}
+    }
+    constexpr auto ptype=std::is_same_v<T,float> ? PixelType::float32 : PixelType::float64;
+    const bool try_fast_1d=!zero_strides && shape.size()==1 && window[0]>9;
+    const auto info=slimcv::median_filter_into(input,output,ptype,ptype,shape,window,coordinates,
+        area/2,border,cval,0,true,try_fast_1d,zero_strides,true);
+    if(info.unsupported_nan) {
+        slimcv::median_filter_into(input,output,ptype,ptype,shape,window,coordinates,
+            area/2,border,cval,0,true,false,zero_strides,true);
+    }
 }
 template<class T> void run(const T* input,T* output,std::size_t count,const std::vector<std::size_t>& shape,
     const std::vector<std::size_t>& window,const std::vector<GaussianBorder>& modes,AdaptiveMethod method,double cval,bool zero_strides) {

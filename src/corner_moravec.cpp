@@ -129,33 +129,104 @@ void window_one(const double* pixels, double* response, int height, int width) {
 void larger_window(const double* pixels, double* response, int height, int width, int window) {
     const int border = 2 * window;
     const int diameter = 2 * window + 1;
-    std::vector<double> squares(height * width);  // Reuse one plane per shift pair.
+    const std::size_t plane_size = static_cast<std::size_t>(height) * static_cast<std::size_t>(width);
+    std::vector<double> squares(plane_size);
+    std::vector<double> horiz(plane_size);
+    std::vector<double> vert_suffix(plane_size);
+    std::vector<double> row_prefix(static_cast<std::size_t>(width));
+    std::vector<double> row_suffix(static_cast<std::size_t>(width));
+
     for (int y = border; y < height - border; ++y) {
         std::fill(response + y * width + border, response + y * width + width - border,
             std::numeric_limits<double>::max());
     }
     for (int dy = 1; dy <= window; ++dy) {
+        const int valid_rows = height - dy;
         for (int dx = -window; dx <= window; ++dx) {
             if (dx == 0) {
                 continue;
             }
             square_shift(pixels, squares.data(), height, width, dy, dx);
-            const int offset = dy * width + dx;
-            for (int y = border; y < height - border; ++y) {
-                for (int x = border; x < width - border; ++x) {
-                    const double* p = squares.data() + (y - window) * width + x - window;
-                    const double* reverse = p - offset;
-                    double forward_score = 0.0;
-                    double reverse_score = 0.0;
-                    for (int row = 0; row < diameter; ++row) {
-                        for (int col = 0; col < diameter; ++col) {
-                            const int pixel = row * width + col;
-                            forward_score += p[pixel];
-                            reverse_score += reverse[pixel];
-                        }
+            const int c_begin = std::max(0, -dx);
+            const int c_end = width - std::max(0, dx);
+            const int valid_cols = c_end - c_begin;
+            const int out_cols = valid_cols - diameter + 1;
+            const int out_rows = valid_rows - diameter + 1;
+
+            // Horizontal 1D block-segmented prefix/suffix sum (O(1) per pixel, no subtractions).
+            for (int r = 0; r < valid_rows; ++r) {
+                const double* src = squares.data() + r * width + c_begin;
+                row_prefix[0] = src[0];
+                for (int c = 1; c < valid_cols; ++c) {
+                    row_prefix[c] = (c % diameter == 0) ? src[c] : (row_prefix[c - 1] + src[c]);
+                }
+                row_suffix[valid_cols - 1] = src[valid_cols - 1];
+                for (int c = valid_cols - 2; c >= 0; --c) {
+                    row_suffix[c] = ((c + 1) % diameter == 0) ? src[c] : (row_suffix[c + 1] + src[c]);
+                }
+                double* dst = horiz.data() + r * out_cols;
+                for (int c = 0; c < out_cols; ++c) {
+                    dst[c] = (c % diameter == 0) ? row_suffix[c] : (row_suffix[c] + row_prefix[c + diameter - 1]);
+                }
+            }
+
+            // Vertical 1D block-segmented prefix/suffix sum over horiz; reuse squares for vert_prefix.
+            double* vert_prefix = squares.data();
+            std::copy_n(horiz.data(), out_cols, vert_prefix);
+            for (int r = 1; r < valid_rows; ++r) {
+                const double* h_row = horiz.data() + r * out_cols;
+                double* p_row = vert_prefix + r * out_cols;
+                if (r % diameter == 0) {
+                    std::copy_n(h_row, out_cols, p_row);
+                } else {
+                    const double* prev_row = p_row - out_cols;
+                    for (int c = 0; c < out_cols; ++c) {
+                        p_row[c] = prev_row[c] + h_row[c];
                     }
-                    double& best = response[y * width + x];
-                    best = std::min(best, std::min(forward_score, reverse_score));
+                }
+            }
+            std::copy_n(horiz.data() + (valid_rows - 1) * out_cols, out_cols,
+                vert_suffix.data() + (valid_rows - 1) * out_cols);
+            for (int r = valid_rows - 2; r >= 0; --r) {
+                const double* h_row = horiz.data() + r * out_cols;
+                double* s_row = vert_suffix.data() + r * out_cols;
+                if ((r + 1) % diameter == 0) {
+                    std::copy_n(h_row, out_cols, s_row);
+                } else {
+                    const double* next_row = s_row + out_cols;
+                    for (int c = 0; c < out_cols; ++c) {
+                        s_row[c] = next_row[c] + h_row[c];
+                    }
+                }
+            }
+
+            // Combine vertical prefix and suffix into box (reusing horiz).
+            double* box = horiz.data();
+            for (int r = 0; r < out_rows; ++r) {
+                const double* s_row = vert_suffix.data() + r * out_cols;
+                double* b_row = box + r * out_cols;
+                if (r % diameter == 0) {
+                    std::copy_n(s_row, out_cols, b_row);
+                } else {
+                    const double* p_row = vert_prefix + (r + diameter - 1) * out_cols;
+                    for (int c = 0; c < out_cols; ++c) {
+                        b_row[c] = s_row[c] + p_row[c];
+                    }
+                }
+            }
+
+            const int fwd_col_off = window - c_begin;
+            const int rev_col_off = window - dx - c_begin;
+            const int inner_cols = width - 2 * border;
+            for (int y = border; y < height - border; ++y) {
+                const double* fwd = box + (y - window) * out_cols + fwd_col_off;
+                const double* rev = box + (y - window - dy) * out_cols + rev_col_off;
+                double* resp = response + y * width + border;
+                for (int x = 0; x < inner_cols; ++x) {
+                    const double candidate = std::min(fwd[x], rev[x]);
+                    if (candidate < resp[x]) {
+                        resp[x] = candidate;
+                    }
                 }
             }
         }

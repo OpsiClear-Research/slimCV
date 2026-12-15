@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #if defined(_OPENMP) && !defined(__EMSCRIPTEN__)
@@ -202,6 +203,225 @@ void apply(const Input* input, Output* output, [[maybe_unused]] PixelType source
         }
     });
 }
+
+template<class Output>
+bool separable_sample(double value) {
+    const auto mag = std::abs(value);
+    const auto max_mag = std::is_same_v<Output, float> ? 65536. : 1e12;
+    if (!(mag <= max_mag)) return false;
+    if (mag == 0.) return true;
+    return mag >= std::sqrt(double(std::numeric_limits<Output>::min()));
+}
+
+template<class In>
+inline double sample_intensity(In value) {
+    if constexpr (std::is_same_v<In, double>) return value;
+    else return intensity(value);
+}
+
+template<class F>
+void partition_separable(std::size_t count, int workers, const F& body) {
+#if defined(_OPENMP) && !defined(__EMSCRIPTEN__)
+    if (workers > 1 && omp_in_parallel()) workers = 1;
+    const pipeline::fp::Controls controls(workers > 1 && !pipeline::fp::Controls::current());
+#endif
+    detail::partition(count, workers, body);
+}
+
+template<class In>
+void smooth_axis_pass(const In* src, double* dst, Shape shape, const std::array<std::size_t, 4>& strides,
+                      std::size_t count, std::size_t axis, const Weights& smooth,
+                      GaussianBorder border, double cval, int workers) {
+    const auto length = shape[axis], stride = strides[axis];
+    const double s0 = smooth[0], s1 = smooth[1], s2 = smooth[2];
+    const auto eval = [&](double a, double b, double c) {
+        return ((0. + a * s0) + b * s1) + c * s2;
+    };
+    partition_separable(count, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+        if (stride == 1) {
+            while (begin < end) {
+                auto x = begin % length;
+                const auto base = begin - x, stop = x + std::min(end - begin, length - x);
+                const auto* row = src + base;
+                auto* out = dst + base;
+                const auto edge = [&](std::size_t col) {
+                    const auto [lo, hi] = detail::border_pair(std::ptrdiff_t(col), 1, length, border);
+                    const double a = lo < 0 ? cval : sample_intensity(row[lo]);
+                    const double b = sample_intensity(row[col]);
+                    const double c = hi < 0 ? cval : sample_intensity(row[hi]);
+                    out[col] = eval(a, b, c);
+                };
+                if (x == 0 && x < stop) edge(x++);
+                const auto interior_end = length > 1 ? std::min(stop, length - 1) : stop;
+                for (; x < interior_end; ++x)
+                    out[x] = eval(sample_intensity(row[x - 1]), sample_intensity(row[x]),
+                                  sample_intensity(row[x + 1]));
+                if (x < stop) edge(x++);
+                begin = base + stop;
+            }
+        } else {
+            while (begin < end) {
+                const auto coord = (begin / stride) % length, inner = begin % stride;
+                const auto stop = begin + std::min(end - begin, stride - inner);
+                const auto [lo, hi] = detail::border_pair(std::ptrdiff_t(coord), 1, length, border);
+                const auto base = begin - coord * stride;
+                const auto* p_lo = lo < 0 ? nullptr : src + base + std::size_t(lo) * stride;
+                const auto* p_mid = src + begin;
+                const auto* p_hi = hi < 0 ? nullptr : src + base + std::size_t(hi) * stride;
+                const auto len = stop - begin;
+                auto* out = dst + begin;
+                if (p_lo && p_hi) {
+                    for (std::size_t u = 0; u < len; ++u)
+                        out[u] = eval(sample_intensity(p_lo[u]), sample_intensity(p_mid[u]),
+                                      sample_intensity(p_hi[u]));
+                } else {
+                    for (std::size_t u = 0; u < len; ++u) {
+                        const double a = p_lo ? sample_intensity(p_lo[u]) : cval;
+                        const double b = sample_intensity(p_mid[u]);
+                        const double c = p_hi ? sample_intensity(p_hi[u]) : cval;
+                        out[u] = eval(a, b, c);
+                    }
+                }
+                begin = stop;
+            }
+        }
+    });
+}
+
+template<class In, class Output>
+void diff_axis_pass(const In* src, Output* dst, Shape shape, const std::array<std::size_t, 4>& strides,
+                    std::size_t count, std::size_t axis, GaussianBorder border, double cval,
+                    bool directional, bool first_comp, int workers) {
+    const auto length = shape[axis], stride = strides[axis];
+    const auto emit = [&](std::size_t idx, double a, double c) {
+        auto v = detail::gradient_line::derivative<Output>(a, c);
+        if (directional) dst[idx] = v;
+        else {
+            v *= v;
+            dst[idx] = first_comp ? v : dst[idx] + v;
+        }
+    };
+    partition_separable(count, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+        if (stride == 1) {
+            while (begin < end) {
+                auto x = begin % length;
+                const auto base = begin - x, stop = x + std::min(end - begin, length - x);
+                const auto* row = src + base;
+                const auto edge = [&](std::size_t col) {
+                    const auto [lo, hi] = detail::border_pair(std::ptrdiff_t(col), 1, length, border);
+                    emit(base + col, lo < 0 ? cval : sample_intensity(row[lo]),
+                         hi < 0 ? cval : sample_intensity(row[hi]));
+                };
+                if (x == 0 && x < stop) edge(x++);
+                const auto interior_end = length > 1 ? std::min(stop, length - 1) : stop;
+                for (; x < interior_end; ++x)
+                    emit(base + x, sample_intensity(row[x - 1]), sample_intensity(row[x + 1]));
+                if (x < stop) edge(x++);
+                begin = base + stop;
+            }
+        } else {
+            while (begin < end) {
+                const auto coord = (begin / stride) % length, inner = begin % stride;
+                const auto stop = begin + std::min(end - begin, stride - inner);
+                const auto [lo, hi] = detail::border_pair(std::ptrdiff_t(coord), 1, length, border);
+                const auto base = begin - coord * stride;
+                const auto* p_lo = lo < 0 ? nullptr : src + base + std::size_t(lo) * stride;
+                const auto* p_hi = hi < 0 ? nullptr : src + base + std::size_t(hi) * stride;
+                const auto len = stop - begin;
+                if (p_lo && p_hi) {
+                    for (std::size_t u = 0; u < len; ++u)
+                        emit(begin + u, sample_intensity(p_lo[u]), sample_intensity(p_hi[u]));
+                } else {
+                    for (std::size_t u = 0; u < len; ++u)
+                        emit(begin + u, p_lo ? sample_intensity(p_lo[u]) : cval,
+                             p_hi ? sample_intensity(p_hi[u]) : cval);
+                }
+                begin = stop;
+            }
+        }
+    });
+}
+
+template<class Input, class Output>
+void apply_separable(const Input* input, Output* dst, Shape shape, std::size_t count,
+                     const Weights& smooth, int axis, GaussianBorder border, double cval) {
+    const auto rank = shape.size();
+    std::array<std::size_t, 4> strides{};
+    std::size_t stride = 1;
+    for (auto d = rank; d-- > 0;) {
+        strides[d] = stride;
+        stride *= shape[d];
+    }
+    const int workers = detail::active_workers(count * rank * (axis < 0 ? rank : std::size_t(1)));
+    const double smooth_gain = ((0. + smooth[0]) + smooth[1]) + smooth[2];
+    const double fill0 = border == GaussianBorder::constant ? cval : 0.;
+    const double fill1 = border == GaussianBorder::constant ? fill0 * smooth_gain : 0.;
+    const double fill2 = border == GaussianBorder::constant ? fill1 * smooth_gain : 0.;
+    const double fill3 = border == GaussianBorder::constant ? fill2 * smooth_gain : 0.;
+
+    if (axis >= 0) {
+        const auto target = std::size_t(axis);
+        auto buf_a = std::make_unique_for_overwrite<double[]>(count);
+        auto buf_b = rank > 2 ? std::make_unique_for_overwrite<double[]>(count) : nullptr;
+        const double* cur = nullptr;
+        double fill = fill0;
+        for (auto d = rank; d-- > 0;) {
+            if (d == target) continue;
+            auto* out_buf = (cur == buf_a.get()) ? buf_b.get() : buf_a.get();
+            if (cur) smooth_axis_pass(cur, out_buf, shape, strides, count, d, smooth, border, fill, workers);
+            else smooth_axis_pass(input, out_buf, shape, strides, count, d, smooth, border, fill, workers);
+            cur = out_buf;
+            if (border == GaussianBorder::constant) fill *= smooth_gain;
+        }
+        diff_axis_pass(cur, dst, shape, strides, count, target, border, fill, true, true, workers);
+        return;
+    }
+
+    auto buf_a = std::make_unique_for_overwrite<double[]>(count);
+    if (rank == 2) {
+        smooth_axis_pass(input, buf_a.get(), shape, strides, count, 1, smooth, border, fill0, workers);
+        diff_axis_pass(buf_a.get(), dst, shape, strides, count, 0, border, fill1, false, true, workers);
+        smooth_axis_pass(input, buf_a.get(), shape, strides, count, 0, smooth, border, fill0, workers);
+        diff_axis_pass(buf_a.get(), dst, shape, strides, count, 1, border, fill1, false, false, workers);
+    } else if (rank == 3) {
+        auto buf_b = std::make_unique_for_overwrite<double[]>(count);
+        smooth_axis_pass(input, buf_a.get(), shape, strides, count, 2, smooth, border, fill0, workers);
+        smooth_axis_pass(buf_a.get(), buf_b.get(), shape, strides, count, 1, smooth, border, fill1, workers);
+        diff_axis_pass(buf_b.get(), dst, shape, strides, count, 0, border, fill2, false, true, workers);
+        smooth_axis_pass(buf_a.get(), buf_b.get(), shape, strides, count, 0, smooth, border, fill1, workers);
+        diff_axis_pass(buf_b.get(), dst, shape, strides, count, 1, border, fill2, false, false, workers);
+        smooth_axis_pass(input, buf_a.get(), shape, strides, count, 1, smooth, border, fill0, workers);
+        smooth_axis_pass(buf_a.get(), buf_b.get(), shape, strides, count, 0, smooth, border, fill1, workers);
+        diff_axis_pass(buf_b.get(), dst, shape, strides, count, 2, border, fill2, false, false, workers);
+    } else {
+        auto buf_b = std::make_unique_for_overwrite<double[]>(count);
+        auto buf_c = std::make_unique_for_overwrite<double[]>(count);
+        smooth_axis_pass(input, buf_a.get(), shape, strides, count, 3, smooth, border, fill0, workers);
+        smooth_axis_pass(buf_a.get(), buf_b.get(), shape, strides, count, 2, smooth, border, fill1, workers);
+        smooth_axis_pass(buf_b.get(), buf_c.get(), shape, strides, count, 1, smooth, border, fill2, workers);
+        diff_axis_pass(buf_c.get(), dst, shape, strides, count, 0, border, fill3, false, true, workers);
+        smooth_axis_pass(buf_b.get(), buf_c.get(), shape, strides, count, 0, smooth, border, fill2, workers);
+        diff_axis_pass(buf_c.get(), dst, shape, strides, count, 1, border, fill3, false, false, workers);
+        smooth_axis_pass(buf_a.get(), buf_b.get(), shape, strides, count, 1, smooth, border, fill1, workers);
+        smooth_axis_pass(buf_b.get(), buf_c.get(), shape, strides, count, 0, smooth, border, fill2, workers);
+        diff_axis_pass(buf_c.get(), dst, shape, strides, count, 2, border, fill3, false, false, workers);
+        smooth_axis_pass(input, buf_a.get(), shape, strides, count, 2, smooth, border, fill0, workers);
+        smooth_axis_pass(buf_a.get(), buf_b.get(), shape, strides, count, 1, smooth, border, fill1, workers);
+        smooth_axis_pass(buf_b.get(), buf_c.get(), shape, strides, count, 0, smooth, border, fill2, workers);
+        diff_axis_pass(buf_c.get(), dst, shape, strides, count, 3, border, fill3, false, false, workers);
+    }
+    const auto divisor = Output(std::sqrt(double(rank)));
+#ifdef SLIMCV_AVX2
+    const bool vectorized = fast_input<Input> && has_avx2();
+#endif
+    partition_separable(count, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+        auto x = begin;
+#ifdef SLIMCV_AVX2
+        if (vectorized) x += simd::farid_finish(dst + x, end - x, double(divisor));
+#endif
+        for (; x < end; ++x) dst[x] = std::sqrt(dst[x]) / divisor;
+    });
+}
 } // namespace
 
 bool detail::try_factored_gradient(const float* src, float* dst, Shape shape, EdgeFilter filter, int workers) {
@@ -234,6 +454,24 @@ void gradient_nd_into(const void* input, void* output, PixelType source, Shape s
             if (shape.size() == 2 && border == GaussianBorder::reflect)
                 return gradient_into(src, dst, shape[0], shape[1], filter, axis);
         }
+        if constexpr (std::is_same_v<Input, float>) {
+            if (border == GaussianBorder::reflect && axis == -1 &&
+                (shape.size() == 3 || shape.size() == 4) &&
+                (filter == EdgeFilter::sobel || filter == EdgeFilter::scharr) &&
+                detail::try_factored_gradient(src, dst, shape, filter, detail::active_workers(count)))
+                return;
+        }
+        bool separable = shape.size() >= 2 &&
+            (axis >= 0 || border != GaussianBorder::reflect) &&
+            (border != GaussianBorder::constant || separable_sample<Output>(cval));
+        if constexpr (std::is_floating_point_v<Input>) {
+            if (separable) {
+                separable = std::all_of(src, src + count, [](Input v) {
+                    return separable_sample<Output>(double(v));
+                });
+            }
+        }
+        if (separable) return apply_separable(src, dst, shape, count, smooth, axis, border, cval);
         apply(src, dst, source, shape, count, Stencil(shape, smooth, axis), border, cval);
     };
     switch (source) {

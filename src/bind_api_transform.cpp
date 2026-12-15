@@ -314,6 +314,17 @@ void bind_api_transform(nanobind::module_& m) {
     bind_warps(t);
     bind_projections(t);
     publish_signatures(t);
+    {
+        nb::list exposed;
+        bind_exposed_transform(t, exposed);
+        bind_remap_transform(t, exposed);
+        bind_pyramid_collapse_transform(t, exposed);
+        bind_stitch_transform(t, exposed);
+        bind_tilted_transform(t, exposed);
+        bind_tomo3d_transform(t, exposed);
+        bind_document_transform(t, exposed);
+    }
+    slimcv::bind_api::register_transform_warp_vec_ext(t);
     nb::list exports;
     for (auto key : nb::borrow<nb::dict>(t.attr("__dict__"))) {
         auto name = nb::cast<std::string>(key.first);

@@ -3,8 +3,10 @@
 #include "execution.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cfenv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -204,38 +206,203 @@ template<class T> void classify_fixed(const T* smooth, const std::uint8_t* mask,
     });
 }
 
-void connect_edges(std::uint8_t* states, std::size_t size, std::size_t cols) {
-    if (std::find(states, states + size, std::uint8_t(2)) == states + size) return;
-    std::vector<std::size_t> frontier;
-    const auto promote = [&](std::size_t index) {
-        if (states[index] == 2) {
-            states[index] = 3;
-            frontier.push_back(index);
-        }
-    };
-    const auto visit = [&](std::size_t id) {
-        promote(id - cols - 1);
-        promote(id - cols);
-        promote(id - cols + 1);
-        promote(id - 1);
-        promote(id + 1);
-        promote(id + cols - 1);
-        promote(id + cols);
-        promote(id + cols + 1);
-    };
-    // Border pixels never enter the frontier. Every weak edge transitions at
-    // most once. Promoted edges are distinct from the original strong seeds.
-    for (std::size_t i = cols + 1; i < size - cols - 1; ++i) {
-        if (states[i] != 1) continue;
-        visit(i);
-        while (!frontier.empty()) {
-            const auto next = frontier.back();
-            frontier.pop_back();
-            visit(next);
+#if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+constexpr bool canny_little_endian = true;
+#else
+constexpr bool canny_little_endian = false;
+#endif
+
+std::uint64_t low_bits(std::size_t length) {
+    return length == 64 ? UINT64_MAX : (UINT64_C(1) << length) - 1;
+}
+
+void pack_canny_word(const std::uint8_t* input, std::size_t length,
+                     std::uint64_t& weak, std::uint64_t& strong) {
+    weak = 0;
+    strong = 0;
+    std::size_t i = 0;
+    if constexpr (canny_little_endian) {
+        constexpr std::uint64_t high = UINT64_C(0x8080808080808080);
+        constexpr std::uint64_t low_bit = UINT64_C(0x0101010101010101);
+        constexpr std::uint64_t magic = UINT64_C(0x0102040810204080);
+        for (; i + 8 <= length; i += 8) {
+            std::uint64_t bytes;
+            std::memcpy(&bytes, input + i, 8);
+            const auto nonzero = (((bytes & ~high) + ~high) | bytes) & high;
+            weak |= (((nonzero >> 7) * magic) >> 56) << i;
+            // Edge states are strictly 0 (none), 1 (strong), or 2 (weak).
+            strong |= (((bytes & low_bit) * magic) >> 56) << i;
         }
     }
-    for (std::size_t i = 0; i < size; ++i)
-        states[i] &= 1;
+    for (; i < length; ++i) {
+        const auto s = input[i];
+        weak |= std::uint64_t(s != 0) << i;
+        strong |= std::uint64_t(s == 1) << i;
+    }
+}
+
+template<class Index>
+struct EdgeRun {
+    Index begin, end, parent;
+};
+
+template<class Index>
+void connect_edges_typed(std::uint8_t* states, std::size_t rows, std::size_t cols, int workers) {
+    const auto size = rows * cols;
+    const auto strips = std::min(rows, static_cast<std::size_t>(workers));
+    const int team = static_cast<int>(strips);
+    const auto row_bound = [=](std::size_t strip) {
+        return strip * (rows / strips) + std::min(strip, rows % strips);
+    };
+
+    std::vector<Index> offsets(strips + 1, 0);
+    std::vector<unsigned char> strip_has_seed(strips, 0), strip_has_unseeded(strips, 0);
+    detail::partition(strips, team, [&](auto first, auto last, auto) {
+        for (auto strip = first; strip < last; ++strip) {
+            Index count = 0;
+            bool has_seed = false, has_unseeded = false;
+            const auto end = row_bound(strip + 1);
+            for (auto row = row_bound(strip); row < end; ++row) {
+                std::uint64_t carry = 0;
+                const auto* line = states + row * cols;
+                for (std::size_t x = 0; x < cols; x += 64) {
+                    const auto length = std::min<std::size_t>(64, cols - x);
+                    std::uint64_t weak = 0, strong = 0;
+                    pack_canny_word(line + x, length, weak, strong);
+                    has_seed |= strong != 0;
+                    has_unseeded |= (weak & ~strong) != 0;
+                    count += static_cast<Index>(std::popcount(weak & ~((weak << 1) | carry)));
+                    carry = weak >> 63;
+                }
+            }
+            offsets[strip + 1] = count;
+            strip_has_seed[strip] = has_seed;
+            strip_has_unseeded[strip] = has_unseeded;
+        }
+    });
+
+    bool any_seed = false, any_unseeded = false;
+    for (std::size_t s = 0; s < strips; ++s) {
+        any_seed |= strip_has_seed[s] != 0;
+        any_unseeded |= strip_has_unseeded[s] != 0;
+    }
+    if (!any_seed) {
+        detail::partition(size, workers, [&](auto begin, auto end, auto) {
+            std::memset(states + begin, 0, end - begin);
+        });
+        return;
+    }
+    if (!any_unseeded) {
+        detail::partition(size, workers, [&](auto begin, auto end, auto) {
+            for (auto i = begin; i < end; ++i) states[i] &= 1;
+        });
+        return;
+    }
+
+    for (std::size_t i = 1; i <= strips; ++i) offsets[i] += offsets[i - 1];
+    const auto run_count = offsets.back();
+    auto runs = std::make_unique_for_overwrite<EdgeRun<Index>[]>(run_count);
+    auto seeded = std::make_unique_for_overwrite<std::uint8_t[]>(run_count);
+    auto row_starts = std::make_unique_for_overwrite<Index[]>(rows + 1);
+    row_starts[rows] = run_count;
+
+    const auto root = [&](Index id) {
+        while (runs[id].parent != id) {
+            runs[id].parent = runs[runs[id].parent].parent;
+            id = runs[id].parent;
+        }
+        return id;
+    };
+    const auto connect_rows = [&](std::size_t row, Index end) {
+        auto i = row_starts[row], j = row_starts[row - 1];
+        const auto previous_end = row_starts[row];
+        while (i < end && j < previous_end) {
+            const auto stop = runs[j].end + static_cast<Index>(cols);
+            if (stop + 1 <= runs[i].begin) {
+                ++j;
+            } else if (runs[i].end + 1 <= runs[j].begin + static_cast<Index>(cols)) {
+                ++i;
+            } else {
+                const auto a = root(i), b = root(j);
+                runs[std::max(a, b)].parent = std::min(a, b);
+                const bool advance = runs[i].end <= stop;
+                j += stop <= runs[i].end;
+                i += advance;
+            }
+        }
+    };
+
+    detail::partition(strips, team, [&](auto first, auto last, auto) {
+        for (auto strip = first; strip < last; ++strip) {
+            auto next = offsets[strip];
+            const auto begin = row_bound(strip), end = row_bound(strip + 1);
+            for (auto row = begin; row < end; ++row) {
+                row_starts[row] = next;
+                const auto base = row * cols;
+                const auto* line = states + base;
+                std::size_t start = 0;
+                bool carry = false, has_seed = false;
+                const auto finish = [&](std::size_t stop) {
+                    runs[next] = {static_cast<Index>(base + start),
+                                  static_cast<Index>(base + stop), next};
+                    seeded[next++] = has_seed;
+                    carry = false;
+                };
+                for (std::size_t x = 0; x < cols; x += 64) {
+                    const auto length = std::min<std::size_t>(64, cols - x);
+                    std::uint64_t weak = 0, strong = 0;
+                    pack_canny_word(line + x, length, weak, strong);
+                    if (carry && !(weak & 1)) finish(x);
+                    while (weak) {
+                        const auto left = static_cast<std::size_t>(std::countr_zero(weak));
+                        const auto right = left + static_cast<std::size_t>(std::countr_one(weak >> left));
+                        if (!carry) {
+                            start = x + left;
+                            has_seed = false;
+                        }
+                        const auto interval = low_bits(right) & ~low_bits(left);
+                        has_seed |= (strong & interval) != 0;
+                        if (right == 64) {
+                            carry = true;
+                            break;
+                        }
+                        finish(x + right);
+                        weak &= ~low_bits(right);
+                    }
+                }
+                if (carry) finish(cols);
+                if (row > begin && next != row_starts[row]) connect_rows(row, next);
+            }
+        }
+    });
+
+    for (std::size_t strip = 1; strip < strips; ++strip) {
+        const auto row = row_bound(strip);
+        if (row < rows && row_starts[row] != row_starts[row + 1])
+            connect_rows(row, row_starts[row + 1]);
+    }
+    for (Index id = 0; id < run_count; ++id) {
+        const auto parent = runs[id].parent;
+        if (parent != id) runs[id].parent = runs[parent].parent;
+        seeded[runs[id].parent] |= seeded[id];
+    }
+    detail::partition(rows, team, [&](auto first, auto last, auto) {
+        auto position = first * cols;
+        for (auto id = row_starts[first]; id < row_starts[last]; ++id) {
+            const auto run = runs[id];
+            std::memset(states + position, 0, run.begin - position);
+            std::memset(states + run.begin, seeded[run.parent], run.end - run.begin);
+            position = run.end;
+        }
+        std::memset(states + position, 0, last * cols - position);
+    });
+}
+
+void connect_edges(std::uint8_t* states, std::size_t rows, std::size_t cols, int workers) {
+    if (rows * cols < static_cast<std::size_t>(INT32_MAX))
+        connect_edges_typed<std::uint32_t>(states, rows, cols, workers);
+    else
+        connect_edges_typed<std::size_t>(states, rows, cols, workers);
 }
 
 template<class T> bool detect(const void* image, PixelType type, const std::uint8_t* mask,
@@ -255,7 +422,7 @@ template<class T> bool detect(const void* image, PixelType type, const std::uint
     if (!options.quantiles) {
         classify_fixed(smooth.get(), mask, rows, cols, workers, cutoff(options.low), double(T(options.high)), output);
         smooth.reset();
-        connect_edges(output, size, cols);
+        connect_edges(output, rows, cols, workers);
         return true;
     }
 
@@ -289,7 +456,7 @@ template<class T> bool detect(const void* image, PixelType type, const std::uint
                          cols, low_cutoff, high, output + base);
         }
     });
-    connect_edges(output, size, cols);
+    connect_edges(output, rows, cols, workers);
     return true;
 }
 

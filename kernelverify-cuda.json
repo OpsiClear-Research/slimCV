@@ -81,6 +81,22 @@
       }
     },
     {
+      "name": "cuda-memcheck-backends",
+      "kind": "sanitizer",
+      "command": [
+        "compute-sanitizer",
+        "--tool",
+        "memcheck",
+        "--error-exitcode",
+        "1",
+        "test_gpu_backends_native",
+        "--cuda-only"
+      ],
+      "env": {
+        "SLIMCV_PIPELINE_BACKEND": "cuda"
+      }
+    },
+    {
       "name": "gaussian-perf-cuda",
       "kind": "performance",
       "command": [

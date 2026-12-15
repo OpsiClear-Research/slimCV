@@ -1,10 +1,14 @@
 #include "slimcv/pipeline_image.hpp"
+#include "slimcv/distance_transform.hpp"
+#include "slimcv/fast_filters.hpp"
 #include "slimcv/gaussian_nd.hpp"
+#include "slimcv/integral.hpp"
 #include "slimcv/pipeline_cost.hpp"
 #include "slimcv/pipeline_gpu.hpp"
 #include "slimcv/pipeline_resources.hpp"
 #include "slimcv/pipeline_tuning.hpp"
 #include "slimcv/pipeline_vector.hpp"
+#include "slimcv/remap.hpp"
 #include "slimcv/worker_scope.hpp"
 #include "checked_math.hpp"
 #include "execution.hpp"
@@ -20,6 +24,7 @@
 #include "pipeline_gaussian.hpp"
 #include "pipeline_gpu_detail.hpp"
 #include "pipeline_rgb_rows.hpp"
+#include "simd_environment.hpp"
 #ifdef SLIMCV_AVX2
 #include "simd.hpp"
 #include "simd_small_edge_avx2.hpp"
@@ -98,24 +103,124 @@ void check_buffer(const View& v) {
     slimcv::detail::check_image_buffer(v.data, bytes(v), item_size(v.dtype));
 }
 
+void check_aux_buffers(const View& input, Branches branches, bool inplace = false) {
+    const auto pixels = input.height * input.width;
+    for (const auto ops : branches) {
+        for (const auto& t : ops) {
+            if (t.op == Op::remap) {
+                if (!t.aux_a || !t.aux_b)
+                    throw std::invalid_argument("remap requires nonnull map_y and map_x");
+                const auto elem = item_size(t.aux_dtype);
+                slimcv::detail::check_image_buffer(t.aux_a, pixels * elem, elem);
+                slimcv::detail::check_image_buffer(t.aux_b, pixels * elem, elem);
+            } else if (t.op == Op::binary_pointwise) {
+                if (!t.aux_a)
+                    throw std::invalid_argument("binary_pointwise requires a nonnull secondary operand");
+                const auto elem = item_size(t.aux_dtype);
+                if (!inplace || t.aux_a != input.data)
+                    slimcv::detail::check_image_buffer(t.aux_a, pixels * elem, elem);
+            }
+        }
+    }
+}
+
 void check_target(const View& input, const View& target, Branches branches, Outputs outputs) {
     check_buffer(target);
     if (overlaps(input, target)) throw std::invalid_argument("image output must not overlap the input");
     if (overlaps(target, outputs) || overlaps(target, branches) ||
         std::any_of(branches.begin(), branches.end(), [&](Ops ops) { return overlaps(target, ops); }))
         throw std::invalid_argument("image output must not overwrite execution descriptors");
+    for (const auto ops : branches) {
+        for (const auto& t : ops) {
+            if (t.op == Op::remap) {
+                const View my{t.aux_a, input.height, input.width, 1, t.aux_dtype};
+                const View mx{t.aux_b, input.height, input.width, 1, t.aux_dtype};
+                if (overlaps(my, target) || overlaps(mx, target))
+                    throw std::invalid_argument("image output must not overlap remap coordinates");
+            } else if (t.op == Op::binary_pointwise) {
+                const View aux{t.aux_a, input.height, input.width, 1, t.aux_dtype};
+                if (overlaps(aux, target))
+                    throw std::invalid_argument("image output must not overlap secondary operand");
+            }
+        }
+    }
 }
 
 bool gradient(Op op) {
     return op == Op::sobel || op == Op::prewitt || op == Op::scharr;
 }
 
+bool is_whole_op(Op op) {
+    return op == Op::iir_gaussian || op == Op::remap || op == Op::parabolic_envelope || op == Op::integral;
+}
+
 EdgeFilter edge_filter(Op op) {
     return op == Op::sobel ? EdgeFilter::sobel : op == Op::prewitt ? EdgeFilter::prewitt : EdgeFilter::scharr;
 }
 
+PixelType pixel_type(DType type) {
+    switch (type) {
+    case DType::u8: return PixelType::uint8;
+    case DType::f32: return PixelType::float32;
+    case DType::f64: return PixelType::float64;
+    case DType::boolean: return PixelType::boolean;
+    }
+    throw std::invalid_argument("invalid image dtype");
+}
+
+OperatorInfo describe_op(const Transform& op) noexcept {
+    if (!op.valid_precision()) return {};
+    using P = Precision;
+    auto native = [](Family family, double ops, double bytes, size_t halo = 0,
+                     P precision = P::preserve, bool inplace = false,
+                     Layout layout = Layout::preserve, bool tileable = true) {
+        return OperatorInfo{family, ops, bytes, tileable, inplace, halo, Effect::pure, layout,
+                            precision, ir::policy(family).schedule};
+    };
+    switch (op.op) {
+    case Op::box_filter: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            !std::isfinite(op.parameter) || op.parameter < 0.0 || op.parameter > 100000.0)
+            return {};
+        const auto r = static_cast<size_t>(std::floor(op.parameter));
+        return native(Family::separable, 8.0, 16.0, r, P::normalized, false, Layout::preserve, true);
+    }
+    case Op::iir_gaussian: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            !std::isfinite(op.parameter) || op.parameter < 0.0)
+            return {};
+        return native(Family::separable, 28.0, 16.0, 0, P::normalized, false, Layout::preserve, false);
+    }
+    case Op::remap:
+        if ((op.border != Border::nearest && op.border != Border::reflect) ||
+            (op.aux_dtype != DType::f32 && op.aux_dtype != DType::f64) ||
+            op.aux_order < 0 || op.aux_order > 6)
+            return {};
+        return native(Family::geometric, 22.0, 20.0, 0, P::preserve, false, Layout::resampled, false);
+    case Op::parabolic_envelope: {
+        ir::Environment env;
+        if (!env.held) return {};
+        if (!std::isfinite(op.parameter) || op.parameter < 0.0)
+            return {};
+        return native(Family::separable, 20.0, 16.0, 0, P::preserve, false, Layout::preserve, false);
+    }
+    case Op::integral:
+        return native(Family::separable, 4.0, 16.0, 0, P::f64, false, Layout::preserve, false);
+    case Op::binary_pointwise:
+        return native(Family::pointwise, 2.0, 12.0, 0,
+                      op.aux_dtype == DType::f64 ? P::f64 : P::preserve, true, Layout::preserve, true);
+    default:
+        return describe(op);
+    }
+}
+
 size_t unary_radius(const Transform& t) {
     if (t.op == Op::gaussian) return slimcv::detail::image_gaussian_radius(t.parameter, t.border, t.truncate);
+    if (t.op == Op::box_filter) return static_cast<size_t>(std::floor(t.parameter));
     return size_t(gradient(t.op));
 }
 
@@ -127,8 +232,9 @@ size_t advance_layout(View& v, const Transform& t, bool inplace) {
     if (v.channels != (t.op == Op::rgb2gray ? 3u : 1u))
         throw std::invalid_argument("rgb2gray requires three channels; other transforms require one");
     const auto in = v.dtype;
-    if (in == DType::boolean && t.op != Op::greater && t.op != Op::invert)
-        throw std::invalid_argument("boolean images support only greater and invert");
+    if (in == DType::boolean && t.op != Op::greater && t.op != Op::invert &&
+        t.op != Op::integral && t.op != Op::remap)
+        throw std::invalid_argument("boolean images support only greater, invert, integral and remap");
     size_t radius = 0;
     switch (t.op) {
     case Op::rgb2gray:
@@ -138,6 +244,46 @@ size_t advance_layout(View& v, const Transform& t, bool inplace) {
     case Op::scharr:
         if (in == DType::u8) v.dtype = DType::f64;
         radius = unary_radius(t);
+        break;
+    case Op::box_filter:
+        if (t.border != Border::nearest && t.border != Border::reflect)
+            throw std::invalid_argument("box_filter border must be nearest or reflect");
+        if (!std::isfinite(t.parameter) || t.parameter < 0.0 || t.parameter > 100000.0)
+            throw std::invalid_argument("box_filter radius must be finite and in [0, 100000]");
+        if (in == DType::u8) v.dtype = DType::f64;
+        radius = static_cast<size_t>(std::floor(t.parameter));
+        break;
+    case Op::iir_gaussian:
+        if (t.border != Border::nearest && t.border != Border::reflect)
+            throw std::invalid_argument("iir_gaussian border must be nearest or reflect");
+        if (!std::isfinite(t.parameter) || t.parameter < 0.0)
+            throw std::invalid_argument("iir_gaussian sigma must be finite and non-negative");
+        if (in == DType::u8) v.dtype = DType::f64;
+        break;
+    case Op::remap:
+        if (v.rank() != 2)
+            throw std::invalid_argument("remap requires a 2D image");
+        if (t.border != Border::nearest && t.border != Border::reflect)
+            throw std::invalid_argument("remap border must be nearest or reflect");
+        if (t.aux_dtype != DType::f32 && t.aux_dtype != DType::f64)
+            throw std::invalid_argument("remap coordinates require float32 or float64 dtype");
+        if (t.aux_order < 0 || t.aux_order > 6)
+            throw std::invalid_argument("remap order must be in [0, 6]");
+        break;
+    case Op::parabolic_envelope:
+        if (!std::isfinite(t.parameter) || t.parameter < 0.0)
+            throw std::invalid_argument("parabolic_envelope scale must be finite and non-negative");
+        if (in == DType::u8) v.dtype = DType::f64;
+        break;
+    case Op::integral:
+        v.dtype = DType::f64;
+        break;
+    case Op::binary_pointwise:
+        if (static_cast<int>(t.binary_op) < 0 || static_cast<int>(t.binary_op) > 4)
+            throw std::invalid_argument("invalid binary_pointwise operator");
+        item_size(t.aux_dtype);
+        if (in == DType::u8 || (in == DType::f32 && t.aux_dtype == DType::f64))
+            v.dtype = DType::f64;
         break;
     case Op::cast_f32: v.dtype = DType::f32; break;
     case Op::cast_f64: v.dtype = DType::f64; break;
@@ -151,7 +297,8 @@ size_t advance_layout(View& v, const Transform& t, bool inplace) {
     case Op::invert: break;
     default: throw std::invalid_argument("invalid image transform");
     }
-    if (inplace && (v.dtype != in || v.channels != 1 || radius || t.op == Op::gaussian))
+    if (inplace && (v.dtype != in || v.channels != 1 || radius ||
+                    t.op == Op::gaussian || t.op == Op::box_filter || is_whole_op(t.op)))
         throw std::invalid_argument("in-place execution requires layout-preserving pointwise transforms");
     v.channels = 1;
     return radius;
@@ -161,7 +308,10 @@ std::uint64_t bits(double x) { return std::bit_cast<std::uint64_t>(x); }
 
 bool same_op(const Transform& a, const Transform& b) {
     return a.op == b.op && a.border == b.border && bits(a.parameter) == bits(b.parameter)
-        && bits(a.truncate) == bits(b.truncate) && a.precision == b.precision;
+        && bits(a.truncate) == bits(b.truncate) && a.precision == b.precision
+        && a.binary_op == b.binary_op && a.aux_a == b.aux_a && a.aux_b == b.aux_b
+        && a.aux_dtype == b.aux_dtype && a.aux_order == b.aux_order
+        && bits(a.aux_cval) == bits(b.aux_cval);
 }
 
 enum GaussianMode : unsigned { precise_mode = 1, fast_mode = 2 };
@@ -180,6 +330,7 @@ bool identity(const Transform& t, DType in, size_t rank, size_t radius) {
     // Fast and ND zero-radius passes copy floating input verbatim. The
     // precise 2D SDK still multiplies by one, which can quiet signaling NaNs.
     return (t.op == Op::cast_f32 && in == DType::f32) || (t.op == Op::cast_f64 && in == DType::f64) ||
+           (t.op == Op::box_filter && !radius && in != DType::u8) ||
            (t.op == Op::gaussian && !radius && in != DType::u8 && (rank != 2 || t.precision == GaussianPrecision::fast));
 }
 
@@ -207,6 +358,10 @@ struct Action {
     Op op;
     DType input;
     double parameter;
+    DType output = DType::f64;
+    BinaryOp binary_op = BinaryOp::sub;
+    const void* aux_a = nullptr;
+    DType aux_dtype = DType::f64;
 };
 struct Stage {
     size_t first, end, pc, stop;
@@ -214,9 +369,10 @@ struct Stage {
     size_t pixel_in, pixel_out, radius, halo;
     bool cropped; // SDK can write just the rows needed by its consumer
     bool uniform = false, factored = false; // eligible ND lowerings, not data-dependent decisions
+    bool whole = false, has_binary = false;
 
-    bool direct(bool whole, bool full_width) const {
-        return whole || !radius || (cropped && full_width);
+    bool direct(bool whole_frame, bool full_width) const {
+        return whole_frame || (!radius && !whole) || (cropped && full_width);
     }
     bool use_rows(bool cached) const { return cropped && (cached || output == DType::boolean); }
 };
@@ -226,6 +382,7 @@ struct Chain {
     std::vector<Stage> stages;
     View output;
     size_t halo = 0;
+    bool whole_frame = false, has_binary = false;
 
     size_t downstream(size_t i) const { return i+1 < stages.size() ? stages[i+1].halo : 0; }
 
@@ -236,20 +393,27 @@ struct Chain {
             const auto pixel_in = pixel_size(output);
             const auto radius = advance_layout(output, t, inplace);
             if (identity(t, in, output.rank(), radius)) continue;
+            const bool whole = is_whole_op(t.op);
+            whole_frame |= whole;
+            has_binary |= (t.op == Op::binary_pointwise);
             // Compare the rounded gradient at the SDK store, without writing
             // and rereading a floating plane. Byte gradients have distinct scaling.
             const bool compare = mask && i+1 == ops.size() && t.op == Op::greater && !stages.empty() &&
                                  stages.back().input != DType::u8 && gradient(ops[stages.back().first].op);
-            if (radius || stages.empty() || (stages.back().radius && !compare)) {
+            const bool separate = radius || whole;
+            if (separate || stages.empty() || ((stages.back().radius || stages.back().whole) && !compare)) {
                 stages.push_back({i, i+1, code.size(), code.size(), in, output.dtype,
                                   pixel_in, pixel_size(output), radius, 0,
-                                  v.rank() == 2 && radius && t.op == Op::gaussian});
+                                  v.rank() == 2 && radius && t.op == Op::gaussian,
+                                  false, false, whole, false});
             }
-            if (!radius) {
+            if (!separate) {
                 // The interleaved RGB read is lowered into the load itself.
-                if (t.op != Op::rgb2gray && !compare) code.push_back({t.op, in, t.parameter});
+                if (t.op != Op::rgb2gray && !compare)
+                    code.push_back({t.op, in, t.parameter, output.dtype, t.binary_op, t.aux_a, t.aux_dtype});
                 auto& s = stages.back();
                 if (compare) s.cropped = true;
+                s.has_binary |= (t.op == Op::binary_pointwise);
                 s.end = i+1;
                 s.stop = code.size();
                 s.output = output.dtype;
@@ -265,9 +429,32 @@ struct Chain {
     }
 };
 
+double read_aux_scalar(const void* data, DType dtype, size_t index) {
+    switch (dtype) {
+    case DType::u8: return static_cast<double>(static_cast<const U8*>(data)[index]);
+    case DType::f32: return static_cast<double>(static_cast<const float*>(data)[index]);
+    case DType::f64: return static_cast<const double*>(data)[index];
+    case DType::boolean: return static_cast<double>(static_cast<const U8*>(data)[index] != 0);
+    }
+    return 0.0;
+}
+
+double apply_binary_scalar(BinaryOp op, double a, double b) {
+    switch (op) {
+    case BinaryOp::sub: return a - b;
+    case BinaryOp::mul: return a * b;
+    case BinaryOp::div: return a / b;
+    case BinaryOp::min:
+        return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : (a < b ? a : b);
+    case BinaryOp::max:
+        return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : (a > b ? a : b);
+    }
+    return a;
+}
+
 // The accumulator is wide enough to represent every scalar input exactly.
 // A float operation rounds *before* its consumer, including a subsequent cast.
-template<size_t N> void evaluate(std::array<double, N>& values, std::span<const Action> code) {
+template<size_t N> void evaluate(std::array<double, N>& values, std::span<const Action> code, size_t pixel_offset = 0) {
     for (const auto& a : code) {
         switch (a.op) {
         case Op::cast_f32:
@@ -302,13 +489,20 @@ template<size_t N> void evaluate(std::array<double, N>& values, std::span<const 
             if (a.input == DType::u8)
                 for (auto& x : values) x *= 1.0 / 255.0;
             break;
+        case Op::binary_pointwise:
+            for (size_t j = 0; j < N; ++j) {
+                double res = apply_binary_scalar(a.binary_op, values[j], read_aux_scalar(a.aux_a, a.aux_dtype, pixel_offset + j));
+                if (a.output == DType::f32) res = static_cast<float>(res);
+                values[j] = res;
+            }
+            break;
         default: throw std::logic_error("non-pointwise instruction in image expression");
         }
     }
 }
 
 template<class Value, size_t N, class Emit>
-void expression(std::array<Value, N>& values, std::span<const Action> code, const Emit& emit) {
+void expression(std::array<Value, N>& values, std::span<const Action> code, const Emit& emit, size_t pixel_offset = 0) {
     if constexpr (std::is_same_v<Value, float>) {
         // A clamp selects the original operand for unordered comparisons.
         // Even an exact float-to-double conversion quiets a signaling NaN.
@@ -325,10 +519,10 @@ void expression(std::array<Value, N>& values, std::span<const Action> code, cons
         }
         std::array<double, N> wide;
         std::copy(values.begin(), values.end(), wide.begin());
-        evaluate(wide, code);
+        evaluate(wide, code, pixel_offset);
         emit(wide);
     } else {
-        evaluate(values, code);
+        evaluate(values, code, pixel_offset);
         emit(values);
     }
 }
@@ -395,6 +589,183 @@ void store(byte* dst, size_t i, DType type, const std::array<Value, N>& values) 
 
 template<class T> using NativeOutput = std::conditional_t<std::is_same_v<T, U8>, double, T>;
 
+template<class In, class Out>
+void box_filter_axis_into(const In* src, Out* dst, std::span<const size_t> shape, size_t axis,
+                          size_t radius, Border border) {
+    size_t total = 1;
+    for (size_t d : shape) total *= d;
+    const size_t len = shape[axis];
+    size_t stride = 1;
+    for (size_t d = axis + 1; d < shape.size(); ++d) stride *= shape[d];
+    if (radius == 0 || len == 0) {
+        for (size_t i = 0; i < total; ++i) dst[i] = static_cast<Out>(src[i]);
+        return;
+    }
+    const size_t win = 2 * radius + 1;
+    const double inv_win = 1.0 / static_cast<double>(win);
+    const size_t outer = total / (len * stride);
+    if (stride == 1) {
+        std::vector<double> line(len + 2 * radius);
+        for (size_t row = 0; row < outer; ++row) {
+            const In* in_row = src + row * len;
+            Out* out_row = dst + row * len;
+            bool finite = true;
+            for (size_t i = 0; i < len + 2 * radius; ++i) {
+                const auto pos = std::ptrdiff_t(i) - std::ptrdiff_t(radius);
+                const auto idx = size_t(pos) < len ? size_t(pos) : slimcv::detail::gaussian_boundary(pos, len, border);
+                const double val = static_cast<double>(in_row[idx]);
+                line[i] = val;
+                if (!std::isfinite(val)) finite = false;
+            }
+            if (finite) {
+                double sum = 0.0;
+                for (size_t k = 0; k < win; ++k) sum += line[k];
+                out_row[0] = static_cast<Out>(sum * inv_win);
+                for (size_t x = 1; x < len; ++x) {
+                    sum += line[x + win - 1] - line[x - 1];
+                    out_row[x] = static_cast<Out>(sum * inv_win);
+                }
+            } else {
+                for (size_t x = 0; x < len; ++x) {
+                    double sum = 0.0;
+                    for (size_t k = 0; k < win; ++k) sum += line[x + k];
+                    out_row[x] = static_cast<Out>(sum * inv_win);
+                }
+            }
+        }
+        return;
+    }
+    constexpr size_t strip_cap = 256;
+    const size_t strip_w = std::min(stride, strip_cap);
+    std::vector<double> acc(strip_w);
+    std::vector<size_t> map(len + 2 * radius);
+    for (size_t i = 0; i < len + 2 * radius; ++i) {
+        const auto pos = std::ptrdiff_t(i) - std::ptrdiff_t(radius);
+        map[i] = size_t(pos) < len ? size_t(pos) : slimcv::detail::gaussian_boundary(pos, len, border);
+    }
+    for (size_t s = 0; s < outer; ++s) {
+        const size_t base = s * len * stride;
+        for (size_t x0 = 0; x0 < stride; x0 += strip_w) {
+            const size_t cw = std::min(strip_w, stride - x0);
+            bool finite = true;
+            std::fill_n(acc.data(), cw, 0.0);
+            for (size_t y = 0; y < len; ++y) {
+                const In* row = src + base + y * stride + x0;
+                for (size_t c = 0; c < cw; ++c) {
+                    if (!std::isfinite(static_cast<double>(row[c]))) { finite = false; break; }
+                }
+                if (!finite) break;
+            }
+            if (finite) {
+                for (size_t k = 0; k < win; ++k) {
+                    const In* row = src + base + map[k] * stride + x0;
+                    for (size_t c = 0; c < cw; ++c) acc[c] += static_cast<double>(row[c]);
+                }
+                Out* out0 = dst + base + x0;
+                for (size_t c = 0; c < cw; ++c) out0[c] = static_cast<Out>(acc[c] * inv_win);
+                for (size_t y = 1; y < len; ++y) {
+                    const In* add_row = src + base + map[y + win - 1] * stride + x0;
+                    const In* sub_row = src + base + map[y - 1] * stride + x0;
+                    Out* out_row = dst + base + y * stride + x0;
+                    for (size_t c = 0; c < cw; ++c) {
+                        acc[c] += static_cast<double>(add_row[c]) - static_cast<double>(sub_row[c]);
+                        out_row[c] = static_cast<Out>(acc[c] * inv_win);
+                    }
+                }
+            } else {
+                for (size_t y = 0; y < len; ++y) {
+                    std::fill_n(acc.data(), cw, 0.0);
+                    for (size_t k = 0; k < win; ++k) {
+                        const In* row = src + base + map[y + k] * stride + x0;
+                        for (size_t c = 0; c < cw; ++c) acc[c] += static_cast<double>(row[c]);
+                    }
+                    Out* out_row = dst + base + y * stride + x0;
+                    for (size_t c = 0; c < cw; ++c) out_row[c] = static_cast<Out>(acc[c] * inv_win);
+                }
+            }
+        }
+    }
+}
+
+template<class T>
+void box_filter_into(const Transform& t, const T* src, byte* dst, size_t h, size_t w,
+                     std::span<const size_t> spatial) {
+    using Out = NativeOutput<T>;
+    auto* result = reinterpret_cast<Out*>(dst);
+    const std::array<size_t, 2> shape2{h, w};
+    const std::span<const size_t> dims = spatial.empty() ? std::span<const size_t>(shape2) : spatial;
+    const size_t rank = dims.size();
+    const size_t r = static_cast<size_t>(std::floor(t.parameter));
+    size_t total = 1;
+    for (size_t d : dims) total *= d;
+    if (rank == 1 || r == 0) {
+        box_filter_axis_into(src, result, dims, rank - 1, r, t.border);
+        return;
+    }
+    std::vector<Out> scratch(total);
+    Out* a = result;
+    Out* b = scratch.data();
+    if (rank % 2 == 0) std::swap(a, b);
+    box_filter_axis_into(src, a, dims, 0, r, t.border);
+    for (size_t axis = 1; axis < rank; ++axis) {
+        Out* next = (axis == rank - 1) ? result : (a == result ? scratch.data() : result);
+        box_filter_axis_into(a, next, dims, axis, r, t.border);
+        a = next;
+    }
+}
+
+void whole_kernel(const Transform& t, DType in_dtype, const void* src, byte* dst, size_t h, size_t w,
+                  std::span<const size_t> spatial) {
+    const std::array<size_t, 2> shape2{h, w};
+    const std::span<const size_t> dims = spatial.empty() ? std::span<const size_t>(shape2) : spatial;
+    const PixelType src_pt = pixel_type(in_dtype);
+    switch (t.op) {
+    case Op::iir_gaussian: {
+        std::vector<double> sigmas(dims.size(), t.parameter);
+        const PixelType dst_pt = in_dtype == DType::u8 ? PixelType::float64 : src_pt;
+        if (!slimcv::gaussian_iir_into(src, dst, src_pt, dst_pt, dims, sigmas, 0, IirMethod::young_van_vliet))
+            throw std::invalid_argument("iir_gaussian failed for given input or parameters");
+        return;
+    }
+    case Op::remap: {
+        RemapOptions opts;
+        opts.order = static_cast<RemapOrder>(t.aux_order);
+        opts.border = t.border == Border::reflect ? GaussianBorder::reflect : GaussianBorder::nearest;
+        opts.cval = t.aux_cval;
+        opts.prefilter = true;
+        if (!slimcv::remap_2d_into(src, t.aux_a, t.aux_b, dst, src_pt, pixel_type(t.aux_dtype), src_pt,
+                                   h, w, 1, h, w, opts))
+            throw std::invalid_argument("remap failed for given input or coordinates");
+        return;
+    }
+    case Op::parabolic_envelope: {
+        const bool lower = t.aux_order != 0;
+        if (in_dtype == DType::u8) {
+            size_t total = 1;
+            for (size_t d : dims) total *= d;
+            const auto* s = static_cast<const U8*>(src);
+            auto* out = reinterpret_cast<double*>(dst);
+            for (size_t i = 0; i < total; ++i) out[i] = static_cast<double>(s[i]);
+            slimcv::parabolic_envelope_nd_into<double>(out, out, dims, {}, lower, t.parameter);
+        } else if (in_dtype == DType::f32) {
+            slimcv::parabolic_envelope_nd_into<float>(static_cast<const float*>(src),
+                                                      reinterpret_cast<float*>(dst), dims, {}, lower, t.parameter);
+        } else {
+            slimcv::parabolic_envelope_nd_into<double>(static_cast<const double*>(src),
+                                                       reinterpret_cast<double*>(dst), dims, {}, lower, t.parameter);
+        }
+        return;
+    }
+    case Op::integral: {
+        std::vector<size_t> shape_vec(dims.begin(), dims.end());
+        slimcv::integral_image_into(src, dst, src_pt, PixelType::float64, shape_vec);
+        return;
+    }
+    default:
+        throw std::logic_error("invalid whole-frame pipeline transform");
+    }
+}
+
 template<class T, class... Dims>
 void native(const Transform& t, const T* src, byte* dst, Dims... dims) {
     auto* result = reinterpret_cast<NativeOutput<T>*>(dst);
@@ -431,16 +802,26 @@ void dispatch_numeric(DType dtype, const void* data, const F& dispatch) {
     }
 }
 
-void scalar_expression(const View& v, std::span<const Action> code, DType output, byte* dst) {
+void scalar_expression(const View& v, std::span<const Action> code, DType output, byte* dst, size_t pixel_offset = 0) {
     scan(v, [&](size_t i, auto& values) {
-        expression(values, code, [&](const auto& result) { store(dst, i, output, result); });
+        expression(values, code, [&](const auto& result) { store(dst, i, output, result); }, pixel_offset + i);
     });
 }
 
 void apply(Ops ops, std::span<const Action> code, const View& v, DType output, size_t radius,
-           byte* dst, CpuPath& path, std::span<const size_t> spatial) {
+           byte* dst, CpuPath& path, std::span<const size_t> spatial, size_t pixel_offset = 0) {
     const auto& first = ops.front();
     const auto* src = static_cast<const byte*>(v.data);
+    if (is_whole_op(first.op)) {
+        whole_kernel(first, v.dtype, v.data, dst, v.height, v.width, spatial);
+        return;
+    }
+    if (first.op == Op::box_filter) {
+        dispatch_numeric(v.dtype, v.data, [&](const auto* pixels) {
+            box_filter_into(first, pixels, dst, v.height, v.width, spatial);
+        });
+        return;
+    }
     if (!radius) {
         if (v.channels == 1 && first.op != Op::gaussian && backend::vector_pointwise(v, ops, dst)) {
             path.bits |= CpuPath::vectorized;
@@ -448,7 +829,7 @@ void apply(Ops ops, std::span<const Action> code, const View& v, DType output, s
         }
         const bool sdk = ops.size() == 1 && (first.op == Op::gaussian ||
                          (sdk_pointwise(first.op, v.dtype) && src != dst));
-        if (!sdk) return scalar_expression(v, code, output, dst);
+        if (!sdk) return scalar_expression(v, code, output, dst, pixel_offset);
     }
     dispatch_numeric(v.dtype, v.data, [&](const auto* pixels) {
         if (radius && !spatial.empty()) native(first, pixels, dst, spatial);
@@ -457,17 +838,18 @@ void apply(Ops ops, std::span<const Action> code, const View& v, DType output, s
 }
 
 void apply(const Chain& chain, const Stage& s, const byte* src, byte* dst, size_t h, size_t w,
-           CpuPath& path, std::span<const size_t> spatial = {}) {
+           CpuPath& path, std::span<const size_t> spatial = {}, size_t pixel_offset = 0) {
     const auto ops = Ops(chain.ops).subspan(s.first, s.end - s.first);
     const auto code = std::span<const Action>(chain.code).subspan(s.pc, s.stop - s.pc);
     const View v{src, h, w, ops.front().op == Op::rgb2gray ? 3u : 1u, s.input};
-    apply(ops, code, v, s.output, s.radius, dst, path, spatial);
+    apply(ops, code, v, s.output, s.radius, dst, path, spatial, pixel_offset);
 }
 
 size_t ceil_div(size_t n, size_t d) { return 1 + (n-1)/d; }
 size_t before(size_t pos, size_t halo) { return pos > halo ? pos - halo : 0; }
 
-enum class Device { automatic, cpu, cuda };
+enum class Device { automatic, cpu, cuda, vulkan };
+inline bool explicit_gpu(Device d) { return d == Device::cuda || d == Device::vulkan; }
 Device requested_device() {
 #ifdef _MSC_VER
     char value[16];
@@ -482,7 +864,8 @@ Device requested_device() {
     if (value[0] == 'c' && value[1] == 'p' && value[2] == 'u' && !value[3]) return Device::cpu;
     if (std::strcmp(value, "auto") == 0) return Device::automatic;
     if (std::strcmp(value, "cuda") == 0) return Device::cuda;
-    throw std::invalid_argument("SLIMCV_PIPELINE_BACKEND must be auto, cpu or cuda");
+    if (std::strcmp(value, "vulkan") == 0) return Device::vulkan;
+    throw std::invalid_argument("SLIMCV_PIPELINE_BACKEND must be auto, cpu, cuda or vulkan");
 }
 
 #if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
@@ -556,12 +939,13 @@ size_t gaussian_mask_stride(const View& v, Branches branches, int limit) {
 }
 
 bool direct_cpu(const View& v, Ops ops, const Controls& ctx) {
-    if (ops.size() != 1 || ctx.inplace || ctx.device == Device::cuda || !ctx.standard_fp) return false;
+    if (ops.size() != 1 || ctx.inplace || explicit_gpu(ctx.device) || !ctx.standard_fp) return false;
     // Fast Gaussian always takes the planned row path, even on tiny planes,
     // so its row workspace can be reused by owning and preallocated runs.
     if (ops.front().precision != GaussianPrecision::precise) return false;
     const auto n = v.height*v.width;
     const auto op = ops.front().op;
+    if (op >= Op::box_filter) return false;
     // ND stencils can have a volume or factored implementation even below
     // the pixel cutoff. Flat transforms never need those decisions.
     if (n < min_tuned_pixels) return v.rank() <= 2 || (!gradient(op) && op != Op::gaussian);
@@ -763,7 +1147,7 @@ struct Program {
     size_t cache = 0, budget = 0, band_stride = 0;
     bool shared_read = false, single_stage = false, warm_trials = false, short_job = false;
     bool shared_derivatives = false, tensor = false, band_trials = false;
-    bool fast_direct = false;
+    bool fast_direct = false, whole_frame = false;
     unsigned gaussian_modes = 0;
     std::string_view sdk_simd = "scalar";
     double fold_limit = 0;
@@ -866,6 +1250,7 @@ struct Program {
     }
 
     TilePlan tiled(size_t target) const {
+        if (whole_frame) return layout(height, width);
         if (!halo) return layout(std::min(height, target), 1);
         if (height*width <= target) return layout(height, width);
         if (input.rank() != 2) {
@@ -923,7 +1308,7 @@ struct Program {
         if (band_stride) {
             const auto strips = height/(input.dtype == DType::u8 ? 4*halo : min_mask_rows);
             cap = std::min({cap, std::max(size_t{1}, strips), budget/plan.stride});
-        } else if (plan.tiles == 1 && (halo || !single_stage)) {
+        } else if (plan.tiles == 1 && (halo || whole_frame || !single_stage)) {
             const bool single = chains.size() == 1 && operations == 1;
             if (halo && single_stage && input.rank() == 2) cap = std::min(cap, height);
             if (fast_direct) cap = std::min(cap, std::max(size_t{1}, budget/plan.stride));
@@ -969,7 +1354,7 @@ struct Program {
     }
 
     void profile_key(Trials& trials, size_t choices) const {
-        if (choices == 1 || operations > 128 || chains.size() > 128 || context.device == Device::cuda) return;
+        if (choices == 1 || operations > 128 || chains.size() > 128 || explicit_gpu(context.device)) return;
         auto& key = trials.key;
         key.reserve(std::min(size_t{4096}, 128 + 24*operations + 64*choices));
         key = band_stride ? (input.dtype == DType::u8 ? "rgbrows:" : "maskrows:") :
@@ -987,6 +1372,7 @@ struct Program {
             add(chain.ops.size());
             for (const auto& op : chain.ops) {
                 add(op.op); add(bits(op.parameter)); add(op.border); add(bits(op.truncate)); add(op.precision);
+                add(op.binary_op); add(op.aux_dtype); add(op.aux_order); add(bits(op.aux_cval));
             }
         }
         for (size_t i = 0; i < choices; ++i) {
@@ -1015,6 +1401,7 @@ struct Program {
         for (const auto ops : branches) {
             auto& chain = chains.emplace_back(input, ops, ctx.inplace || strided.has_value(), mask);
             halo = std::max(halo, chain.halo);
+            whole_frame |= chain.whole_frame || (v.rank() >= 3 && chain.halo && chain.has_binary);
             operations += ops.size();
             passes += chain.stages.size();
             streams += pixel_size(chain.output);
@@ -1040,11 +1427,17 @@ struct Program {
             }
             for (const auto& op : ops) {
                 gaussian_modes |= gaussian_mode(op);
-                auto info = describe(op);
+                auto info = describe_op(op);
                 if (v.rank() == 1 && gradient(op.op)) {
                     info.ops_per_pixel = v.dtype == DType::u8 ? 3 : 1;
                 } else if (op.op == Op::gaussian) {
                     info.ops_per_pixel *= 0.5 * v.rank();
+                } else if (op.op == Op::box_filter) {
+                    info.ops_per_pixel = 4.0 * v.rank();
+                } else if (op.op == Op::iir_gaussian || op.op == Op::parabolic_envelope) {
+                    info.ops_per_pixel *= 0.5 * v.rank();
+                } else if (op.op == Op::integral) {
+                    info.ops_per_pixel = 2.0 * v.rank();
                 } else if (v.rank() >= 3 && gradient(op.op)) {
                     info.ops_per_pixel = 2.0 * v.rank() * slimcv::detail::gradient_nd_taps(v.rank());
                     dense_workers = slimcv::detail::gradient_nd_workers(height*width, v.rank(), v.rank(), ctx.limit);
@@ -1059,7 +1452,7 @@ struct Program {
         }
         // Only the existing 2D floating gradient + greater lowering produces
         // a cropped boolean stage. Its FP and backend checks apply to both.
-        const auto mask_stride = mask && ctx.device != Device::cuda ? gaussian_mask_stride(v, branches, ctx.limit) : 0;
+        const auto mask_stride = mask && !explicit_gpu(ctx.device) ? gaussian_mask_stride(v, branches, ctx.limit) : 0;
         shared_derivatives = (mask_stride && chains.size() > 1) ||
             (chains.size() == 2 && std::all_of(chains.begin(), chains.end(), [](const Chain& c) {
                 return c.stages.size() == 1 && c.stages.front().cropped && c.output.dtype == DType::boolean;
@@ -1094,20 +1487,26 @@ struct Program {
             total_ops -= 6; // three horizontal and three vertical differences
         }
         const auto n = height*width;
+        const bool has_cycle4 = std::any_of(branches.begin(), branches.end(), [](Ops ops) {
+            return std::any_of(ops.begin(), ops.end(), [](const Transform& t) { return t.op >= Op::box_filter; });
+        });
+        constexpr size_t cycle4_auto_min_pixels = 262144;
+        const bool auto_eligible = has_cycle4 ? (n >= cycle4_auto_min_pixels)
+                                              : (n >= min_tuned_pixels && ((halo && v.rank() >= 2) || total_ops > streams));
         // DMA cannot remove the host traffic of a simple streaming pass.
         // Keep cold and tiny calls entirely independent of the CUDA runtime.
         if (cuda_build && ctx.device == Device::automatic && ctx.standard_fp && !ctx.inplace && !strided &&
-            n >= min_tuned_pixels && passes && ((halo && v.rank() >= 2) || total_ops > streams) &&
+            passes && auto_eligible &&
             std::none_of(branches.begin(), branches.end(), [](Ops ops) { return ops.empty(); }))
             device_cost = backend::gpu_cost(v, branches);
         if ((ctx.cuda || device_cost) && chains.size() > 1) {
             device_branches.reserve(chains.size());
             for (const auto& chain : chains) device_branches.emplace_back(chain.ops);
         }
-        single_stage = chains.size() == 1 && passes == 1 && (!halo || v.rank() <= 2);
+        single_stage = chains.size() == 1 && passes == 1 && ((!halo && !whole_frame) || v.rank() <= 2);
         fast_direct = single_stage && halo &&
             chains.front().ops[chains.front().stages.front().first].precision == GaussianPrecision::fast;
-        if (!halo) {
+        if (!halo && !whole_frame) {
             height = n; width = 1; // pointwise chains are flat spans
             shared_read = chains.size() > 1 && std::all_of(chains.begin(), chains.end(),
                 [](const Chain& c) { return !c.stages.empty(); });
@@ -1119,7 +1518,9 @@ struct Program {
                     common = std::min(common, code.size());
                     size_t j = 0;
                     while (j < common && first[j].op == code[j].op && first[j].input == code[j].input &&
-                           bits(first[j].parameter) == bits(code[j].parameter)) ++j;
+                           bits(first[j].parameter) == bits(code[j].parameter) &&
+                           first[j].output == code[j].output && first[j].binary_op == code[j].binary_op &&
+                           first[j].aux_a == code[j].aux_a && first[j].aux_dtype == code[j].aux_dtype) ++j;
                     common = j;
                 }
             }
@@ -1131,7 +1532,11 @@ struct Program {
         };
         if (!strided) sdk_simd = sdk_backend(ctx.avx && (halo || (!shared_read && !ctx.inplace &&
             std::any_of(chains.begin(), chains.end(), uses_sdk))));
+#ifdef __wasm_simd128__
+        if (fast_direct) sdk_simd = width >= 4 && slimcv::detail::simd_enabled_by_environment() ? "wasm128" : "scalar";
+#else
         if (fast_direct) sdk_simd = ctx.avx && width >= 8 ? "avx2" : "scalar";
+#endif
         // Count simultaneous input/output streams and both live temporaries;
         // branch scratch is recycled, not multiplied by the number of outputs.
         const size_t working_pixel = streams + scratch_pixel[0] + scratch_pixel[1];
@@ -1153,7 +1558,7 @@ struct Program {
             (passes == 1 || (tensor && below_cutoff && n <= retained_bytes / working_pixel));
         const bool sdk_stencil = direct && v.rank() <= 2;
         if (below_cutoff && sdk_stencil && v.rank() == 2 && v.dtype == DType::f32 && ctx.limit > 1 &&
-            ctx.device != Device::cuda && ctx.avx && slimcv::detail::gaussian_band_shape(height, width, cached_kernel.radius)) {
+            !explicit_gpu(ctx.device) && ctx.avx && slimcv::detail::gaussian_band_shape(height, width, cached_kernel.radius)) {
             // Bound each band by useful pixels, both passes' tap visits and
             // enough output rows to amortize filling the vertical tap ring.
             const auto radius = cached_kernel.radius;
@@ -1169,7 +1574,7 @@ struct Program {
         const bool serial_span = !halo && passes == 1 && chains.size() == 1 && ctx.limit == 1;
         const bool small = n < min_tuned_pixels || !passes || serial_span || !ctx.standard_fp ||
                            (direct && (ctx.limit == 1 || (below_cutoff && dense_workers == 1)));
-        const bool stream = !halo && single_stage;
+        const bool stream = !halo && !whole_frame && single_stage;
         // Both dense and strided numeric spans have a validated, unchanged
         // floating layout. Resolve packet precision once, not per worker or
         // row. The backend itself remains a per-submission context guard.
@@ -1228,8 +1633,8 @@ struct Program {
         const size_t available = cache - std::min(cache/2, kernel);
         size_t target = small ? n : std::max(size_t{1}, available/working_pixel);
         if ((!halo || v.rank() == 2) && preferred > 1) target = std::min(target, ceil_div(n, size_t(preferred)));
-        const auto primary = direct || band_stride || stream ? layout(height, width) : tiled(target);
-        const bool explore = !small && ctx.device != Device::cuda;
+        const auto primary = direct || band_stride || stream || whole_frame ? layout(height, width) : tiled(target);
+        const bool explore = !small && !explicit_gpu(ctx.device);
         add_cpu(primary, preferred, explore);
         short_job = band_trials || (single_stage && n <= cost::short_stream_bytes / streams &&
                     (cost.family == Family::stencil || cost.ops_per_pixel <= streams));
@@ -1255,7 +1660,7 @@ struct Program {
         // At most four team-only choices fit full windows in 16 submissions.
         // A lone CPU contender also needs a warm median before probing CUDA.
         warm_trials = (count == 1 && device_cost) ||
-                      ((direct || band_stride || stream) && count > 1 && ctx.device != Device::cuda);
+                      ((direct || band_stride || stream) && count > 1 && !explicit_gpu(ctx.device));
     }
 
     Trials* device_trials(const View& source) {
@@ -1317,7 +1722,7 @@ struct Program {
     // hint wins the first calls but is still challenged on this process.
     size_t choose(std::mutex& mutex, Trials* accelerated) {
         if (count == 1 && !accelerated) return 0;
-        if (context.device == Device::cuda) return candidates[count-1].schedule.cuda ? count-1 : 0;
+        if (explicit_gpu(context.device)) return candidates[count-1].schedule.cuda ? count-1 : 0;
         std::lock_guard guard(mutex);
         if (accelerated) {
             const auto ticket = accelerated->tickets++;
@@ -1456,12 +1861,15 @@ void execute_chain(const Program& p, const Chain& chain, const TilePlan& plan, s
             const size_t source_stride = i ? cols : p.width;
             for (size_t r = 0; r < bottom-y; ++r)
                 apply(chain, s, src + (r*source_stride+x-left)*s.pixel_in,
-                      buffer + r*p.width*s.pixel_out, 1, right-x, path);
+                      buffer + r*p.width*s.pixel_out, 1, right-x, path, {}, (y+r)*p.width + x);
         } else if (!i && cols != p.width && !s.radius) {
             for (size_t r = 0; r < end-top; ++r)
-                apply(chain, s, src + r*p.width*s.pixel_in, buffer + r*cols*s.pixel_out, 1, cols, path);
+                apply(chain, s, src + r*p.width*s.pixel_in, buffer + r*cols*s.pixel_out, 1, cols, path, {}, (top+r)*p.width + left);
+        } else if (cols != p.width && s.has_binary) {
+            for (size_t r = 0; r < end-top; ++r)
+                apply(chain, s, src + r*cols*s.pixel_in, buffer + r*cols*s.pixel_out, 1, cols, path, {}, (top+r)*p.width + left);
         } else {
-            apply(chain, s, src, buffer, end-top, cols, path);
+            apply(chain, s, src, buffer, end-top, cols, path, {}, top*p.width + left);
         }
         if (direct) return;
         // Non-cropping kernels also produced their own halo. Skip it here.
@@ -1534,12 +1942,12 @@ void execute_nd_tile(const Program& p, const TilePlan& plan, size_t index, const
         const auto& chain = p.chains[b];
         const auto in = pixel_size(p.input), out = pixel_size(chain.output);
         auto* dst = static_cast<byte*>(outputs[b]) + output_offset*out;
-        if (!chain.halo) {
+        if (!chain.halo && !chain.whole_frame) {
             // A pointwise or identity sibling needs neither padding nor scratch.
             const auto* src = input + output_offset*in;
             box_runs(shape, shape, extent, rank, [&](size_t i, size_t j, size_t n) {
                 if (chain.stages.empty()) std::memcpy(dst+j*out, src+i*in, n*in);
-                else apply(chain, chain.stages.front(), src+i*in, dst+j*out, 1, n, path);
+                else apply(chain, chain.stages.front(), src+i*in, dst+j*out, 1, n, path, {}, output_offset + i);
             });
             continue;
         }
@@ -1611,7 +2019,7 @@ void execute_nd_tile(const Program& p, const TilePlan& plan, size_t index, const
 
 void execute_tile(const Program& p, const TilePlan& plan, size_t index, const byte* src, Outputs outputs,
                   byte* scratch, CpuPath& path, const Kernel* kernel) {
-    if (p.halo && p.input.rank() != 2) {
+    if ((p.halo || p.whole_frame) && p.input.rank() != 2) {
         execute_nd_tile(p, plan, index, src, outputs, scratch, path, kernel);
         return;
     }
@@ -1637,9 +2045,9 @@ void execute_tile(const Program& p, const TilePlan& plan, size_t index, const by
                     auto values = shared;
                     expression(values, suffix, [&](const auto& result) {
                         store(static_cast<byte*>(outputs[b]), y+i, branch.output.dtype, result);
-                    });
+                    }, y + i);
                 }
-            });
+            }, y + i);
         });
         return;
     }
@@ -1894,15 +2302,18 @@ CpuPath execute(const Program& p, TilePlan& plan, const View& input, Outputs out
                 serial_native(input, chain.ops[s.first], s.radius, false, dst, p.context.avx);
             else {
                 // Preserve signed line derivatives; a 1 x N image is 2D.
-                const std::span<const size_t> line(&input.width, input.rank() == 1 ? 1 : 0);
-                apply(chain, s, src, dst, p.height, p.width, path, line);
+                const auto full_shape = input.shape();
+                const std::span<const size_t> spatial_span(
+                    full_shape.data(),
+                    (s.radius || s.whole) && input.rank() != 2 ? input.rank() : size_t(input.rank() == 1 ? 1 : 0));
+                apply(chain, s, src, dst, p.height, p.width, path, spatial_span);
             }
         } else {
             execute_tile(p, plan, 0, src, outputs, scratch, path, kernel.get());
         }
         return path;
     }
-    const bool flat = !p.halo && p.single_stage;
+    const bool flat = !p.halo && !p.whole_frame && p.single_stage;
     std::exception_ptr failure;
     std::mutex lock;
     std::atomic<unsigned> used{0};
@@ -1915,7 +2326,7 @@ CpuPath execute(const Program& p, TilePlan& plan, const View& input, Outputs out
                 const auto& chain = p.chains.front();
                 const auto& s = chain.stages.front();
                 apply(chain, s, src + begin*s.pixel_in, static_cast<byte*>(outputs.front()) + begin*s.pixel_out,
-                      end - begin, 1, path);
+                      end - begin, 1, path, {}, begin);
             } else {
                 for (size_t i = begin; i < end; ++i)
                     execute_tile(p, plan, i, src, outputs, workspace, path, kernel.get());
@@ -1974,13 +2385,14 @@ struct Report {
     size_t cuda_payload = 0, cuda_transfer = 0, cuda_prefix = 0;
     double cuda_estimate = 0, cuda_setup = 0;
     unsigned gaussian_modes = 0;
+    bool vulkan = false;
 };
 } // namespace
 
 bool can_stream_gaussian_masks(const View& input, Branches branches) {
     if (input.rank() != 2 || branches.size() < 2) return false;
     const auto ctx = checked_context(input);
-    return ctx.device != Device::cuda && mask_backend(input, ctx, backend::vector_backend()) &&
+    return !explicit_gpu(ctx.device) && mask_backend(input, ctx, backend::vector_backend()) &&
            gaussian_mask_stride(input, branches, ctx.limit);
 }
 
@@ -2123,6 +2535,7 @@ struct ImageEngine::State {
 
     std::shared_ptr<Program> prepare(const View& v, Branches branches, Context ctx, std::uintptr_t output_alignment,
                                      const std::optional<Strides>& strides = std::nullopt) {
+        check_aux_buffers(v, branches, ctx.inplace);
         if (ctx.limit > 1 && v.height*v.width >= min_tuned_pixels) ctx.limit = cost::team_limit(ctx.limit);
         // Use the same SDK dispatch and timing key for owning and direct
         // destinations. Chains and in-place operations still use the vector VM.
@@ -2136,9 +2549,11 @@ struct ImageEngine::State {
         ctx.alignment = size_t{1} << std::min(6, std::countr_zero(addresses));
         // The rounded Gaussian radius is itself part of the compiled layout.
         if (!ctx.standard_fp) return std::make_shared<Program>(v, branches, ctx, strides, vector);
-        if (ctx.device == Device::cuda && !strides && !ctx.inplace &&
+        if (explicit_gpu(ctx.device) && !strides && !ctx.inplace &&
             std::none_of(branches.begin(), branches.end(), [](Ops ops) { return ops.empty(); }))
-            ctx.cuda = backend::gpu_supports(v, branches.front());
+            ctx.cuda = std::all_of(branches.begin(), branches.end(), [&](Ops ops) {
+                return backend::gpu_supports(v, ops);
+            });
         const auto lookup = [&]() -> std::shared_ptr<Program> {
             const auto found = std::find_if(recent.begin(), recent.end(),
                 [&](const auto& p) { return p->matches(v, branches, ctx, strides); });
@@ -2183,7 +2598,7 @@ struct ImageEngine::State {
         const bool gpu = plan.cuda && (p.device_branches.empty()
             ? backend::gpu_run(input, p.chains.front().ops, outputs.front(), &plan.workers)
             : backend::gpu_run_group(input, p.device_branches, outputs, plan.workers, group));
-        const bool fallback = !gpu && (plan.cuda || p.context.device == Device::cuda);
+        const bool fallback = !gpu && (plan.cuda || explicit_gpu(p.context.device));
         if (plan.cuda && !gpu) {
             if (accelerated) {
                 std::lock_guard guard(mutex);
@@ -2236,6 +2651,7 @@ struct ImageEngine::State {
                 fallback, pressure, path, simd, elapsed};
         last.workers = workers;
         last.gaussian_modes = p.gaussian_modes;
+        last.vulkan = gpu && p.context.device == Device::vulkan;
         if (p.device_cost) {
             last.cuda_payload = p.device_cost.payload;
             last.cuda_transfer = p.device_cost.transfer;
@@ -2341,6 +2757,7 @@ bool ImageEngine::can_run_inplace(View v, Ops ops) {
 View ImageEngine::output_spec(View input, Ops ops) {
     const auto spec = infer_layout(input, ops);
     check_buffer(input);
+    check_aux_buffers(input, {&ops, 1});
     return spec;
 }
 
@@ -2483,7 +2900,7 @@ std::string ImageEngine::explain() const {
     if (r.halo && r.input.rank() != 2) dimensions(plan.block[0] ? plan.block : r.input.shape());
     else out << plan.rows << 'x' << plan.cols;
     out << " tiles=" << plan.tiles << " halo=" << r.halo << " workers=" << r.workers << " simd=" << r.simd
-        << " backend=" << (plan.cuda ? "cuda" : "cpu") << " scratch_bytes=" << plan.workspace_bytes()
+        << " backend=" << (plan.cuda ? (r.vulkan ? "vulkan" : "cuda") : "cpu") << " scratch_bytes=" << plan.workspace_bytes()
         << " cache_target_bytes=" << r.cache << " team_budget_bytes=" << r.budget << " candidates=" << r.choices
         << " samples=" << r.samples << " mean_us=" << r.micros;
     if (r.workers != plan.workers) out << " requested_team=" << plan.workers;

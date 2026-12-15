@@ -6,6 +6,8 @@
 
 namespace slimcv::pipeline {
 
+enum class BackendKind { cpu, cuda, vulkan };
+
 // Immutable, owning CUDA image on the first visible device. Copies share the
 // allocation; a run never overwrites a live image, even across calling threads.
 // All operations complete before returning. Unlike automatic dispatch,
@@ -49,5 +51,12 @@ bool gpu_supports(View input, std::span<const Transform> ops);
 // If supplied, workers passes the caller's cap and receives the actual number
 // of publication workers on success. Unbudgeted callers publish serially.
 bool gpu_run(View input, std::span<const Transform> ops, void* output, int* workers = nullptr);
+
+using slimcv::pipeline::BackendKind;
+BackendKind active_gpu_backend();
+bool vulkan_available();
+std::string vulkan_name();
+bool vulkan_supports(View input, std::span<const Transform> ops);
+bool vulkan_run(View input, std::span<const Transform> ops, void* output);
 
 } // namespace slimcv::pipeline::backend

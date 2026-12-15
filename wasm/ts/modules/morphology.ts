@@ -20,6 +20,49 @@ type ArrayLikeInput = NDArray | AnyTypedArray | Uint8ClampedArray | any[];
 type FootprintItem = [ArrayLikeInput, number];
 type FootprintInput = ArrayLikeInput | FootprintItem[] | null;
 
+export type AlphaTreeMetric = 'l1' | 'linf' | 'l_inf' | 'l2';
+export type ExtinctionAttribute = 'area' | 'volume' | 'dynamics';
+export type ExtinctionExtrema = 'maxima' | 'minima' | 'max' | 'min';
+
+export interface MinTreeOptions {
+  connectivity?: number;
+}
+
+export interface AlphaTreeOptions {
+  metric?: AlphaTreeMetric;
+}
+
+export interface WatershedCutsOptions {
+  connectivity?: number;
+}
+
+export interface ExtinctionValuesOptions {
+  attribute?: ExtinctionAttribute;
+  connectivity?: number;
+  extrema?: ExtinctionExtrema;
+}
+
+export interface ChordMorphologyOptions {
+  mode?: string;
+  cval?: number;
+  out?: NDArray | null;
+}
+
+export interface NonflatMorphologyOptions {
+  mode?: string;
+  cval?: number;
+  out?: NDArray | null;
+}
+
+export interface MedialAxis3DOptions {
+  return_distance?: boolean;
+}
+
+export interface PruneSkeletonSpursOptions {
+  min_length?: number;
+  preserve_cycles?: boolean;
+}
+
 const MORPHOLOGY_OPS = [
   'erosion',
   'dilation',
@@ -1686,16 +1729,616 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     }
   }
 
+  function distance_transform_edt(
+    input: ArrayLikeInput,
+    sampling: number | readonly number[] | null = null,
+    return_distances = true,
+    return_indices = false,
+  ): NDArray | [NDArray, NDArray] {
+    const arr = asNDArray(input);
+    const sp = sampling === null ? [] : typeof sampling === 'number' ? new Array<number>(arr.ndim).fill(sampling) : [...sampling];
+    const vSp = toVecDouble(mod, sp);
+    try {
+      const outs = withInputBuffer(mod, arr, (ip, idt, ish) =>
+        readOutputArrayList(
+          mod,
+          mod.morphology_distance_transform_edt(ip, idt, ish, vSp, return_distances, return_indices),
+        ),
+      );
+      if (return_distances && return_indices) {
+        return [outs[0], outs[1]];
+      }
+      return outs[0];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vSp.delete();
+    }
+  }
+
+  function distance_transform_cdt(
+    input: ArrayLikeInput,
+    metric = 'cityblock',
+    return_distances = true,
+    return_indices = false,
+  ): NDArray | [NDArray, NDArray] {
+    const arr = asNDArray(input);
+    try {
+      const outs = withInputBuffer(mod, arr, (ip, idt, ish) =>
+        readOutputArrayList(
+          mod,
+          mod.morphology_distance_transform_cdt(ip, idt, ish, metric, return_distances, return_indices),
+        ),
+      );
+      if (return_distances && return_indices) {
+        return [outs[0], outs[1]];
+      }
+      return outs[0];
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function signed_distance_transform(
+    input: ArrayLikeInput,
+    sampling: number | readonly number[] | null = null,
+  ): NDArray {
+    const arr = asNDArray(input);
+    const sp = sampling === null ? [] : typeof sampling === 'number' ? new Array<number>(arr.ndim).fill(sampling) : [...sampling];
+    const vSp = toVecDouble(mod, sp);
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) => {
+        const out = mod.morphology_signed_distance_transform(ip, idt, ish, vSp);
+        try {
+          return readOutputArray(mod, out);
+        } finally {
+          out.delete?.();
+        }
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vSp.delete();
+    }
+  }
+
+  function parabolic_erosion(
+    image: ArrayLikeInput,
+    scale = 1.0,
+    sampling: number | readonly number[] | null = null,
+  ): NDArray {
+    const arr = asNDArray(image);
+    const sp = sampling === null ? [] : typeof sampling === 'number' ? new Array<number>(arr.ndim).fill(sampling) : [...sampling];
+    const vSp = toVecDouble(mod, sp);
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) => {
+        const out = mod.morphology_parabolic_erosion(ip, idt, ish, scale, vSp);
+        try {
+          return readOutputArray(mod, out);
+        } finally {
+          out.delete?.();
+        }
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vSp.delete();
+    }
+  }
+
+  function parabolic_dilation(
+    image: ArrayLikeInput,
+    scale = 1.0,
+    sampling: number | readonly number[] | null = null,
+  ): NDArray {
+    const arr = asNDArray(image);
+    const sp = sampling === null ? [] : typeof sampling === 'number' ? new Array<number>(arr.ndim).fill(sampling) : [...sampling];
+    const vSp = toVecDouble(mod, sp);
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) => {
+        const out = mod.morphology_parabolic_dilation(ip, idt, ish, scale, vSp);
+        try {
+          return readOutputArray(mod, out);
+        } finally {
+          out.delete?.();
+        }
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    } finally {
+      vSp.delete();
+    }
+  }
+
+  function morphological_gradient(
+    image: ArrayLikeInput,
+    footprint: ArrayLikeInput | null = null,
+    options: { mode?: string; cval?: number; out?: NDArray | null } = {},
+  ): NDArray {
+    const arr = asNDArray(image);
+    const fpArr = footprint ? asNDArray(footprint) : null;
+    try {
+      const res = withInputBuffer(mod, arr, (ip, idt, ish) =>
+        withOptionalInputBuffer(mod, fpArr, (fp, fdt, fsh) => {
+          const out = mod.exposed_morphological_gradient(
+            ip,
+            idt,
+            ish,
+            fp,
+            fdt,
+            fsh,
+            fpArr !== null,
+            options.mode ?? 'reflect',
+            options.cval ?? 0,
+          );
+          try {
+            return readOutputArray(mod, out);
+          } finally {
+            out.delete?.();
+          }
+        }),
+      );
+      return options.out ? writeOut(res, options.out) : res;
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function binary_fill_holes(
+    image: ArrayLikeInput,
+    structure: ArrayLikeInput | null = null,
+  ): NDArray {
+    const arr = asNDArray(image);
+    const stArr = structure ? asNDArray(structure) : null;
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) =>
+        withOptionalInputBuffer(mod, stArr, (sp, sdt, ssh) => {
+          const out = mod.exposed_binary_fill_holes(ip, idt, ish, sp, sdt, ssh, stArr !== null);
+          try {
+            return readOutputArray(mod, out);
+          } finally {
+            out.delete?.();
+          }
+        }),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function impose_minima(
+    image: ArrayLikeInput,
+    markers: ArrayLikeInput,
+    footprint: ArrayLikeInput | null = null,
+  ): NDArray {
+    const arr = asNDArray(image);
+    const mrkArr = asNDArray(markers);
+    const fpArr = footprint ? asNDArray(footprint) : null;
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) =>
+        withInputBuffer(mod, mrkArr, (mp, mdt, msh) =>
+          withOptionalInputBuffer(mod, fpArr, (fp, fdt, fsh) => {
+            const out = mod.exposed_impose_minima(ip, idt, ish, mp, mdt, msh, fp, fdt, fsh, fpArr !== null);
+            try {
+              return readOutputArray(mod, out);
+            } finally {
+              out.delete?.();
+            }
+          }),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function opening_by_reconstruction(
+    image: ArrayLikeInput,
+    footprint: ArrayLikeInput | null = null,
+    options: { mode?: string; cval?: number; reconstruction_footprint?: ArrayLikeInput | null } = {},
+  ): NDArray {
+    const arr = asNDArray(image);
+    const fpArr = footprint ? asNDArray(footprint) : null;
+    const rfpArr = options.reconstruction_footprint ? asNDArray(options.reconstruction_footprint) : null;
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) =>
+        withOptionalInputBuffer(mod, fpArr, (fp, fdt, fsh) =>
+          withOptionalInputBuffer(mod, rfpArr, (rfp, rdt, rsh) => {
+            const out = mod.exposed_opening_by_reconstruction(
+              ip,
+              idt,
+              ish,
+              fp,
+              fdt,
+              fsh,
+              fpArr !== null,
+              options.mode ?? 'reflect',
+              options.cval ?? 0,
+              rfp,
+              rdt,
+              rsh,
+              rfpArr !== null,
+            );
+            try {
+              return readOutputArray(mod, out);
+            } finally {
+              out.delete?.();
+            }
+          }),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function closing_by_reconstruction(
+    image: ArrayLikeInput,
+    footprint: ArrayLikeInput | null = null,
+    options: { mode?: string; cval?: number; reconstruction_footprint?: ArrayLikeInput | null } = {},
+  ): NDArray {
+    const arr = asNDArray(image);
+    const fpArr = footprint ? asNDArray(footprint) : null;
+    const rfpArr = options.reconstruction_footprint ? asNDArray(options.reconstruction_footprint) : null;
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) =>
+        withOptionalInputBuffer(mod, fpArr, (fp, fdt, fsh) =>
+          withOptionalInputBuffer(mod, rfpArr, (rfp, rdt, rsh) => {
+            const out = mod.exposed_closing_by_reconstruction(
+              ip,
+              idt,
+              ish,
+              fp,
+              fdt,
+              fsh,
+              fpArr !== null,
+              options.mode ?? 'reflect',
+              options.cval ?? 0,
+              rfp,
+              rdt,
+              rsh,
+              rfpArr !== null,
+            );
+            try {
+              return readOutputArray(mod, out);
+            } finally {
+              out.delete?.();
+            }
+          }),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function h_dome(
+    image: ArrayLikeInput,
+    h: number,
+    footprint: ArrayLikeInput | null = null,
+  ): NDArray {
+    const arr = asNDArray(image);
+    const fpArr = footprint ? asNDArray(footprint) : null;
+    try {
+      return withInputBuffer(mod, arr, (ip, idt, ish) =>
+        withOptionalInputBuffer(mod, fpArr, (fp, fdt, fsh) => {
+          const out = mod.exposed_h_dome(ip, idt, ish, h, fp, fdt, fsh, fpArr !== null);
+          try {
+            return readOutputArray(mod, out);
+          } finally {
+            out.delete?.();
+          }
+        }),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function unpackThreeWasmArrays(a: any, b: any, c: any): [NDArray, NDArray, NDArray] {
+    let arrA: NDArray;
+    let arrB: NDArray;
+    try {
+      arrA = readOutputArray(mod, a);
+    } catch (err) {
+      try { b?.delete?.(); } catch {}
+      try { c?.delete?.(); } catch {}
+      throw err;
+    }
+    try {
+      arrB = readOutputArray(mod, b);
+    } catch (err) {
+      try { c?.delete?.(); } catch {}
+      throw err;
+    }
+    const arrC = readOutputArray(mod, c);
+    return [arrA, arrB, arrC];
+  }
+
+  function min_tree(
+    image: ArrayLikeInput,
+    connectivityOrOpts: number | MinTreeOptions = 1,
+  ): [NDArray, NDArray] {
+    const connectivity = isOptionsObject(connectivityOrOpts)
+      ? (connectivityOrOpts.connectivity ?? 1)
+      : connectivityOrOpts;
+    if (!Number.isSafeInteger(connectivity)) {
+      throw new TypeError('min_tree connectivity must be an integer');
+    }
+    try {
+      return withInputBuffer(mod, image, (ip, idt, ish) => {
+        const box = mod.morphology_min_tree(ip, idt, ish, connectivity | 0);
+        let parent: NDArray;
+        try {
+          parent = readOutputArray(mod, box.parent);
+        } catch (err) {
+          try { box.traverser?.delete?.(); } catch {}
+          try { box.shape?.delete?.(); } catch {}
+          throw err;
+        }
+        try {
+          const traverser = readOutputArray(mod, box.traverser);
+          return [parent, traverser] as [NDArray, NDArray];
+        } finally {
+          box.shape?.delete?.();
+        }
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function tree_of_shapes(image: ArrayLikeInput): [NDArray, NDArray, [number, number]] {
+    try {
+      return withInputBuffer(mod, image, (ip, idt, ish) => {
+        const box = mod.morphology_tree_of_shapes(ip, idt, ish);
+        const [parent, traverser, shapeArr] = unpackThreeWasmArrays(
+          box.parent, box.traverser, box.shape,
+        );
+        const sData = shapeArr.data as any;
+        return [parent, traverser, [Number(sData[0]), Number(sData[1])]];
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function alpha_tree(
+    image: ArrayLikeInput,
+    metricOrOpts: AlphaTreeMetric | AlphaTreeOptions = 'l1',
+  ): [NDArray, NDArray, NDArray] {
+    const metric = isOptionsObject(metricOrOpts)
+      ? (metricOrOpts.metric ?? 'l1')
+      : metricOrOpts;
+    try {
+      return withInputBuffer(mod, image, (ip, idt, ish) => {
+        const box = mod.morphology_alpha_tree(ip, idt, ish, metric);
+        return unpackThreeWasmArrays(box.parent, box.alt, box.node_attr);
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function watershed_cuts(
+    image: ArrayLikeInput,
+    connectivityOrOpts: number | WatershedCutsOptions = 1,
+  ): NDArray {
+    const connectivity = isOptionsObject(connectivityOrOpts)
+      ? (connectivityOrOpts.connectivity ?? 1)
+      : connectivityOrOpts;
+    if (!Number.isSafeInteger(connectivity)) {
+      throw new TypeError('watershed_cuts connectivity must be an integer');
+    }
+    try {
+      return withInputBuffer(mod, image, (ip, idt, ish) =>
+        readOutputArray(mod, mod.morphology_watershed_cuts(ip, idt, ish, connectivity | 0)),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function extinction_values(
+    image: ArrayLikeInput,
+    attributeOrOpts: ExtinctionAttribute | ExtinctionValuesOptions = 'area',
+    connectivityArg = 1,
+    extremaOrOpts: ExtinctionExtrema | { extrema?: ExtinctionExtrema } = 'maxima',
+  ): NDArray {
+    let attribute: ExtinctionAttribute = 'area';
+    let connectivity = connectivityArg;
+    let extrema: ExtinctionExtrema = isOptionsObject(extremaOrOpts)
+      ? (extremaOrOpts.extrema ?? 'maxima')
+      : extremaOrOpts;
+    if (isOptionsObject(attributeOrOpts)) {
+      attribute = attributeOrOpts.attribute ?? 'area';
+      connectivity = attributeOrOpts.connectivity ?? connectivityArg;
+      extrema = attributeOrOpts.extrema ?? extrema;
+    } else {
+      attribute = attributeOrOpts;
+    }
+    if (!Number.isSafeInteger(connectivity)) {
+      throw new TypeError('extinction_values connectivity must be an integer');
+    }
+    try {
+      return withInputBuffer(mod, image, (ip, idt, ish) =>
+        readOutputArray(
+          mod,
+          mod.morphology_extinction_values(ip, idt, ish, attribute, connectivity | 0, extrema),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function decodeMorphologyArgs(
+    modeOrOpts: string | ChordMorphologyOptions | NonflatMorphologyOptions,
+    cvalArg: number,
+  ): { mode: string; cval: number; out: NDArray | null } {
+    if (isOptionsObject(modeOrOpts)) {
+      return {
+        mode: modeOrOpts.mode ?? 'reflect',
+        cval: modeOrOpts.cval ?? cvalArg,
+        out: modeOrOpts.out ?? null,
+      };
+    }
+    return { mode: modeOrOpts, cval: cvalArg, out: null };
+  }
+
+  function runPairMorphology(
+    fnName:
+      | 'morphology_chord_erosion'
+      | 'morphology_chord_dilation'
+      | 'morphology_nonflat_erosion'
+      | 'morphology_nonflat_dilation',
+    image: ArrayLikeInput,
+    element: ArrayLikeInput,
+    modeOrOpts: string | ChordMorphologyOptions | NonflatMorphologyOptions = 'reflect',
+    cvalArg = 0.0,
+  ): NDArray {
+    const { mode, cval, out } = decodeMorphologyArgs(modeOrOpts, cvalArg);
+    try {
+      const res = withInputBuffer(mod, image, (ip, idt, ish) =>
+        withInputBuffer(mod, element, (ep, edt, esh) =>
+          readOutputArray(mod, mod[fnName](ip, idt, ish, ep, edt, esh, mode, Number(cval))),
+        ),
+      );
+      return writeOut(res, out);
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function chord_erosion(
+    image: ArrayLikeInput,
+    footprint: ArrayLikeInput,
+    modeOrOpts: string | ChordMorphologyOptions = 'reflect',
+    cvalArg = 0.0,
+  ): NDArray {
+    return runPairMorphology('morphology_chord_erosion', image, footprint, modeOrOpts, cvalArg);
+  }
+
+  function chord_dilation(
+    image: ArrayLikeInput,
+    footprint: ArrayLikeInput,
+    modeOrOpts: string | ChordMorphologyOptions = 'reflect',
+    cvalArg = 0.0,
+  ): NDArray {
+    return runPairMorphology('morphology_chord_dilation', image, footprint, modeOrOpts, cvalArg);
+  }
+
+  function hit_or_miss(
+    image: ArrayLikeInput,
+    structure1: ArrayLikeInput,
+    structure2: ArrayLikeInput | null | { structure2?: ArrayLikeInput | null } = null,
+  ): NDArray {
+    const s2: ArrayLikeInput | null = isOptionsObject(structure2)
+      ? ((structure2 as { structure2?: ArrayLikeInput | null }).structure2 ?? null)
+      : (structure2 as ArrayLikeInput | null);
+    try {
+      return withInputBuffer(mod, image, (ip, idt, ish) =>
+        withInputBuffer(mod, structure1, (s1p, s1dt, s1sh) =>
+          withOptionalInputBuffer(mod, s2, (s2p, s2dt, s2sh, s2Arr) =>
+            readOutputArray(
+              mod,
+              mod.morphology_hit_or_miss(ip, idt, ish, s1p, s1dt, s1sh, s2p, s2dt, s2sh, s2Arr !== null),
+            ),
+          ),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function nonflat_erosion(
+    image: ArrayLikeInput,
+    structuring_element: ArrayLikeInput,
+    modeOrOpts: string | NonflatMorphologyOptions = 'reflect',
+    cvalArg = 0.0,
+  ): NDArray {
+    return runPairMorphology('morphology_nonflat_erosion', image, structuring_element, modeOrOpts, cvalArg);
+  }
+
+  function nonflat_dilation(
+    image: ArrayLikeInput,
+    structuring_element: ArrayLikeInput,
+    modeOrOpts: string | NonflatMorphologyOptions = 'reflect',
+    cvalArg = 0.0,
+  ): NDArray {
+    return runPairMorphology('morphology_nonflat_dilation', image, structuring_element, modeOrOpts, cvalArg);
+  }
+
+  function medial_axis_3d(
+    image: ArrayLikeInput,
+    returnDistanceOrOpts: boolean | MedialAxis3DOptions = false,
+  ): NDArray | [NDArray, NDArray] {
+    const return_distance = isOptionsObject(returnDistanceOrOpts)
+      ? Boolean(returnDistanceOrOpts.return_distance ?? false)
+      : Boolean(returnDistanceOrOpts);
+    try {
+      return withInputBuffer(mod, image, (ip, idt, ish) => {
+        const box = mod.morphology_medial_axis_3d(ip, idt, ish, return_distance);
+        let skeleton: NDArray;
+        try {
+          skeleton = readOutputArray(mod, box.skeleton);
+        } catch (err) {
+          try { box.distance?.delete?.(); } catch {}
+          throw err;
+        }
+        if (return_distance && box.has_distance) {
+          const distance = readOutputArray(mod, box.distance);
+          return [skeleton, distance];
+        }
+        try { box.distance?.delete?.(); } catch {}
+        return skeleton;
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function prune_skeleton_spurs(
+    skeleton: ArrayLikeInput,
+    minLengthOrOpts: number | PruneSkeletonSpursOptions = 5,
+    preserve_cycles_arg = true,
+  ): NDArray {
+    let min_length = 5;
+    let preserve_cycles = preserve_cycles_arg;
+    if (isOptionsObject(minLengthOrOpts)) {
+      min_length = minLengthOrOpts.min_length ?? 5;
+      preserve_cycles = minLengthOrOpts.preserve_cycles ?? preserve_cycles_arg;
+    } else {
+      min_length = minLengthOrOpts;
+    }
+    try {
+      return withInputBuffer(mod, skeleton, (sp, sdt, ssh) =>
+        readOutputArray(
+          mod,
+          mod.morphology_prune_skeleton_spurs(sp, sdt, ssh, Number(min_length), Boolean(preserve_cycles)),
+        ),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
+    alpha_tree,
     area_closing,
     area_opening,
     ball,
     binary_closing,
     binary_dilation,
     binary_erosion,
+    binary_fill_holes,
     binary_opening,
     black_tophat,
+    chord_dilation,
+    chord_erosion,
     closing,
+    closing_by_reconstruction,
     convex_hull_image,
     convex_hull_object,
     diameter_closing,
@@ -1703,14 +2346,20 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     diamond,
     dilation,
     disk,
+    distance_transform_cdt,
+    distance_transform_edt,
     ellipse,
     erosion,
+    extinction_values,
     flood,
     flood_fill,
     footprint_from_sequence,
     footprint_rectangle,
+    h_dome,
     h_maxima,
     h_minima,
+    hit_or_miss,
+    impose_minima,
     isotropic_closing,
     isotropic_dilation,
     isotropic_erosion,
@@ -1721,18 +2370,30 @@ export function createMorphologyModule(mod: SlimCVWasmModule) {
     max_tree,
     max_tree_local_maxima,
     medial_axis,
+    medial_axis_3d,
+    min_tree,
     mirror_footprint,
+    morphological_gradient,
+    nonflat_dilation,
+    nonflat_erosion,
     octagon,
     octahedron,
     opening,
+    opening_by_reconstruction,
     pad_footprint,
+    parabolic_dilation,
+    parabolic_erosion,
+    prune_skeleton_spurs,
     reconstruction,
     remove_objects_by_distance,
     remove_small_holes,
     remove_small_objects,
+    signed_distance_transform,
     skeletonize,
     star,
     thin,
+    tree_of_shapes,
+    watershed_cuts,
     white_tophat,
   };
 }

@@ -101,9 +101,20 @@ def _threshold(band, thresh, mode):
 
 def _oracle_denoise_wavelet(
     image, sigma=None, wavelet='db1', mode='soft', wavelet_levels=None,
-    method='BayesShrink', channel_axis=None,
+    method='BayesShrink', rescale_sigma=True, channel_axis=None,
 ):
     arr = np.asarray(image, dtype=np.float64)
+    if image.dtype.kind in 'iu':
+        scaled = np.maximum(arr / np.iinfo(image.dtype).max, -1.0)
+        if not np.ptp(scaled):
+            return scaled
+        if rescale_sigma and sigma is not None:
+            sigma *= np.ptp(scaled) / np.ptp(arr)
+        result = _oracle_denoise_wavelet(
+            scaled, sigma=sigma, wavelet=wavelet, mode=mode, wavelet_levels=wavelet_levels,
+            method=method, channel_axis=channel_axis,
+        )
+        return np.clip(result, -1 if scaled.min() < 0 else 0, 1)
     if channel_axis is not None:
         moved = np.moveaxis(arr, channel_axis, -1)
         out = np.empty_like(moved, dtype=image.dtype)
@@ -235,6 +246,18 @@ def test_nonlocal_means(dtype, shape, options):
     check('denoise_nl_means', image, **options, rtol=2e-6)
 
 
+@pytest.mark.parametrize('dtype', [np.uint8, np.int16])
+@pytest.mark.parametrize('options', [{}, {'preserve_range': False}, {'preserve_range': True}])
+def test_nonlocal_means_integer_range(dtype, options):
+    image = np.arange(80).reshape(8, 10) * 3
+    if dtype == np.int16:
+        image -= 120
+    image = image.astype(dtype)[:, ::-1]
+    h, sigma = (35., 10.) if options.get('preserve_range') else (0.14, 0.04)
+    check('denoise_nl_means', image, patch_size=3, patch_distance=2, h=h, sigma=sigma,
+          rtol=2e-6, atol=1e-10, **options)
+
+
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('shape, options', [
     ((31, 27), {}),
@@ -246,6 +269,37 @@ def test_nonlocal_means(dtype, shape, options):
 def test_wavelet(dtype, shape, options):
     image = np.random.default_rng(109).random(shape).astype(dtype)
     check('denoise_wavelet', image, **options, rtol=8e-6, atol=8e-7)
+
+
+@pytest.mark.parametrize('options', [{}, {'rescale_sigma': True}, {'rescale_sigma': False}])
+@pytest.mark.parametrize('image, kwargs', [
+    (np.array([0, 255] * 4, dtype=np.uint8),
+     dict(sigma=10, method='VisuShrink', mode='hard')),
+    (np.array([-128, -96, -110, -90, -70, -50, -82, -65], dtype=np.int8),
+     dict(sigma=2, method='VisuShrink')),
+    (np.array([[130, -20], [-500, 250], [810, -630], [-280, 210]], dtype=np.int16),
+     dict(sigma=75, channel_axis=-1)),
+])
+def test_wavelet_integer_sigma(image, kwargs, options):
+    check('denoise_wavelet', image[::-1], wavelet_levels=1, **kwargs, **options)
+
+
+def test_wavelet_signed_full_span_uses_widened_range():
+    image = np.array([-128, 127, -60, 80], dtype=np.int8)
+    # The source span is 255, not the wrapped int8 difference -1.
+    expected = _oracle_denoise_wavelet(np.maximum(image / 127., -1.), sigma=10 * 2 / 255,
+                                       wavelet_levels=1, method='VisuShrink')
+    result = restoration.denoise_wavelet(image, sigma=10, wavelet_levels=1, method='VisuShrink')
+    np.testing.assert_allclose(result, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize('dtype, value', [(np.uint8, 73), (np.int16, -32768)])
+@pytest.mark.parametrize('options', [{}, {'sigma': 3}, {'sigma': 3, 'rescale_sigma': False}])
+def test_wavelet_integer_constant(dtype, value, options):
+    image = np.full((6, 8), value, dtype=dtype)
+    result = restoration.denoise_wavelet(image, **options)
+    assert result.dtype == np.float64
+    np.testing.assert_allclose(result, max(-1., value / np.iinfo(dtype).max), atol=1e-12)
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
@@ -348,9 +402,15 @@ def test_layout_policy(name):
     }[name]
     args = (alias, *extra)
     check(name, *args)
+    for supported in (readonly, image[:, ::-1], image.astype('>f8')):
+        native_copy = np.array(supported, dtype=np.float64, copy=True, order='C')
+        np.testing.assert_allclose(
+            getattr(restoration, name)(supported, *extra),
+            check(name, native_copy, *extra),
+            rtol=1e-10, atol=1e-12,
+        )
     tagged = image.view(np.dtype('f8', metadata={'units': 'test'}))
-    for other in (image.view(TaggedArray), readonly, image[:, ::-1], tagged,
-                  image.astype('>f8'), image.astype(np.longdouble)):
+    for other in (image.view(TaggedArray), tagged, image.astype(np.longdouble)):
         with pytest.raises(NotImplementedError, match=name):
             getattr(restoration, name)(other, *extra)
 
@@ -362,11 +422,10 @@ def test_native_binding_descriptor_rejection():
         pass
 
     for unsupported in (array.astype(np.longdouble), array.view(ArraySubclass),
-                        array.view(np.dtype('f8', metadata={'tag': True})), array[:, ::-1]):
+                        array.view(np.dtype('f8', metadata={'tag': True}))):
         assert _core.restoration_unwrap(unsupported, True) is None
-    np.testing.assert_array_equal(
-        _core.restoration_unwrap(array.view(np.dtype('=f8')), True), array
-    )
+    for supported in (array.view(np.dtype('=f8')), array[:, ::-1], array.astype('>f8')):
+        np.testing.assert_array_equal(_core.restoration_unwrap(supported, True), supported)
 
 
 def test_secondary_input_descriptor_rejection():

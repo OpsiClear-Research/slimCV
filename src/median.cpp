@@ -5,6 +5,7 @@
 #include "median_ties.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -51,16 +52,61 @@ void write(void* output,std::size_t i,double value,PixelType type) {
 #undef SAVE
     }
 }
-template<class T> T select(T* values,std::size_t count,std::size_t rank) {
-    // Hoare's first-pivot partition preserves the comparison/tie order used
-    // by SciPy's N-D selector, including its unordered floating comparisons.
+template<class T> void heapsort_range(T* values,std::ptrdiff_t low,std::ptrdiff_t high) {
+    const std::size_t n=std::size_t(high-low+1);
+    T* base=values+low;
+    auto sift=[&](std::size_t root,std::size_t end) {
+        while(2*root+1<end) {
+            std::size_t child=2*root+1;
+            if(child+1<end && base[child]<base[child+1])++child;
+            if(!(base[root]<base[child]))break;
+            std::swap(base[root],base[child]);
+            root=child;
+        }
+    };
+    for(std::size_t start=n/2;start-->0;)sift(start,n);
+    for(std::size_t end=n;end>1;--end){std::swap(base[0],base[end-1]);sift(0,end-1);}
+}
+
+template<class T> T select(T* values,std::size_t count,std::size_t rank,bool exact_hoare) {
+    if(!exact_hoare) {
+        std::nth_element(values,values+std::ptrdiff_t(rank),values+std::ptrdiff_t(count));
+        return values[rank];
+    }
+    if(count<=64) {
+        // Hoare's first-pivot partition preserves the comparison/tie order used
+        // by SciPy's N-D selector on small footprints with NaN or -0.0.
+        std::ptrdiff_t low=0,high=std::ptrdiff_t(count)-1;
+        while(low<high){const auto pivot=values[low];auto left=low-1,right=high+1;
+            for(;;){do --right;while(values[right]>pivot);do ++left;while(values[left]<pivot);
+                if(left>=right)break;
+                std::swap(values[left],values[right]);}
+            if(rank<=std::size_t(right))high=right;else low=right+1;
+        }return values[rank];
+    }
     std::ptrdiff_t low=0,high=std::ptrdiff_t(count)-1;
-    while(low<high){const auto pivot=values[low];auto left=low-1,right=high+1;
-        for(;;){do --right;while(values[right]>pivot);do ++left;while(values[left]<pivot);
+    std::size_t depth_limit=2*std::bit_width(count);
+    while(low<high) {
+        if(depth_limit==0) {
+            heapsort_range(values,low,high);
+            return values[rank];
+        }
+        --depth_limit;
+        const auto mid=low+(high-low)/2;
+        if(values[mid]<values[low])std::swap(values[mid],values[low]);
+        if(values[high]<values[low])std::swap(values[high],values[low]);
+        if(values[high]<values[mid])std::swap(values[high],values[mid]);
+        const auto pivot=values[mid];
+        auto left=low-1,right=high+1;
+        for(;;) {
+            do --right;while(values[right]>pivot);
+            do ++left;while(values[left]<pivot);
             if(left>=right)break;
-            std::swap(values[left],values[right]);}
+            std::swap(values[left],values[right]);
+        }
         if(rank<=std::size_t(right))high=right;else low=right+1;
-    }return values[rank];
+    }
+    return values[rank];
 }
 template<class T> class RankWindow {
     using Index=std::uint32_t;
@@ -433,7 +479,7 @@ template<class W> MedianInfo run_nd(const void* input,PixelType source,void* out
         // deque replaces an equal value with the later sample. Sparse
         // extrema and general rank selection retain their own order.
         return coordinates.size()==2 && !nd_rank && !source_cval && values[1]==values[0]
-            ? values[1] : select(values,coordinates.size(),rank);
+            ? values[1] : select(values,coordinates.size(),rank,unordered || negative_zero);
     };
     const auto store=[&](std::size_t i,W value) {
         if constexpr(std::is_same_v<W,std::int64_t>)static_cast<std::int64_t*>(output)[i]=value;

@@ -72,10 +72,10 @@ def _successful_child(value: object, name: str) -> dict:
     return child
 
 
-def _validate_proof_header(receipt: dict, *, versions: tuple[int, ...] = (1,)) -> None:
+def _validate_proof_header(receipt: dict, *, version: int = 1) -> None:
     _passed(receipt, "receipt")
-    if _integer(receipt, "schema_version") not in versions:
-        raise AssertionError(f"Unsupported schema_version; expected one of {versions}")
+    if _integer(receipt, "schema_version") != version:
+        raise AssertionError(f"Unsupported schema_version; expected {version}")
 
 
 def _validate_pins(value: object, *, require_count: bool = False) -> None:
@@ -123,8 +123,12 @@ def _validate_commands(layer: dict, name: str) -> None:
             raise AssertionError(f"{name}.commands[{index}].argv must contain an executable and string arguments")
 
 
-def _validate_current_formal(entries: list, smt: dict) -> None:
-    from formal.run_formal import SMT_VERIFIERS
+def _validate_current_formal(entries: list, smt: dict, tools: object) -> None:
+    from formal.run_formal import SMT_VERIFIERS, valid_lean_tool_version
+
+    for tool in ("lean", "lake"):
+        if not isinstance(tools, dict) or not valid_lean_tool_version(tool, tools.get(tool)):
+            raise AssertionError(f"tools.{tool} must record the project toolchain version")
 
     # Multiple independent slices can come from a single source file.
     manifest = json.loads((ROOT / "formal/source_pins.json").read_text(encoding="utf-8"))
@@ -164,7 +168,8 @@ def _validate_current_formal(entries: list, smt: dict) -> None:
 
 def validate_formal_receipt(receipt: dict) -> None:
     """Require matching source pins and successful Lean and SMT executions."""
-    _validate_proof_header(receipt, versions=(1, 2))
+    # Version 1 lacks named proof evidence; it cannot establish current coverage.
+    _validate_proof_header(receipt, version=2)
     _validate_pins(receipt.get("source_pins"))
     suites = receipt.get("suites")
     if not isinstance(suites, dict):
@@ -175,8 +180,7 @@ def validate_formal_receipt(receipt: dict) -> None:
         raise AssertionError("Both formal suites must report status=passed")
     _validate_lean(lean, minimum_reports=1)
     _validate_scripts(smt, minimum_controls=1)
-    if receipt["schema_version"] == 2:
-        _validate_current_formal(receipt["source_pins"]["entries"], smt)
+    _validate_current_formal(receipt["source_pins"]["entries"], smt, receipt.get("tools"))
 
 
 def validate_kernelverify_receipt(receipt: dict) -> None:

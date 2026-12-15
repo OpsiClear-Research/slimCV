@@ -1,12 +1,15 @@
 #include "slimcv/hough_ellipse.hpp"
+#include "execution.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfenv>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace slimcv {
 namespace {
@@ -96,64 +99,92 @@ std::optional<HoughEllipseResult> hough_ellipse_bounded(const std::uint8_t* imag
     const double step = accuracy * accuracy;
     const double inv_step = 1.0 / step;
     const double min_size_squared = double(min_size) * double(min_size);
-    std::array<double, point_limit> minor_squares;
-    std::array<double, edge_limit> edges;
-    for (std::size_t i = 0; i < edges.size(); ++i)
-        edges[i] = double(i) * step;
-    std::array<int, edge_limit> counts{};
-    std::array<std::size_t, point_limit> touched;
-    for (std::size_t i = 0; i < foreground; ++i) {
-        const auto p1 = points[i];
-        for (std::size_t j = 0; j < i; ++j) {
+    const std::size_t total_pairs = foreground * (foreground - 1) / 2;
+    if (!total_pairs)
+        return output;
+    const int workers = detail::active_workers(total_pairs * foreground);
+    std::vector<std::array<double, edge_limit>> all_edges(1);
+    for (std::size_t i = 0; i < edge_limit; ++i)
+        all_edges[0][i] = double(i) * step;
+    const auto& edges = all_edges[0];
+
+    std::atomic<bool> ok{true};
+    std::vector<std::vector<HoughEllipseDetection>> local_detections(static_cast<std::size_t>(workers));
+    detail::partition(total_pairs, workers, [&](std::size_t p_begin, std::size_t p_end, std::size_t worker) {
+        if (p_begin >= p_end) return;
+        std::array<double, point_limit> minor_squares;
+        std::array<int, edge_limit> counts{};
+        std::array<std::size_t, point_limit> touched;
+        auto& dest = local_detections[worker];
+
+        // Recover starting (i, j) for linear pair index p_begin = i*(i-1)/2 + j.
+        std::size_t i = static_cast<std::size_t>(0.5 * (1.0 + std::sqrt(1.0 + 8.0 * double(p_begin))));
+        while (i * (i - 1) / 2 > p_begin) --i;
+        while ((i + 1) * i / 2 <= p_begin) ++i;
+        std::size_t j = p_begin - i * (i - 1) / 2;
+
+        for (std::size_t p = p_begin; p < p_end; ++p) {
+            if (!ok.load(std::memory_order_relaxed)) return;
+            const auto p1 = points[i];
             const auto p2 = points[j];
             const double pair_dx = p1.column - p2.column;
             const double pair_dy = p1.row - p2.row;
             const double pair_sq = pair_dx * pair_dx + pair_dy * pair_dy;
-            if (pair_sq <= min_size_squared)
-                continue;
-            double a = 0.5 * std::sqrt(pair_sq);
-            const double a_sq = a * a;
-            const double xc = 0.5 * (p1.column + p2.column);
-            const double yc = 0.5 * (p1.row + p2.row);
-            std::size_t accepted = 0;
-            for (std::size_t k = 0; k < foreground; ++k) {
-                const auto p3 = points[k];
-                const double center_dx = p3.column - xc;
-                const double center_dy = p3.row - yc;
-                const double d_sq = center_dx * center_dx + center_dy * center_dy;
-                if (d_sq <= min_size_squared)
-                    continue;
-                const double d = std::sqrt(d_sq);
-                const double dx = p3.column - p1.column;
-                const double dy = p3.row - p1.row;
-                double cosine_squared = (a_sq + d * d - dx * dx - dy * dy) / (2 * a * d);
-                cosine_squared *= cosine_squared;
-                const double divisor = a_sq - d * d * cosine_squared;
-                if (divisor > 0 && cosine_squared < 1) {
-                    const double b_squared = a_sq * d * d * (1 - cosine_squared) / divisor;
-                    if (b_squared <= max_minor_squared)
-                        minor_squares[accepted++] = b_squared;
+            if (pair_sq > min_size_squared) {
+                double a = 0.5 * std::sqrt(pair_sq);
+                const double a_sq = a * a;
+                const double xc = 0.5 * (p1.column + p2.column);
+                const double yc = 0.5 * (p1.row + p2.row);
+                std::size_t accepted = 0;
+                for (std::size_t k = 0; k < foreground; ++k) {
+                    const auto p3 = points[k];
+                    const double center_dx = p3.column - xc;
+                    const double center_dy = p3.row - yc;
+                    const double d_sq = center_dx * center_dx + center_dy * center_dy;
+                    if (d_sq <= min_size_squared)
+                        continue;
+                    const double d = std::sqrt(d_sq);
+                    const double dx = p3.column - p1.column;
+                    const double dy = p3.row - p1.row;
+                    double cosine_squared = (a_sq + d * d - dx * dx - dy * dy) / (2 * a * d);
+                    cosine_squared *= cosine_squared;
+                    const double divisor = a_sq - d * d * cosine_squared;
+                    if (divisor > 0 && cosine_squared < 1) {
+                        const double b_squared = a_sq * d * d * (1 - cosine_squared) / divisor;
+                        if (b_squared <= max_minor_squared)
+                            minor_squares[accepted++] = b_squared;
+                    }
+                }
+                if (accepted) {
+                    const auto peak = histogram(minor_squares.data(), accepted, step, inv_step, edges, counts, touched);
+                    if (!peak) {
+                        ok.store(false, std::memory_order_relaxed);
+                        return;
+                    }
+                    if (peak->first > threshold) {
+                        double b = std::sqrt(peak->second);
+                        double orientation = std::atan2(pair_dx, pair_dy);
+                        if (orientation != 0.0) {
+                            orientation = pi - orientation;
+                            if (orientation > pi) {
+                                orientation -= pi / 2.0;
+                                std::swap(a, b);
+                            }
+                        }
+                        dest.push_back({peak->first, yc, xc, a, b, orientation});
+                    }
                 }
             }
-            if (!accepted)
-                continue;
-            const auto peak = histogram(minor_squares.data(), accepted, step, inv_step, edges, counts, touched);
-            if (!peak)
-                return std::nullopt;
-            if (peak->first <= threshold)
-                continue;
-            double b = std::sqrt(peak->second);
-            double orientation = std::atan2(pair_dx, pair_dy);
-            if (orientation != 0.0) {
-                orientation = pi - orientation;
-                if (orientation > pi) {
-                    orientation -= pi / 2.0;
-                    std::swap(a, b);
-                }
+            if (++j == i) {
+                ++i;
+                j = 0;
             }
-            output.detections.push_back({peak->first, yc, xc, a, b, orientation});
         }
-    }
+    });
+    if (!ok.load(std::memory_order_relaxed))
+        return std::nullopt;
+    for (auto& chunk : local_detections)
+        output.detections.insert(output.detections.end(), chunk.begin(), chunk.end());
     return output;
 }
 

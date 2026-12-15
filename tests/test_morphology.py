@@ -344,7 +344,9 @@ def test_unsigned_constant_cast_boundaries(name,dtype,cval,fp):
     compare(name,sample(dtype,(3,41)),footprint=fp,mode='constant',cval=cval)
 
 def test_native_namespace_and_exports():
+    import json
     from importlib import import_module
+    from pathlib import Path
 
     expected = set("""
         erosion dilation opening closing white_tophat black_tophat
@@ -356,10 +358,13 @@ def test_native_namespace_and_exports():
         area_opening area_closing diameter_opening diameter_closing reconstruction h_maxima h_minima
         local_maxima local_minima flood flood_fill thin skeletonize convex_hull_image convex_hull_object medial_axis
     """.split())
+    ext_spec = json.loads((Path(__file__).resolve().parents[1] / "spec" / "extensions.json").read_text(encoding="utf-8"))
+    ext_morphology = {e["api"].split(".", 1)[1] for e in ext_spec["entries"] if e["api"].startswith("morphology.")}
     module = import_module("slimcv.morphology")
     assert module is xx._core.morphology and module.__file__ is None
-    assert len(module.__all__) == len(expected) == 47
-    assert set(module.__all__) == expected
+    assert len(set(module.__all__)) == len(module.__all__)
+    assert len(set(module.__all__) - ext_morphology) == len(expected) == 47
+    assert set(module.__all__) - ext_morphology == expected
     assert all(getattr(module,name).__module__ == module.__name__ for name in expected)
     assert import_module("slimcv.morphology.gray").erosion is module.erosion
     assert import_module("slimcv.morphology.max_tree").max_tree is module.max_tree

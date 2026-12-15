@@ -271,7 +271,7 @@ void bind_non_linear(nb::module_& t) {
          "__init__", [](Fundamental* m, Obj h, Obj dim) { new (m) Fundamental{square(h, dim, true)}; },
          "matrix"_a = nb::none(), nb::kw_only(), "dimensionality"_a = nb::none())
         .def_prop_ro("dimensionality",
-                     [](Obj model) { return index(model.attr("matrix").attr("shape")[0]) - 1; })
+                     [](Obj model) { return index(model.attr("params").attr("shape")[0]) - 1; })
         .def_rw("params", &Fundamental::params)
         .def_rw("scaling", &Fundamental::scaling)
         .def(

@@ -1473,6 +1473,338 @@ void equalize_3x3_bytes(const RankView& v,const std::uint8_t* lut,std::size_t be
 }
 #endif
 
+template<class T> inline T read_rank_px(const unsigned char* image,std::size_t idx) {
+    if constexpr(std::is_same_v<T,std::uint8_t>)return image[idx];
+    else {
+        std::uint16_t v;
+        std::memcpy(&v,image+2*idx,2);
+        return v;
+    }
+}
+
+bool is_rectangular_2d(const RankView& v) {
+    if(v.shape[0]!=1 || v.footprint_shape[0]!=1 || v.mask || v.serial_alias || !independent_stores(v))return false;
+    const auto h=v.footprint_shape[1],w=v.footprint_shape[2];
+    if(h<2 || w<2 || h>65535)return false;
+    if(h>std::size_t(std::numeric_limits<std::int32_t>::max())/w)return false;
+    const auto pixels=v.shape[1]*v.shape[2],fp=h*w;
+    if(overlaps(v,v.image,pixels*(v.uint16 ? 2:1)) || overlaps(v,v.footprint,fp))return false;
+    for(std::size_t i=0;i<fp;++i)if(v.footprint[i]==0)return false;
+    return true;
+}
+
+bool validate_rect_bins(const RankView& v) {
+    const std::size_t max_bins=v.uint16 ? 65536u:256u;
+    if(v.bins>=max_bins)return true;
+    const auto* image=static_cast<const unsigned char*>(v.image);
+    const auto pixels=v.shape[1]*v.shape[2];
+    for(std::size_t i=0;i<pixels;++i) {
+        const std::uint16_t val=v.uint16 ? read_rank_px<std::uint16_t>(image,i) : image[i];
+        if(val>=v.bins)throw std::invalid_argument("rank image exceeded histogram bounds");
+    }
+    return true;
+}
+
+template<class T>
+void rect_sum_mean_typed(const RankView& v,RankOperation op,std::size_t begin,std::size_t end) {
+    if(begin==end)return;
+    const auto* image=static_cast<const unsigned char*>(v.image);
+    const auto rows=std::ptrdiff_t(v.shape[1]),cols=std::ptrdiff_t(v.shape[2]);
+    const auto height=std::ptrdiff_t(v.footprint_shape[1]),width=std::ptrdiff_t(v.footprint_shape[2]);
+    const auto cy=v.center[1],cx=v.center[2];
+    const auto col_stride=v.output_strides[2];
+    std::vector<std::uint64_t> columns(v.shape[2],0);
+    const auto add_row=[&](std::ptrdiff_t y) {
+        const auto base=std::size_t(y*cols);
+        for(std::ptrdiff_t x=0;x<cols;++x)columns[std::size_t(x)]+=read_rank_px<T>(image,base+std::size_t(x));
+    };
+    auto top=std::ptrdiff_t(begin)-cy;
+    auto bottom=top+height;
+    for(auto y=std::max(std::ptrdiff_t{0},top);y<std::min(rows,bottom);++y)add_row(y);
+
+    using R=RankOperation;
+    for(auto r=std::ptrdiff_t(begin);r<std::ptrdiff_t(end);++r,++top,++bottom) {
+        const auto clipped_h=std::max(std::ptrdiff_t{0},std::min(rows,bottom)-std::max(std::ptrdiff_t{0},top));
+        auto* row_out=static_cast<unsigned char*>(v.output)+r*v.output_strides[1];
+        auto left=-cx,right=width-cx-1;
+        std::uint64_t sum=0;
+        for(std::ptrdiff_t x=0;x<std::min(cols,right);++x)sum+=columns[std::size_t(x)];
+        for(std::ptrdiff_t c=0;c<cols;++c,++left,++right) {
+            if(left>0 && left-1<cols)sum-=columns[std::size_t(left-1)];
+            if(right>=0 && right<cols)sum+=columns[std::size_t(right)];
+            const auto clipped_w=clipped_h ? std::max(std::ptrdiff_t{0},std::min(cols,right+1)-std::max(std::ptrdiff_t{0},left)):0;
+            const auto pop=clipped_h*clipped_w;
+            auto* dst=row_out+c*col_stride;
+            if(op==R::sum) {
+                write_contiguous_rank(dst,v.output_type,pop ? sum:std::uint64_t{0});
+            } else if(op==R::mean) {
+                write_contiguous_rank(dst,v.output_type,pop ? double(sum)/double(pop):0.);
+            } else if(op==R::threshold) {
+                const auto g=read_rank_px<T>(image,std::size_t(r*cols+c));
+                write_contiguous_rank(dst,v.output_type,(pop && double(g)>double(sum)/double(pop)) ? std::int64_t{1}:std::int64_t{0});
+            } else {
+                const auto g=read_rank_px<T>(image,std::size_t(r*cols+c));
+                const double val=pop ? ((double(g)-double(sum)/double(pop))/2.+double(v.bins/2))-1.:0.;
+                write_contiguous_rank(dst,v.output_type,val);
+            }
+        }
+        if(r+1==std::ptrdiff_t(end))break;
+        if(top>=0 && top<rows) {
+            const auto base=std::size_t(top*cols);
+            for(std::ptrdiff_t x=0;x<cols;++x)columns[std::size_t(x)]-=read_rank_px<T>(image,base+std::size_t(x));
+        }
+        if(bottom>=0 && bottom<rows)add_row(bottom);
+    }
+}
+
+bool supports_perreault_hebert(const RankView& v,RankOperation op,int workers) {
+    using R=RankOperation;
+    const bool op_ok=op==R::median || op==R::percentile || op==R::threshold_percentile ||
+        op==R::minimum || op==R::maximum || op==R::gradient || op==R::autolevel || op==R::enhance_contrast ||
+        op==R::gradient_percentile || op==R::autolevel_percentile || op==R::enhance_contrast_percentile ||
+        op==R::equalize;
+    if(!op_ok)return false;
+    const auto h=v.footprint_shape[1],w=v.footprint_shape[2];
+    if(h<(v.uint16 ? std::size_t{15}:std::size_t{7}))return false;
+    if(!v.uint16)return true;
+    const std::size_t num_groups=(v.bins+255)/256;
+    const std::size_t col_bytes=num_groups*256*sizeof(std::uint16_t);
+    const std::size_t budget=std::size_t{64}*1024*1024/std::size_t(std::max(1,workers));
+    const std::size_t tile_w=std::min<std::size_t>(v.shape[2],32);
+    const std::size_t needed_cols=std::min(v.shape[2],tile_w+w-1);
+    return needed_cols<=budget/std::max<std::size_t>(1,col_bytes);
+}
+
+template<class T>
+void rect_perreault_hebert(const RankView& v,RankOperation op,std::size_t begin,std::size_t end,
+                           double p0,double p1) {
+    if(begin==end)return;
+    using R=RankOperation;
+    const auto* image=static_cast<const unsigned char*>(v.image);
+    const auto rows=std::ptrdiff_t(v.shape[1]),cols=std::ptrdiff_t(v.shape[2]);
+    const auto h=std::ptrdiff_t(v.footprint_shape[1]),w=std::ptrdiff_t(v.footprint_shape[2]);
+    const auto cy=v.center[1],cx=v.center[2];
+    const auto col_stride=v.output_strides[2];
+    constexpr unsigned fine_size=std::is_same_v<T,std::uint8_t> ? 16u:256u;
+    constexpr unsigned shift=std::is_same_v<T,std::uint8_t> ? 4u:8u;
+    constexpr unsigned mask=fine_size-1u;
+    const std::size_t num_groups=std::is_same_v<T,std::uint8_t> ? 16u:((v.bins+255u)/256u);
+    const std::size_t tile_w=std::min<std::size_t>(v.shape[2],std::is_same_v<T,std::uint8_t> ? std::max<std::size_t>(256,v.footprint_shape[2]):32u);
+
+    std::vector<std::uint16_t> col_coarse,col_fine;
+    std::vector<std::uint32_t> win_coarse(num_groups),win_fine(num_groups*fine_size);
+    std::vector<std::ptrdiff_t> fine_c(num_groups);
+
+    for(std::ptrdiff_t col_start=0;col_start<cols;col_start+=std::ptrdiff_t(tile_w)) {
+        const auto col_end=std::min(cols,col_start+std::ptrdiff_t(tile_w));
+        const auto x_lo=std::max<std::ptrdiff_t>(0,col_start-cx);
+        const auto x_hi=std::min<std::ptrdiff_t>(cols,col_end-cx+w-1);
+        const auto num_cols=std::size_t(std::max<std::ptrdiff_t>(0,x_hi-x_lo));
+        if(num_cols==0) {
+            for(auto r=std::ptrdiff_t(begin);r<std::ptrdiff_t(end);++r) {
+                auto* row_out=static_cast<unsigned char*>(v.output)+r*v.output_strides[1];
+                for(auto c=col_start;c<col_end;++c)write_contiguous_rank(row_out+c*col_stride,v.output_type,std::int64_t{0});
+            }
+            continue;
+        }
+        col_coarse.assign(num_cols*num_groups,0);
+        col_fine.assign(num_groups*num_cols*fine_size,0);
+        const auto y0=std::max<std::ptrdiff_t>(0,std::ptrdiff_t(begin)-cy);
+        const auto y1=std::min<std::ptrdiff_t>(rows,std::ptrdiff_t(begin)-cy+h);
+        for(auto y=y0;y<y1;++y) {
+            const auto base=std::size_t(y*cols+x_lo);
+            for(std::size_t k=0;k<num_cols;++k) {
+                const auto val=read_rank_px<T>(image,base+k);
+                const std::size_t g=val>>shift;
+                ++col_coarse[k*num_groups+g];
+                ++col_fine[(g*num_cols+k)*fine_size+(val&mask)];
+            }
+        }
+        for(auto r=std::ptrdiff_t(begin);r<std::ptrdiff_t(end);++r) {
+            const auto top=r-cy,bottom=top+h;
+            const auto clipped_h=std::max<std::ptrdiff_t>(0,std::min(rows,bottom)-std::max<std::ptrdiff_t>(0,top));
+            auto* row_out=static_cast<unsigned char*>(v.output)+r*v.output_strides[1];
+            if(clipped_h==0) {
+                for(auto c=col_start;c<col_end;++c)write_contiguous_rank(row_out+c*col_stride,v.output_type,std::int64_t{0});
+            } else {
+                std::fill(win_coarse.begin(),win_coarse.end(),0u);
+                const auto init_lx=std::max<std::ptrdiff_t>(0,col_start-cx);
+                const auto init_rx=std::min<std::ptrdiff_t>(cols,col_start-cx+w);
+                for(auto x=init_lx;x<init_rx;++x) {
+                    const auto* cc=col_coarse.data()+std::size_t(x-x_lo)*num_groups;
+                    for(std::size_t g=0;g<num_groups;++g)win_coarse[g]+=cc[g];
+                }
+                std::fill(fine_c.begin(),fine_c.end(),-1);
+                for(auto c=col_start;c<col_end;++c) {
+                    const auto lx=std::max<std::ptrdiff_t>(0,c-cx);
+                    const auto rx=std::min<std::ptrdiff_t>(cols,c-cx+w);
+                    const std::uint32_t pop=std::uint32_t(clipped_h*std::max<std::ptrdiff_t>(0,rx-lx));
+                    const auto sync_group=[&](std::size_t g) {
+                        auto* wf=win_fine.data()+g*fine_size;
+                        const auto* cf_base=col_fine.data()+g*num_cols*fine_size;
+                        const auto prev=fine_c[g];
+                        if(prev==c)return wf;
+                        if(prev>=0 && c-prev<w/2) {
+                            for(auto s=prev;s<c;++s) {
+                                const auto sub_x=s-cx,add_x=s-cx+w;
+                                if(sub_x>=0 && sub_x<cols) {
+                                    const auto* sub_col=cf_base+std::size_t(sub_x-x_lo)*fine_size;
+                                    for(unsigned b=0;b<fine_size;++b)wf[b]-=sub_col[b];
+                                }
+                                if(add_x>=0 && add_x<cols) {
+                                    const auto* add_col=cf_base+std::size_t(add_x-x_lo)*fine_size;
+                                    for(unsigned b=0;b<fine_size;++b)wf[b]+=add_col[b];
+                                }
+                            }
+                        } else {
+                            std::fill_n(wf,fine_size,0u);
+                            for(auto x=lx;x<rx;++x) {
+                                const auto* col_p=cf_base+std::size_t(x-x_lo)*fine_size;
+                                for(unsigned b=0;b<fine_size;++b)wf[b]+=col_p[b];
+                            }
+                        }
+                        fine_c[g]=c;
+                        return wf;
+                    };
+                    const auto find_min=[&]()->std::int64_t {
+                        for(std::size_t g=0;g<num_groups;++g)if(win_coarse[g]) {
+                            const auto* wf=sync_group(g);
+                            for(unsigned b=0;b<fine_size;++b)if(wf[b])return std::int64_t((g<<shift)|b);
+                        }
+                        return 0;
+                    };
+                    const auto find_max=[&]()->std::int64_t {
+                        for(std::size_t g=num_groups;g-->0;)if(win_coarse[g]) {
+                            const auto* wf=sync_group(g);
+                            for(unsigned b=fine_size;b-->0;)if(wf[b])return std::int64_t((g<<shift)|b);
+                        }
+                        return 0;
+                    };
+                    const auto crossing=[&](double target,bool strict,bool reverse)->std::int64_t {
+                        if(!pop)return 0;
+                        if(target<=0)return strict ? (reverse ? find_max():find_min()):std::int64_t(reverse ? v.bins-1:0);
+                        if(target>=double(pop))return strict ? 0:(reverse ? find_min():find_max());
+                        const auto hit=[&](std::uint32_t val){return strict ? double(val)>target:double(val)>=target;};
+                        std::uint32_t cum=0;
+                        if(!reverse) {
+                            for(std::size_t g=0;g<num_groups;++g) {
+                                const std::uint32_t next=cum+win_coarse[g];
+                                if(hit(next)) {
+                                    const auto* wf=sync_group(g);
+                                    for(unsigned b=0;b<fine_size;++b){cum+=wf[b];if(hit(cum))return std::int64_t((g<<shift)|b);}
+                                }
+                                cum=next;
+                            }
+                        } else {
+                            for(std::size_t g=num_groups;g-->0;) {
+                                const std::uint32_t next=cum+win_coarse[g];
+                                if(hit(next)) {
+                                    const auto* wf=sync_group(g);
+                                    for(unsigned b=fine_size;b-->0;){cum+=wf[b];if(hit(cum))return std::int64_t((g<<shift)|b);}
+                                }
+                                cum=next;
+                            }
+                        }
+                        return 0;
+                    };
+                    auto* dst=row_out+c*col_stride;
+                    if(!pop) {
+                        write_contiguous_rank(dst,v.output_type,std::int64_t{0});
+                    } else if(op==R::median) {
+                        std::uint32_t rem=pop/2;
+                        std::size_t g=0;
+                        while(rem>=win_coarse[g])rem-=win_coarse[g++];
+                        const auto* wf=sync_group(g);
+                        unsigned b=0;
+                        while(rem>=wf[b])rem-=wf[b++];
+                        write_contiguous_rank(dst,v.output_type,std::int64_t((g<<shift)|b));
+                    } else if(op==R::percentile) {
+                        const auto val=p0==1 ? find_max():crossing(p0*double(pop),true,false);
+                        write_contiguous_rank(dst,v.output_type,val);
+                    } else if(op==R::threshold_percentile) {
+                        const auto g=read_rank_px<T>(image,std::size_t(r*cols+c));
+                        write_contiguous_rank(dst,v.output_type,std::int64_t(v.bins-1)*(std::int64_t(g)>=crossing(p0*double(pop),false,false)));
+                    } else if(op==R::minimum) {
+                        write_contiguous_rank(dst,v.output_type,find_min());
+                    } else if(op==R::maximum) {
+                        write_contiguous_rank(dst,v.output_type,find_max());
+                    } else if(op==R::gradient) {
+                        write_contiguous_rank(dst,v.output_type,find_max()-find_min());
+                    } else if(op==R::autolevel) {
+                        const auto g=std::int64_t(read_rank_px<T>(image,std::size_t(r*cols+c)));
+                        const auto lo=find_min(),hi=find_max();
+                        std::int64_t out_v=0;
+                        if(hi>lo)out_v=(v.bins==256) ? autolevel_byte(g-lo,unsigned(hi-lo)):std::int64_t(v.bins-1)*(g-lo)/(hi-lo);
+                        write_contiguous_rank(dst,v.output_type,out_v);
+                    } else if(op==R::enhance_contrast) {
+                        const auto g=std::int64_t(read_rank_px<T>(image,std::size_t(r*cols+c)));
+                        const auto lo=find_min(),hi=find_max();
+                        write_contiguous_rank(dst,v.output_type,hi-g<g-lo ? hi:lo);
+                    } else if(op==R::equalize) {
+                        const auto g=read_rank_px<T>(image,std::size_t(r*cols+c));
+                        const std::size_t grp=g>>shift;
+                        const unsigned fine=g&mask;
+                        std::int64_t cum=0;
+                        for(std::size_t k=0;k<grp;++k)cum+=win_coarse[k];
+                        const auto* wf=sync_group(grp);
+                        for(unsigned b=0;b<=fine;++b)cum+=wf[b];
+                        write_contiguous_rank(dst,v.output_type,double(std::int64_t(v.bins-1)*cum)/double(pop));
+                    } else {
+                        const bool strict=op!=R::gradient_percentile;
+                        const auto lo=crossing(p0*double(pop),strict,false),hi=crossing((1.-p1)*double(pop),strict,true);
+                        if(op==R::gradient_percentile) {
+                            write_contiguous_rank(dst,v.output_type,hi-lo);
+                        } else if(op==R::autolevel_percentile) {
+                            const auto g=std::int64_t(read_rank_px<T>(image,std::size_t(r*cols+c)));
+                            std::int64_t out_v=hi-lo;
+                            if(hi>lo) {
+                                const auto delta=std::clamp(g,lo,hi)-lo;
+                                out_v=(v.bins==256) ? autolevel_byte(delta,unsigned(hi-lo)):std::int64_t(v.bins-1)*delta/(hi-lo);
+                            }
+                            write_contiguous_rank(dst,v.output_type,out_v);
+                        } else {
+                            const auto g=std::int64_t(read_rank_px<T>(image,std::size_t(r*cols+c)));
+                            write_contiguous_rank(dst,v.output_type,hi-g<g-lo ? hi:lo);
+                        }
+                    }
+                    if(c+1<col_end) {
+                        const auto sub_x=c-cx,add_x=c-cx+w;
+                        if(sub_x>=0 && sub_x<cols) {
+                            const auto* sub_c=col_coarse.data()+std::size_t(sub_x-x_lo)*num_groups;
+                            for(std::size_t g=0;g<num_groups;++g)win_coarse[g]-=sub_c[g];
+                        }
+                        if(add_x>=0 && add_x<cols) {
+                            const auto* add_c=col_coarse.data()+std::size_t(add_x-x_lo)*num_groups;
+                            for(std::size_t g=0;g<num_groups;++g)win_coarse[g]+=add_c[g];
+                        }
+                    }
+                }
+            }
+            if(r+1<std::ptrdiff_t(end)) {
+                const auto out_y=r-cy,in_y=r-cy+h;
+                if(out_y>=0 && out_y<rows) {
+                    const auto base=std::size_t(out_y*cols+x_lo);
+                    for(std::size_t k=0;k<num_cols;++k) {
+                        const auto val=read_rank_px<T>(image,base+k);
+                        const std::size_t g=val>>shift;
+                        --col_coarse[k*num_groups+g];
+                        --col_fine[(g*num_cols+k)*fine_size+(val&mask)];
+                    }
+                }
+                if(in_y>=0 && in_y<rows) {
+                    const auto base=std::size_t(in_y*cols+x_lo);
+                    for(std::size_t k=0;k<num_cols;++k) {
+                        const auto val=read_rank_px<T>(image,base+k);
+                        const std::size_t g=val>>shift;
+                        ++col_coarse[k*num_groups+g];
+                        ++col_fine[(g*num_cols+k)*fine_size+(val&mask)];
+                    }
+                }
+            }
+        }
+    }
+}
+
 void run(const RankView& view,RankOperation operation) {
     const auto prepared=plan(view);const auto rows=view.shape[0]*view.shape[1];
     const auto fast=byte_plan(view,prepared,operation);
@@ -1489,6 +1821,10 @@ void run(const RankView& view,RankOperation operation) {
     // The 2x2 histogram sweep already updates just two endpoints per direction.
     const bool rect_sum_mean=contiguous && (operation==R::sum || operation==R::mean) &&
         height>=2 && width>=2 && fast.population>4 && fast.population==height*width;
+    const bool rect_2d=!rank_3x3 && !rect_sum_mean && is_rectangular_2d(view);
+    const bool rect_sum_any=rect_2d && (operation==R::sum || operation==R::mean || operation==R::threshold);
+    const bool rect_ph=rect_2d && !rect_sum_any && supports_perreault_hebert(view,operation,workers);
+    if(rect_sum_any || rect_ph)validate_rect_bins(view);
 #ifdef SLIMCV_AVX2
     const bool simd_equalize=fast.population==9 && !fast.equalize_lut.empty() &&
         view.footprint_shape[1]==3 && view.footprint_shape[2]==3 &&
@@ -1500,6 +1836,14 @@ void run(const RankView& view,RankOperation operation) {
 #endif
         if(rank_3x3)return rank_3x3_bytes(view,operation,itemsize,begin,end);
         if(rect_sum_mean)return rank_rect_sum_mean_u8(view,operation==R::mean,itemsize,begin,end);
+        if(rect_sum_any) {
+            if(view.uint16)return rect_sum_mean_typed<std::uint16_t>(view,operation,begin,end);
+            return rect_sum_mean_typed<std::uint8_t>(view,operation,begin,end);
+        }
+        if(rect_ph) {
+            if(view.uint16)return rect_perreault_hebert<std::uint16_t>(view,operation,begin,end,0.,1.);
+            return rect_perreault_hebert<std::uint8_t>(view,operation,begin,end,0.,1.);
+        }
         if(fast.population)return byte_dispatch(view,operation,prepared,fast,begin,end);
         if(operation==RankOperation::equalize || (operation==RankOperation::median && !view.serial_alias)) {
             if(view.uint16)process<std::uint16_t,true>(view,operation,prepared,begin,end);else process<std::uint8_t,true>(view,operation,prepared,begin,end);
@@ -1549,7 +1893,13 @@ void statistics_run(const RankView& view,RankOperation operation,std::size_t dep
     const auto logarithms=statistics_validate(view,operation,depth);const auto prepared=plan(view);
     const auto fast=byte_plan(view,prepared,operation,depth);
     const auto rows=view.shape[0]*view.shape[1];
+    const auto workers=detail::active_workers(rows*view.shape[2]);
+    const bool rect_sub_mean=!depth && operation==RankOperation::subtract_mean && is_rectangular_2d(view);
     const auto invoke=[&](std::size_t begin,std::size_t end,bool check){
+        if(!check && rect_sub_mean) {
+            if(view.uint16)return rect_sum_mean_typed<std::uint16_t>(view,operation,begin,end);
+            return rect_sum_mean_typed<std::uint8_t>(view,operation,begin,end);
+        }
         if(!check && fast.population) {
             if(operation==RankOperation::windowed_histogram && fast.population<=65536)
                 return windowed_histogram_byte_dispatch(view,prepared,fast,begin,end);
@@ -1570,7 +1920,6 @@ void statistics_run(const RankView& view,RankOperation operation,std::size_t dep
     // certifies the entire target domain without another raster traversal.
     const bool bounded_integral=!(view.bins&1) && (view.output_type==PixelType::uint16 || view.bins<=256);
     if(operation==RankOperation::subtract_mean && integral && !bounded_integral)invoke(0,rows,true);
-    const auto workers=detail::active_workers(rows*view.shape[2]);
     if(workers==1){invoke(0,rows,false);return;}
     std::vector<std::exception_ptr> failures(std::size_t(workers),std::exception_ptr{});
     detail::partition(rows,workers,[&](auto begin,auto end,auto id){try{invoke(begin,end,false);}catch(...){failures[id]=std::current_exception();}});
@@ -1585,7 +1934,13 @@ void percentile_run(const RankView& view,RankOperation operation,double p0,doubl
     if(fp>(std::uint64_t{1}<<52) || fp>std::size_t(std::numeric_limits<std::int64_t>::max())/(2*(view.uint16 ? 65535:255)))throw std::overflow_error("rank percentile population or sum outside defined coverage");
     const auto prepared=plan(view);const auto rows=view.shape[1];
     const auto fast=byte_plan(view,prepared,operation);
+    const auto workers=detail::active_workers(rows*view.shape[2]);
+    const bool rect_ph=is_rectangular_2d(view) && supports_perreault_hebert(view,operation,workers);
     const auto invoke=[&](std::size_t begin,std::size_t end,bool check){
+        if(!check && rect_ph) {
+            if(view.uint16)return rect_perreault_hebert<std::uint16_t>(view,operation,begin,end,p0,p1);
+            return rect_perreault_hebert<std::uint8_t>(view,operation,begin,end,p0,p1);
+        }
         if(!check && fast.population)return byte_dispatch(view,operation,prepared,fast,begin,end,{},p0,p1);
         if(view.uint16)process<std::uint16_t,true>(view,operation,prepared,begin,end,{},0,check,p0,p1);
         else process<std::uint8_t,true>(view,operation,prepared,begin,end,{},0,check,p0,p1);
@@ -1593,7 +1948,6 @@ void percentile_run(const RankView& view,RankOperation operation,double p0,doubl
     // This family has no ordinary subtract_mean -1 offset. Its full u16
     // result domain is defined; narrow destinations need exact certification.
     if(operation==RankOperation::subtract_mean_percentile && view.bins>256 && (view.output_type==PixelType::boolean || view.output_type==PixelType::uint8))invoke(0,rows,true);
-    const auto workers=detail::active_workers(rows*view.shape[2]);
     if(workers==1){invoke(0,rows,false);return;}
     std::vector<std::exception_ptr> failures(std::size_t(workers),std::exception_ptr{});
     detail::partition(rows,workers,[&](auto begin,auto end,auto id){try{invoke(begin,end,false);}catch(...){failures[id]=std::current_exception();}});

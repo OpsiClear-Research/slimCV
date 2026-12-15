@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <span>
 #include <vector>
 #include <slimcv/convert.hpp>
 namespace slimcv {
@@ -39,7 +40,40 @@ struct RollingBallResult {
 // NumPy cast/FP/ISA domains remain unsupported). Half assumes nearest rounding.
 RollingBallResult rolling_ball(RollingBallStorage,const RollingBallGeometry&,
     RollingBallStorage custom_kernel={},double radius=100.,bool nansafe=false,int workers=0);
+
+// Exact O(DN) parabolic rolling ball approximation (independent of radius R)
+// via separable Felzenszwalb-Huttenlocher lower/upper parabolic envelopes.
+// light_background == false rolls the ball below the image (opening);
+// light_background == true rolls the ball above the image (closing).
+template<class T>
+void rolling_ball_parabolic_into(
+    const T* input,
+    T* output,
+    std::span<const std::size_t> shape,
+    double radius,
+    std::span<const double> sampling = {},
+    bool light_background = false);
+
+// ImageJ-style multi-scale downsampled rolling ball with shrink_factor
+// (0 = auto-selected from radius: 1/2/4/8).
+template<class T>
+void rolling_ball_fast_into(
+    const T* input,
+    T* output,
+    std::span<const std::size_t> shape,
+    double radius,
+    int shrink_factor = 0,
+    bool light_background = false,
+    bool nansafe = false,
+    int workers = 0);
+
 namespace detail {
+struct RollingBallActiveRow {
+    std::size_t row_off;
+    std::size_t kernel_off;
+    std::size_t j_first;
+    std::size_t j_last;
+};
 // Prepared public boundary: NumPy supplies cast/kernel-subtraction policy.
 // This operation still owns padding, stable min-plus traversal and output.
 template<class T> std::vector<T> rolling_ball_from_difference(
@@ -47,4 +81,12 @@ template<class T> std::vector<T> rolling_ball_from_difference(
 }
 extern template std::vector<float> rolling_ball(const float*,const RollingBallGeometry&,const float*,double,bool,int);
 extern template std::vector<double> rolling_ball(const double*,const RollingBallGeometry&,const double*,double,bool,int);
+extern template void rolling_ball_parabolic_into<float>(
+    const float*, float*, std::span<const std::size_t>, double, std::span<const double>, bool);
+extern template void rolling_ball_parabolic_into<double>(
+    const double*, double*, std::span<const std::size_t>, double, std::span<const double>, bool);
+extern template void rolling_ball_fast_into<float>(
+    const float*, float*, std::span<const std::size_t>, double, int, bool, bool, int);
+extern template void rolling_ball_fast_into<double>(
+    const double*, double*, std::span<const std::size_t>, double, int, bool, bool, int);
 }

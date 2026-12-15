@@ -4,6 +4,11 @@ import {
   dtypeToCode, hasOriginalArrayLayout,
 } from './ndarray.js';
 import type { NDArrayInput } from './ndarray.js';
+import {
+  WebGpuUnsupportedError,
+  runPipelineWebGpu,
+  type WebGpuOpDesc,
+} from './pipeline_webgpu.js';
 import type { SlimCVWasmModule } from './types.js';
 
 declare const nodeValue: unique symbol;
@@ -34,6 +39,107 @@ type ImageNode = PipelineNode<NDArrayInput> | DynamicInput;
 type Literal = number | bigint | string | symbol | boolean | null | undefined;
 type Mode = 'nearest' | 'reflect';
 export type GaussianPrecision = 'precise' | 'fast';
+export type PipelineBinaryOp = 'sub' | 'mul' | 'div' | 'min' | 'max';
+export type PipelineBackend = 'auto' | 'cpu' | 'webgpu';
+
+export interface PipelineRunAsyncOptions {
+  backend?: PipelineBackend;
+  device?: unknown;
+  allowFloat64Downcast?: boolean;
+}
+
+type RecordedStageNode =
+  | { kind: 'stage'; parentId: number; op: WebGpuOpDesc }
+  | { kind: 'remap'; parentId: number; mapY: NDArrayInput; mapX: NDArrayInput; order: number; mode: Mode; cval: number }
+  | { kind: 'binaryPointwise'; parentId: number; other: NDArrayInput; binaryOp: PipelineBinaryOp };
+
+type RecordedNode =
+  | { kind: 'input' }
+  | { kind: 'nonWebGpu' }
+  | RecordedStageNode;
+
+interface CompiledWebGpuMeta {
+  readonly inputCount: number;
+  readonly chains: readonly RecordedStageNode[][] | null;
+}
+
+function buildTransformWebGpuOp(
+  name: string,
+  parameter: number,
+  mode: Mode,
+  truncate: number,
+  fast: boolean,
+): WebGpuOpDesc | null {
+  switch (name) {
+    case 'rgb2gray': return { op: 'rgb2gray' };
+    case 'gaussian': return { op: 'gaussian', sigma: parameter, mode, truncate, precision: fast ? 'fast' : 'precise' };
+    case 'sobel': return { op: 'sobel' };
+    case 'prewitt': return { op: 'prewitt' };
+    case 'scharr': return { op: 'scharr' };
+    case 'float32': return { op: 'float32' };
+    case 'float64': return { op: 'float64' };
+    case 'scale': return { op: 'scale', value: parameter };
+    case 'add': return { op: 'add', value: parameter };
+    case 'clamp': return { op: 'clamp' };
+    case 'greater': return { op: 'greater', threshold: parameter };
+    case 'invert': return { op: 'invert' };
+    default: return null;
+  }
+}
+
+function isContiguousNDArray(arr: NDArray): boolean {
+  if (!hasOriginalArrayLayout(arr)) return false;
+  let expected = 1;
+  for (let i = arr.shape.length - 1; i >= 0; --i) {
+    if (arr.strides[i] !== expected) return false;
+    expected *= arr.shape[i];
+  }
+  return true;
+}
+
+function normalizeAsyncInputs(inputs: unknown, inputCount: number): unknown[] {
+  if (inputs === undefined && inputCount === 0) return [];
+  if (!Array.isArray(inputs)) return [inputs];
+  if (inputCount === 1 && inputs.length !== 1) return [inputs];
+  return inputs;
+}
+
+function resolveWebGpuChains(chains: readonly RecordedStageNode[][]): WebGpuOpDesc[][] | null {
+  const out: WebGpuOpDesc[][] = [];
+  for (const chain of chains) {
+    const ops: WebGpuOpDesc[] = [];
+    for (const node of chain) {
+      if (node.kind === 'stage') {
+        ops.push(node.op);
+      } else if (node.kind === 'remap') {
+        try {
+          ops.push({
+            op: 'remap',
+            mapY: asNDArray(node.mapY),
+            mapX: asNDArray(node.mapX),
+            order: node.order,
+            mode: node.mode,
+            cval: node.cval,
+          });
+        } catch {
+          return null;
+        }
+      } else {
+        try {
+          ops.push({
+            op: 'binaryPointwise',
+            other: asNDArray(node.other),
+            binaryOp: node.binaryOp,
+          });
+        } catch {
+          return null;
+        }
+      }
+    }
+    out.push(ops);
+  }
+  return out;
+}
 
 // Discover references once. Only containers on a path to a node are rebuilt;
 // constants retain identity. Reverse edges preserve shared/cyclic option objects.
@@ -342,6 +448,12 @@ interface NativePipeline extends Handle {
   catalog(path: string, deps: number[], fn: Callback, check: CatalogCheck | undefined, arity: number, nested: number): number;
   variants(name: string, deps: number[], choices: Callback[]): number;
   transform(id: number, name: string, parameter: number, reflect: boolean, truncate: number, fast: boolean): number;
+  boxFilter(id: number, radius: number, reflect: boolean): number;
+  iirGaussian(id: number, sigma: number, reflect: boolean): number;
+  remap(id: number, map_y: NDArrayInput, map_x: NDArrayInput, order: number, reflect: boolean, cval: number): number;
+  parabolicEnvelope(id: number, scale: number, lower: boolean): number;
+  integral(id: number): number;
+  binaryPointwise(id: number, other: NDArrayInput, op: string): number;
   compile(outputs: number[]): NativePlan;
 }
 
@@ -366,6 +478,17 @@ class Resource<H extends Handle> {
 /** A reusable compiled plan, independent of the lifetime of its builder. */
 export class PipelinePlan<T> extends Resource<NativePlan> {
   #running = false;
+  readonly #webgpuMeta: CompiledWebGpuMeta;
+
+  constructor(
+    scope: Scope,
+    handle: NativePlan,
+    webgpuMeta: CompiledWebGpuMeta = { inputCount: 0, chains: null },
+  ) {
+    super(scope, handle);
+    this.#webgpuMeta = webgpuMeta;
+  }
+
   private execute<R>(fn: (plan: NativePlan) => R): R {
     if (this.#running) throw new Error('Pipeline plan is already running');
     const plan = this.native;
@@ -382,6 +505,84 @@ export class PipelinePlan<T> extends Resource<NativePlan> {
     const result = this.execute(plan => plan.run(inputs));
     if (!Array.isArray(result)) throw result.error;
     return (result.length === 1 ? result[0] : result) as T;
+  }
+  /** Execute the compiled plan on WebGPU when eligible (or fall back to CPU in `'auto'` mode). */
+  async runAsync(
+    inputs: unknown[] | unknown = [],
+    options: PipelineRunAsyncOptions = {},
+  ): Promise<T> {
+    const backend = options.backend ?? 'auto';
+    if (backend !== 'auto' && backend !== 'cpu' && backend !== 'webgpu') {
+      throw new RangeError('Pipeline runAsync backend must be auto, cpu, or webgpu');
+    }
+    if (this.isDisposed) {
+      throw new Error('Pipeline or plan has been disposed');
+    }
+    const args = normalizeAsyncInputs(inputs, this.#webgpuMeta.inputCount);
+    if (backend === 'cpu') {
+      return this.run(...args);
+    }
+    if (this.#running) {
+      throw new Error('Pipeline plan is already running');
+    }
+
+    const { chains } = this.#webgpuMeta;
+    let failureReason = 'Pipeline graph is not a single-input linear/pure WebGPU stage chain';
+
+    if (chains !== null && args.length === 1) {
+      let inputNd: NDArray | null = null;
+      try {
+        const raw = args[0];
+        if (raw instanceof NDArray) {
+          if (isContiguousNDArray(raw)) inputNd = raw;
+        } else if (
+          raw instanceof HeapNDArray ||
+          (ArrayBuffer.isView(raw) && !(raw instanceof DataView)) ||
+          Array.isArray(raw)
+        ) {
+          inputNd = asNDArray(raw as NDArrayInput);
+        }
+      } catch {
+        inputNd = null;
+      }
+
+      if (inputNd !== null) {
+        this.#running = true;
+        ++this.scope.running;
+        try {
+          const resolvedChains = resolveWebGpuChains(chains);
+          if (resolvedChains !== null) {
+            const execOpts = { allowFloat64Downcast: options.allowFloat64Downcast };
+            const results: NDArray[] = [];
+            let allSucceeded = true;
+            for (const stages of resolvedChains) {
+              const out = await runPipelineWebGpu(stages, inputNd, options.device, execOpts);
+              if (out === null) {
+                allSucceeded = false;
+                break;
+              }
+              results.push(out);
+            }
+            if (allSucceeded) {
+              return (results.length === 1 ? results[0] : results) as T;
+            }
+            failureReason = 'WebGPU backend is unavailable or does not support one or more pipeline stages/dtypes';
+          } else {
+            failureReason = 'WebGPU backend could not resolve remap/binaryPointwise operands';
+          }
+        } finally {
+          --this.scope.running;
+          this.#running = false;
+        }
+      } else {
+        failureReason = 'WebGPU backend requires a contiguous array input';
+      }
+    }
+
+    if (backend === 'webgpu') {
+      throw new WebGpuUnsupportedError(failureReason);
+    }
+    return this.run(...args);
   }
   /** Write one pure image chain directly to a live same-SDK heap allocation. */
   runInto(out: HeapNDArray, ...inputs: NDArrayInput[]): HeapNDArray {
@@ -400,6 +601,9 @@ export class PipelinePlan<T> extends Resource<NativePlan> {
 export class Pipeline extends Resource<NativePipeline> {
   readonly #owner = Symbol();
   readonly #names: WeakMap<Callable, string>;
+  readonly #nodes = new Map<number, RecordedNode>();
+  #inputCount = 0;
+  #hasSideEffects = false;
 
   constructor(scope: Scope, native: NativePipeline, names: WeakMap<Callable, string>) {
     super(scope, native);
@@ -409,14 +613,19 @@ export class Pipeline extends Resource<NativePipeline> {
   input(): DynamicInput;
   input<T>(): PipelineNode<T>;
   input<T>(): PipelineNode<T> {
-    return new Reference<T>(this.#owner, this.scope.invoke(() => this.native.input()));
+    const id = this.scope.invoke(() => this.native.input());
+    this.#nodes.set(id, { kind: 'input' });
+    ++this.#inputCount;
+    return new Reference<T>(this.#owner, id);
   }
 
   constant<T extends Literal>(value: T): PipelineNode<T> {
     if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
       throw new TypeError('Pipeline constants must be immutable primitives');
     }
-    return new Reference<T>(this.#owner, this.scope.invoke(() => this.native.constant(value)));
+    const id = this.scope.invoke(() => this.native.constant(value));
+    this.#nodes.set(id, { kind: 'nonWebGpu' });
+    return new Reference<T>(this.#owner, id);
   }
 
   private captureCall<F extends Callable>(fn: F, args: unknown[], pure: boolean) {
@@ -426,9 +635,12 @@ export class Pipeline extends Resource<NativePipeline> {
     const path = pure ? undefined : this.#names.get(fn);
     const check = path ? guarded((values: unknown[], fields: Float64Array, shapes: number, options?: CatalogOptions) =>
       catalogKey(resolve(values), fields, shapes, options)) : undefined;
-    return new Reference<ReturnType<F>>(this.#owner, this.scope.invoke(() => path
+    const outId = this.scope.invoke(() => path
       ? this.native.catalog(path, ids, invoke, check, args.length, nested)
-      : this.native.call(pure && fn.name || 'callback', ids, invoke, pure)));
+      : this.native.call(pure && fn.name || 'callback', ids, invoke, pure));
+    if (!pure) this.#hasSideEffects = true;
+    this.#nodes.set(outId, { kind: 'nonWebGpu' });
+    return new Reference<ReturnType<F>>(this.#owner, outId);
   }
 
   /** Ordered, even when unused. Eligible SDK calls tune their own worker budget. */
@@ -451,8 +663,10 @@ export class Pipeline extends Resource<NativePipeline> {
       if (typeof fn !== 'function') throw new TypeError('Each pipeline variant must be a function');
       return guarded((values: unknown[]) => Reflect.apply(fn, undefined, resolve(values)));
     });
-    return new Reference<ReturnType<F>>(this.#owner, this.scope.invoke(() =>
-      this.native.variants(functions[0].name || 'variants', ids, choices)));
+    const outId = this.scope.invoke(() =>
+      this.native.variants(functions[0].name || 'variants', ids, choices));
+    this.#nodes.set(outId, { kind: 'nonWebGpu' });
+    return new Reference<ReturnType<F>>(this.#owner, outId);
   }
 
   private transform(x: ImageNode, name: string, parameter: number, mode: Mode = 'nearest', truncate = 4,
@@ -462,8 +676,11 @@ export class Pipeline extends Resource<NativePipeline> {
     }
     if (mode !== 'nearest' && mode !== 'reflect') throw new RangeError('Pipeline gaussian mode must be nearest or reflect');
     const id = nodeIndex(this.#owner, x);
-    return new Reference<NDArray>(this.#owner, this.scope.invoke(() =>
-      this.native.transform(id, name, parameter, mode === 'reflect', truncate, fast)));
+    const outId = this.scope.invoke(() =>
+      this.native.transform(id, name, parameter, mode === 'reflect', truncate, fast));
+    const webgpuOp = buildTransformWebGpuOp(name, parameter, mode, truncate, fast);
+    this.#nodes.set(outId, webgpuOp ? { kind: 'stage', parentId: id, op: webgpuOp } : { kind: 'nonWebGpu' });
+    return new Reference<NDArray>(this.#owner, outId);
   }
   rgb2gray(x: ImageNode) { return this.transform(x, 'rgb2gray', 0); }
   /** Fast precision uses float32 arithmetic and requires a 2D float32 input at this node. */
@@ -484,10 +701,108 @@ export class Pipeline extends Resource<NativePipeline> {
   greater(x: ImageNode, threshold: number) { return this.transform(x, 'greater', threshold); }
   invert(x: ImageNode) { return this.transform(x, 'invert', 0); }
 
+  boxFilter(x: ImageNode, radius = 1, mode: Mode = 'nearest'): PipelineNode<NDArray> {
+    if (typeof radius !== 'number') throw new TypeError('Pipeline boxFilter radius must be a number');
+    if (mode !== 'nearest' && mode !== 'reflect') throw new RangeError('Pipeline boxFilter mode must be nearest or reflect');
+    const id = nodeIndex(this.#owner, x);
+    const outId = this.scope.invoke(() =>
+      this.native.boxFilter(id, radius, mode === 'reflect'));
+    this.#nodes.set(outId, { kind: 'stage', parentId: id, op: { op: 'boxFilter', radius, mode } });
+    return new Reference<NDArray>(this.#owner, outId);
+  }
+
+  iirGaussian(x: ImageNode, sigma = 1, mode: Mode = 'nearest'): PipelineNode<NDArray> {
+    if (typeof sigma !== 'number') throw new TypeError('Pipeline iirGaussian sigma must be a number');
+    if (mode !== 'nearest' && mode !== 'reflect') throw new RangeError('Pipeline iirGaussian mode must be nearest or reflect');
+    const id = nodeIndex(this.#owner, x);
+    const outId = this.scope.invoke(() =>
+      this.native.iirGaussian(id, sigma, mode === 'reflect'));
+    this.#nodes.set(outId, { kind: 'stage', parentId: id, op: { op: 'iirGaussian', sigma, mode } });
+    return new Reference<NDArray>(this.#owner, outId);
+  }
+
+  remap(
+    x: ImageNode,
+    map_y: NDArrayInput,
+    map_x: NDArrayInput,
+    order = 1,
+    mode: Mode = 'nearest',
+    cval = 0,
+  ): PipelineNode<NDArray> {
+    if (typeof order !== 'number' || typeof cval !== 'number') {
+      throw new TypeError('Pipeline remap order and cval must be numbers');
+    }
+    if (mode !== 'nearest' && mode !== 'reflect') throw new RangeError('Pipeline remap mode must be nearest or reflect');
+    const id = nodeIndex(this.#owner, x);
+    const outId = this.scope.invoke(() =>
+      this.native.remap(id, map_y, map_x, order | 0, mode === 'reflect', cval));
+    this.#nodes.set(outId, { kind: 'remap', parentId: id, mapY: map_y, mapX: map_x, order: order | 0, mode, cval });
+    return new Reference<NDArray>(this.#owner, outId);
+  }
+
+  parabolicEnvelope(x: ImageNode, scale = 1, lower = true): PipelineNode<NDArray> {
+    if (typeof scale !== 'number') throw new TypeError('Pipeline parabolicEnvelope scale must be a number');
+    const id = nodeIndex(this.#owner, x);
+    const outId = this.scope.invoke(() =>
+      this.native.parabolicEnvelope(id, scale, Boolean(lower)));
+    this.#nodes.set(outId, { kind: 'stage', parentId: id, op: { op: 'parabolicEnvelope', scale, lower: Boolean(lower) } });
+    return new Reference<NDArray>(this.#owner, outId);
+  }
+
+  integral(x: ImageNode): PipelineNode<NDArray> {
+    const id = nodeIndex(this.#owner, x);
+    const outId = this.scope.invoke(() =>
+      this.native.integral(id));
+    this.#nodes.set(outId, { kind: 'stage', parentId: id, op: { op: 'integral' } });
+    return new Reference<NDArray>(this.#owner, outId);
+  }
+
+  binaryPointwise(x: ImageNode, other: NDArrayInput, op: PipelineBinaryOp = 'sub'): PipelineNode<NDArray> {
+    if (op !== 'sub' && op !== 'mul' && op !== 'div' && op !== 'min' && op !== 'max') {
+      throw new RangeError('Pipeline binaryPointwise op must be sub, mul, div, min or max');
+    }
+    const id = nodeIndex(this.#owner, x);
+    const outId = this.scope.invoke(() =>
+      this.native.binaryPointwise(id, other, op));
+    this.#nodes.set(outId, { kind: 'binaryPointwise', parentId: id, other, binaryOp: op });
+    return new Reference<NDArray>(this.#owner, outId);
+  }
+
+  private extractWebGpuChains(outputIds: readonly number[]): RecordedStageNode[][] | null {
+    if (this.#hasSideEffects || this.#inputCount !== 1) return null;
+    const chains: RecordedStageNode[][] = [];
+    for (const outId of outputIds) {
+      const chain: RecordedStageNode[] = [];
+      const visited = new Set<number>();
+      let cur = outId;
+      while (true) {
+        if (visited.has(cur)) return null;
+        visited.add(cur);
+        const node = this.#nodes.get(cur);
+        if (!node || node.kind === 'nonWebGpu') return null;
+        if (node.kind === 'input') break;
+        chain.push(node);
+        cur = node.parentId;
+      }
+      if (chain.length === 0) return null;
+      chain.reverse();
+      chains.push(chain);
+    }
+    return chains;
+  }
+
   compile<N extends [PipelineNode, ...PipelineNode[]]>(...outputs: N): PipelinePlan<Outputs<N>> {
     if (!outputs.length) throw new TypeError('Pipeline requires at least one output');
     const ids = outputs.map(node => nodeIndex(this.#owner, node));
-    return new PipelinePlan<Outputs<N>>(this.scope, this.scope.invoke(() => this.native.compile(ids)));
+    const webgpuMeta: CompiledWebGpuMeta = {
+      inputCount: this.#inputCount,
+      chains: this.extractWebGpuChains(ids),
+    };
+    return new PipelinePlan<Outputs<N>>(
+      this.scope,
+      this.scope.invoke(() => this.native.compile(ids)),
+      webgpuMeta,
+    );
   }
 }
 

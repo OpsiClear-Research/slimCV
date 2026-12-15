@@ -1,6 +1,8 @@
 #include "bind_api_common.hpp"
 #include "bind_io_png.hpp"
 
+#include "slimcv/codecs_png_jpeg.hpp"
+#include "slimcv/codecs_tiff_hdr.hpp"
 #include "slimcv/data_loaders_b.hpp"
 #include "slimcv/io_suite.hpp"
 #include "execution.hpp"
@@ -316,9 +318,55 @@ nb::object imread_impl(nb::handle fname, bool as_gray, nb::handle /*plugin*/, co
         result = std::move(arr);
     } else if (decode_ascii_netpbm_bytes(bytes, decoded)) {
         result = std::move(decoded);
+    } else if (bytes.size() >= 3 && static_cast<std::uint8_t>(bytes[0]) == 0xffu &&
+               static_cast<std::uint8_t>(bytes[1]) == 0xd8u && static_cast<std::uint8_t>(bytes[2]) == 0xffu) {
+        auto jpg = slimcv::io::decode_jpeg_bytes(
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+        std::vector<Py_ssize_t> shape{static_cast<Py_ssize_t>(jpg.height), static_cast<Py_ssize_t>(jpg.width)};
+        if (jpg.channels > 1) shape.push_back(static_cast<Py_ssize_t>(jpg.channels));
+        auto arr = b::alloc_c_array<std::uint8_t>(shape);
+        if (!jpg.data.empty()) std::memcpy(arr.mutable_data(), jpg.data.data(), jpg.data.size());
+        result = std::move(arr);
+    } else if (bytes.size() >= 4 && ((std::memcmp(bytes.data(), "II\x2a\x00", 4) == 0) ||
+                                     (std::memcmp(bytes.data(), "MM\x00\x2a", 4) == 0))) {
+        auto tiff = slimcv::io::decode_tiff(
+            reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+        std::vector<Py_ssize_t> shape;
+        if (tiff.is_stack) shape.push_back(static_cast<Py_ssize_t>(tiff.depth));
+        shape.push_back(static_cast<Py_ssize_t>(tiff.height));
+        shape.push_back(static_cast<Py_ssize_t>(tiff.width));
+        if (tiff.channels > 1) shape.push_back(static_cast<Py_ssize_t>(tiff.channels));
+        b::array arr;
+        switch (tiff.dtype) {
+            case slimcv::PixelType::uint8: arr = b::alloc_c_array<std::uint8_t>(shape); break;
+            case slimcv::PixelType::uint16: arr = b::alloc_c_array<std::uint16_t>(shape); break;
+            case slimcv::PixelType::int16: arr = b::alloc_c_array<std::int16_t>(shape); break;
+            case slimcv::PixelType::float32: arr = b::alloc_c_array<float>(shape); break;
+            case slimcv::PixelType::float64: arr = b::alloc_c_array<double>(shape); break;
+            default: throw nb::value_error("Unsupported TIFF sample dtype");
+        }
+        if (!tiff.data.empty()) std::memcpy(arr.mutable_data(), tiff.data.data(), tiff.data.size());
+        result = std::move(arr);
+    } else if (bytes.size() >= 10 &&
+               (bytes.starts_with("#?RADIANCE") || bytes.starts_with("#?RGBE"))) {
+        auto hdr = slimcv::io::decode_hdr(
+            reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+        auto arr = b::alloc_c_array<float>({static_cast<Py_ssize_t>(hdr.height), static_cast<Py_ssize_t>(hdr.width), 3});
+        if (!hdr.data.empty()) std::memcpy(arr.mutable_data(), hdr.data.data(), hdr.data.size() * sizeof(float));
+        result = std::move(arr);
+    } else if (bytes.size() >= 4 && static_cast<std::uint8_t>(bytes[0]) == 0x76u &&
+               static_cast<std::uint8_t>(bytes[1]) == 0x2fu && static_cast<std::uint8_t>(bytes[2]) == 0x31u &&
+               static_cast<std::uint8_t>(bytes[3]) == 0x01u) {
+        auto exr = slimcv::io::decode_exr(
+            reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+        std::vector<Py_ssize_t> shape{static_cast<Py_ssize_t>(exr.height), static_cast<Py_ssize_t>(exr.width)};
+        if (exr.channels > 1) shape.push_back(static_cast<Py_ssize_t>(exr.channels));
+        auto arr = b::alloc_c_array<float>(shape);
+        if (!exr.data.empty()) std::memcpy(arr.mutable_data(), exr.data.data(), exr.data.size() * sizeof(float));
+        result = std::move(arr);
     } else {
         throw nb::value_error(
-            ("Unsupported image format in native slimcv.io.imread (supported: PNG, BMP, Netpbm P2/P3/P5/P6, NPY): "
+            ("Unsupported image format in native slimcv.io.imread (supported: PNG, JPEG, TIFF, HDR, EXR, BMP, Netpbm P2/P3/P5/P6, NPY): "
              + fspath_str(fname)).c_str());
     }
 
@@ -391,11 +439,54 @@ void imsave_impl(nb::handle fname, nb::handle arr_obj, nb::handle /*plugin*/, bo
         return;
     }
 
+    if (fmt == "tif" || fmt == "tiff") {
+        const auto& enc = nb::module_::import_("slimcv._core").attr("io").attr("encode_tiff");
+        std::string comp = "none";
+        if (plugin_args.contains("compression") && !plugin_args["compression"].is_none())
+            comp = nb::cast<std::string>(plugin_args["compression"]);
+        auto bytes_obj = nb::cast<nb::bytes>(enc(arr, "compression"_a = comp));
+        write_file_bytes(fname, reinterpret_cast<const std::uint8_t*>(bytes_obj.c_str()), bytes_obj.size());
+        return;
+    }
+
+    if (fmt == "hdr") {
+        const auto& enc = nb::module_::import_("slimcv._core").attr("io").attr("encode_hdr");
+        auto bytes_obj = nb::cast<nb::bytes>(enc(arr));
+        write_file_bytes(fname, reinterpret_cast<const std::uint8_t*>(bytes_obj.c_str()), bytes_obj.size());
+        return;
+    }
+
+    if (fmt == "exr") {
+        const auto& enc = nb::module_::import_("slimcv._core").attr("io").attr("encode_exr");
+        std::string pt = "half", comp = "rle";
+        if (plugin_args.contains("pixel_type") && !plugin_args["pixel_type"].is_none())
+            pt = nb::cast<std::string>(plugin_args["pixel_type"]);
+        if (plugin_args.contains("compression") && !plugin_args["compression"].is_none())
+            comp = nb::cast<std::string>(plugin_args["compression"]);
+        auto bytes_obj = nb::cast<nb::bytes>(enc(arr, "pixel_type"_a = pt, "compression"_a = comp));
+        write_file_bytes(fname, reinterpret_cast<const std::uint8_t*>(bytes_obj.c_str()), bytes_obj.size());
+        return;
+    }
+
     auto core = nb::module_::import_("slimcv._core");
     auto u8_obj = (arr.dtype().num() == NPY_UINT8) ? nb::object(arr) : core.attr("util").attr("img_as_ubyte")(arr);
     auto u8 = b::as_c_array<std::uint8_t>(u8_obj, true, "imsave expects uint8-convertible image array");
     if (u8.ndim() != 2 && !(u8.ndim() == 3 && (u8.shape(2) == 1 || u8.shape(2) == 3 || u8.shape(2) == 4)))
         throw nb::value_error("imsave expects a 2D grayscale or (H, W, 1|3|4) color image");
+
+    if (fmt == "jpg" || fmt == "jpeg") {
+        int quality = 90;
+        std::string subsampling = "420";
+        if (plugin_args.contains("quality") && !plugin_args["quality"].is_none())
+            quality = nb::cast<int>(plugin_args["quality"]);
+        if (plugin_args.contains("subsampling") && !plugin_args["subsampling"].is_none())
+            subsampling = nb::cast<std::string>(plugin_args["subsampling"]);
+        const std::size_t ch = u8.ndim() == 2 ? 1 : static_cast<std::size_t>(u8.shape(2));
+        auto buf = slimcv::io::encode_jpeg_bytes(
+            u8.data(), static_cast<std::size_t>(u8.shape(0)), static_cast<std::size_t>(u8.shape(1)), ch, quality, subsampling);
+        write_file_bytes(fname, buf.data(), buf.size());
+        return;
+    }
 
     if (fmt == "bmp") {
         auto buf = encode_bmp_bytes(u8);
@@ -432,7 +523,125 @@ void imsave_impl(nb::handle fname, nb::handle arr_obj, nb::handle /*plugin*/, bo
     }
 
     throw nb::value_error(
-        ("Unsupported image format '" + fmt + "' in native slimcv.io.imsave (supported: png, bmp, pgm, ppm, pnm, npy)").c_str());
+        ("Unsupported image format '" + fmt + "' in native slimcv.io.imsave (supported: png, jpg/jpeg, tif/tiff, hdr, exr, bmp, pgm, ppm, pnm, npy)").c_str());
+}
+
+nb::object imdecode_impl(nb::bytes data, bool as_gray) {
+    const std::string_view bytes(data.c_str(), data.size());
+    if (bytes.empty()) throw nb::value_error("imdecode received empty byte buffer");
+    nb::object result;
+    b::array decoded;
+    const auto core_io = nb::module_::import_("slimcv._core").attr("io");
+    if (bytes.size() >= 8 && std::memcmp(bytes.data(), "\x89PNG\r\n\x1a\n", 8) == 0) {
+        result = core_io.attr("decode_png")(data);
+    } else if (bytes.size() >= 3 && static_cast<std::uint8_t>(bytes[0]) == 0xffu &&
+               static_cast<std::uint8_t>(bytes[1]) == 0xd8u && static_cast<std::uint8_t>(bytes[2]) == 0xffu) {
+        result = core_io.attr("decode_jpeg")(data);
+    } else if (bytes.size() >= 4 && ((std::memcmp(bytes.data(), "II\x2a\x00", 4) == 0) ||
+                                     (std::memcmp(bytes.data(), "MM\x00\x2a", 4) == 0))) {
+        result = core_io.attr("decode_tiff")(data);
+    } else if (bytes.size() >= 10 &&
+               (bytes.starts_with("#?RADIANCE") || bytes.starts_with("#?RGBE"))) {
+        result = core_io.attr("decode_hdr")(data);
+    } else if (bytes.size() >= 4 && static_cast<std::uint8_t>(bytes[0]) == 0x76u &&
+               static_cast<std::uint8_t>(bytes[1]) == 0x2fu && static_cast<std::uint8_t>(bytes[2]) == 0x31u &&
+               static_cast<std::uint8_t>(bytes[3]) == 0x01u) {
+        result = core_io.attr("decode_exr")(data);
+    } else if (bytes.size() >= 2 && bytes[0] == 'B' && bytes[1] == 'M' && decode_bmp_bytes(bytes, decoded)) {
+        result = std::move(decoded);
+    } else if (auto pbm = slimcv::io::netpbm_view(bytes); pbm.has_value()) {
+        std::vector<Py_ssize_t> shape{static_cast<Py_ssize_t>(pbm->height), static_cast<Py_ssize_t>(pbm->width)};
+        if (pbm->channels == 3) shape.push_back(3);
+        auto arr = b::alloc_c_array<std::uint8_t>(shape);
+        if (!pbm->pixels.empty()) std::memcpy(arr.mutable_data(), pbm->pixels.data(), pbm->pixels.size());
+        result = std::move(arr);
+    } else if (decode_ascii_netpbm_bytes(bytes, decoded)) {
+        result = std::move(decoded);
+    } else {
+        throw nb::value_error("imdecode could not recognize encoded image format");
+    }
+
+    if (as_gray) {
+        auto arr = b::as_array(result);
+        if (arr.ndim() == 3 && arr.shape(2) >= 3) {
+            auto color = nb::module_::import_("slimcv._core").attr("color");
+            if (arr.shape(2) == 4) arr = b::as_array(color.attr("rgba2rgb")(arr));
+            return color.attr("rgb2gray")(arr);
+        }
+        if (arr.ndim() == 3 && arr.shape(2) == 1) {
+            return arr.attr("squeeze")("axis"_a = 2);
+        }
+    }
+    return result;
+}
+
+nb::bytes imencode_impl(const std::string& ext, nb::handle arr_obj, const nb::kwargs& kwargs) {
+    std::string fmt = ascii_lower(ext);
+    if (!fmt.empty() && fmt.front() == '.') fmt.erase(fmt.begin());
+    const auto core = nb::module_::import_("slimcv._core");
+    const auto core_io = core.attr("io");
+    auto arr = b::as_array(arr_obj);
+    b::check_array_storage_with_buffers(arr);
+    if (fmt == "png") {
+        int level = 6;
+        if (kwargs.contains("compression_level") && !kwargs["compression_level"].is_none())
+            level = nb::cast<int>(kwargs["compression_level"]);
+        return nb::cast<nb::bytes>(core_io.attr("encode_png")(arr, "compression_level"_a = level));
+    }
+    if (fmt == "jpg" || fmt == "jpeg") {
+        int quality = 90;
+        std::string subsampling = "420";
+        if (kwargs.contains("quality") && !kwargs["quality"].is_none())
+            quality = nb::cast<int>(kwargs["quality"]);
+        if (kwargs.contains("subsampling") && !kwargs["subsampling"].is_none())
+            subsampling = nb::cast<std::string>(kwargs["subsampling"]);
+        return nb::cast<nb::bytes>(core_io.attr("encode_jpeg")(arr, "quality"_a = quality, "subsampling"_a = subsampling));
+    }
+    if (fmt == "tif" || fmt == "tiff") {
+        std::string comp = "none";
+        if (kwargs.contains("compression") && !kwargs["compression"].is_none())
+            comp = nb::cast<std::string>(kwargs["compression"]);
+        return nb::cast<nb::bytes>(core_io.attr("encode_tiff")(arr, "compression"_a = comp));
+    }
+    if (fmt == "hdr") {
+        return nb::cast<nb::bytes>(core_io.attr("encode_hdr")(arr));
+    }
+    if (fmt == "exr") {
+        std::string pt = "half", comp = "rle";
+        if (kwargs.contains("pixel_type") && !kwargs["pixel_type"].is_none())
+            pt = nb::cast<std::string>(kwargs["pixel_type"]);
+        if (kwargs.contains("compression") && !kwargs["compression"].is_none())
+            comp = nb::cast<std::string>(kwargs["compression"]);
+        return nb::cast<nb::bytes>(core_io.attr("encode_exr")(arr, "pixel_type"_a = pt, "compression"_a = comp));
+    }
+    auto u8_obj = (arr.dtype().num() == NPY_UINT8) ? nb::object(arr) : core.attr("util").attr("img_as_ubyte")(arr);
+    auto u8 = b::as_c_array<std::uint8_t>(u8_obj, true, "imencode expects uint8-convertible image array");
+    if (fmt == "bmp") {
+        auto buf = encode_bmp_bytes(u8);
+        return nb::bytes(reinterpret_cast<const char*>(buf.data()), buf.size());
+    }
+    if (fmt == "pgm" || fmt == "ppm" || fmt == "pnm") {
+        std::size_t ch = u8.ndim() == 2 ? 1 : static_cast<std::size_t>(u8.shape(2));
+        if (fmt == "pgm" && ch != 1) {
+            if (ch == 4) u8_obj = core.attr("color").attr("rgba2rgb")(u8);
+            u8_obj = core.attr("util").attr("img_as_ubyte")(core.attr("color").attr("rgb2gray")(u8_obj));
+            u8 = b::as_c_array<std::uint8_t>(u8_obj);
+            ch = 1;
+        } else if (fmt == "ppm" && ch == 1) {
+            u8_obj = core.attr("color").attr("gray2rgb")(u8.ndim() == 3 ? b::as_array(u8.attr("squeeze")(2)) : u8);
+            u8 = b::as_c_array<std::uint8_t>(u8_obj);
+            ch = 3;
+        }
+        const auto h = static_cast<std::size_t>(u8.shape(0));
+        const auto w = static_cast<std::size_t>(u8.shape(1));
+        const auto hdr = slimcv::io::netpbm_header(w, h, ch);
+        const std::size_t pix_bytes = h * w * ch;
+        std::vector<std::uint8_t> buf(hdr.size() + pix_bytes);
+        std::memcpy(buf.data(), hdr.data(), hdr.size());
+        std::memcpy(buf.data() + hdr.size(), u8.data(), pix_bytes);
+        return nb::bytes(reinterpret_cast<const char*>(buf.data()), buf.size());
+    }
+    throw nb::value_error(("Unsupported imencode format: " + ext).c_str());
 }
 
 b::array concatenate_images_impl(nb::handle ic) {
@@ -871,8 +1080,24 @@ void bind_api_io(nb::module_& m) {
         return img;
     });
 
-    sub.attr("__all__") = nb::make_tuple(
-        "ImageCollection", "MultiImage", "concatenate_images",
-        "imread", "imread_collection", "imread_collection_wrapper",
-        "imsave", "load_sift", "load_surf", "pop", "push");
+    sub.def("imdecode", &imdecode_impl, "data"_a, "as_gray"_a = false);
+    sub.def("imencode", &imencode_impl, "ext"_a, "image"_a, "kwargs"_a);
+    static PyMethodDef io_sigs[] = {
+        SLIMCV_EXPOSE_SIGNATURE(imdecode, "data, as_gray=False"),
+        SLIMCV_EXPOSE_SIGNATURE(imencode, "ext, image, **kwargs"),
+    };
+    b::expose_signature(sub, io_sigs[0]);
+    b::expose_signature(sub, io_sigs[1]);
+
+    nb::list all;
+    for (const char* name : {
+             "ImageCollection", "MultiImage", "concatenate_images",
+             "imread", "imread_collection", "imread_collection_wrapper",
+             "imsave", "load_sift", "load_surf", "pop", "push",
+             "imdecode", "imencode"}) {
+        all.append(name);
+    }
+    bind_codecs_a_io(sub, all);
+    bind_codecs_b_io(sub, all);
+    sub.attr("__all__") = nb::tuple(all);
 }

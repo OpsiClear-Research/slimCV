@@ -128,18 +128,115 @@ ColocScalar indexed_area(const IndexedMeshAreaInput& in, Indices read, ColocRedu
     const auto limit = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
     if (in.vertex_count > limit / (3 * sizeof(T)) || in.faces > limit / sizeof(T))
         throw std::overflow_error("mesh indexed extent overflow");
+    if (plan.profile != ColocProfile::numpy_1244 && plan.profile != ColocProfile::numpy_254)
+        throw std::invalid_argument("unknown colocalization NumPy profile");
+    if (!plan.buffer_elements)
+        throw std::invalid_argument("colocalization reduction buffer must be positive");
+    // The frozen engineering envelope requires (F+16)*u < 1/4.
+    if constexpr (std::numeric_limits<std::size_t>::digits >= std::numeric_limits<T>::digits - 2) {
+        constexpr auto frontier = (UINT64_C(1) << (std::numeric_limits<T>::digits - 2)) - 16;
+        if (in.faces >= static_cast<std::size_t>(frontier))
+            throw ColocProviderRequired("mesh reduction length is a provider frontier");
+    }
+    if (!coloc_fp_supported())
+        throw ColocProviderRequired("mesh floating environment is a provider frontier");
+
+    ColocScalar result{};
+    result.type = in.type;
+    if (!in.faces) return result;
+
     const auto* vertices = static_cast<const T*>(in.vertices);
     const auto* indices = static_cast<const unsigned char*>(in.indices);
-    return reduce_norms<T>(in.faces, in.type, plan, workers, [&](auto begin, auto end, T* out, bool& accepted) {
-        for (auto i = begin; i < end; ++i) {
-            std::size_t v[3];
-            if (!read(indices + static_cast<std::ptrdiff_t>(i) * in.face_stride, in, v)) {
-                accepted = false;
-                return;
-            }
-            out[i] = face_norm(vertices + 3 * v[0], vertices + 3 * v[1], vertices + 3 * v[2], accepted);
+    const auto team = in.faces >= parallel_min ? workers : 1;
+#ifdef SLIMCV_AVX2
+    const bool vectorized = has_avx2();
+#endif
+    std::vector<T> thread_sums(static_cast<std::size_t>(team), T(0));
+    std::vector<unsigned char> refused(static_cast<std::size_t>(team), 0);
+
+    partition(in.faces, team, [&](auto begin, auto end, auto worker) {
+        std::fenv_t saved;
+        if (!coloc_fp_supported() || std::feholdexcept(&saved)) {
+            refused[worker] = 1;
+            return;
         }
+        bool accepted = true;
+        // O(1) per-thread binary-tree pairwise summation stack (64 slots cover 2^64 faces).
+        std::array<T, 64> stack{};
+        std::uint64_t count = 0;
+        const auto push_sum = [&](T value) {
+            std::size_t slot = 0;
+            for (std::uint64_t m = count; m & 1ULL; m >>= 1, ++slot) {
+                value = checked(T(stack[slot] + value), accepted);
+            }
+            stack[slot] = value;
+            ++count;
+        };
+
+        constexpr std::size_t batch = 64;
+        T gathered[batch * 9];
+        T norms_buf[batch];
+        for (auto i = begin; i < end;) {
+            const auto n_batch = std::min(batch, end - i);
+            for (std::size_t k = 0; k < n_batch; ++k) {
+                std::size_t v[3];
+                if (!read(indices + static_cast<std::ptrdiff_t>(i + k) * in.face_stride, in, v)) {
+                    accepted = false;
+                    break;
+                }
+                T* dst = gathered + k * 9;
+                const T* v0 = vertices + 3 * v[0];
+                const T* v1 = vertices + 3 * v[1];
+                const T* v2 = vertices + 3 * v[2];
+                dst[0] = v0[0]; dst[1] = v0[1]; dst[2] = v0[2];
+                dst[3] = v1[0]; dst[4] = v1[1]; dst[5] = v1[2];
+                dst[6] = v2[0]; dst[7] = v2[1]; dst[8] = v2[2];
+            }
+            if (!accepted) break;
+            std::size_t done = 0;
+#ifdef SLIMCV_AVX2
+            if (vectorized)
+                done = simd::mesh_face_norms(gathered, in.type, n_batch, 9, norms_buf, accepted);
+#endif
+            for (std::size_t k = done; k < n_batch; ++k) {
+                const T* g = gathered + k * 9;
+                norms_buf[k] = face_norm(g, g + 3, g + 6, accepted);
+            }
+            if (!accepted) break;
+            for (std::size_t k = 0; k < n_batch; ++k) push_sum(norms_buf[k]);
+            i += n_batch;
+        }
+        T partial = T(0);
+        if (accepted) {
+            std::uint64_t m = count;
+            for (std::size_t slot = 0; m != 0; m >>= 1, ++slot) {
+                if (m & 1ULL) partial = checked(T(partial + stack[slot]), accepted);
+            }
+            thread_sums[worker] = partial;
+        }
+        const auto flags = std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
+        refused[worker] = !accepted || flags;
+        std::fesetenv(&saved);
     });
+
+    for (auto value : refused) {
+        if (value) throw ColocProviderRequired("mesh exceptional face arithmetic is a provider frontier");
+    }
+
+    std::fenv_t saved;
+    if (!coloc_fp_supported() || std::feholdexcept(&saved))
+        throw ColocProviderRequired("mesh floating environment is a provider frontier");
+    T total = T(0);
+    bool accepted = true;
+    for (int w = 0; w < team; ++w) {
+        total = checked(T(total + thread_sums[static_cast<std::size_t>(w)]), accepted);
+    }
+    const auto flags = std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
+    std::fesetenv(&saved);
+    if (!accepted || flags)
+        throw ColocProviderRequired("mesh exceptional reduction is a provider frontier");
+    std::memcpy(&result.bits, &total, sizeof(T));
+    return result;
 }
 } // namespace
 

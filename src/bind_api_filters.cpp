@@ -6,6 +6,7 @@
 #include "spline_detail.hpp"
 #include "separable_stencil.hpp"
 #include "slimcv/threshold.hpp"
+#include "slimcv/convolve.hpp"
 #include "execution.hpp"
 #include "numpy_pairwise.hpp"
 #include "simd_li_avx2.hpp"
@@ -1731,6 +1732,107 @@ object lpi_filter(int method,object data,object response,object params,object pa
     auto shifted=n.attr("roll")(space,nb::make_tuple(-(space.shape(0)/2),-(space.shape(1)/2)),nb::make_tuple(0,1));
     return n.attr("absolute")(crop_center(b::as_array(shifted),shape(a)));
 }
+
+slimcv::ConvolveMode parse_conv_mode(const std::string& m) {
+    if (m == "full") return slimcv::ConvolveMode::full;
+    if (m == "same") return slimcv::ConvolveMode::same;
+    if (m == "valid") return slimcv::ConvolveMode::valid;
+    throw nb::value_error("mode must be 'full', 'same', or 'valid'");
+}
+
+slimcv::ConvolveBorder parse_conv_border(const std::string& m) {
+    if (m == "reflect") return slimcv::ConvolveBorder::reflect;
+    if (m == "constant") return slimcv::ConvolveBorder::constant;
+    if (m == "nearest") return slimcv::ConvolveBorder::nearest;
+    if (m == "mirror") return slimcv::ConvolveBorder::mirror;
+    if (m == "wrap") return slimcv::ConvolveBorder::wrap;
+    throw nb::value_error("mode must be 'reflect', 'constant', 'nearest', 'mirror', or 'wrap'");
+}
+
+template <class T>
+object run_fft_conv_typed(const array& a1, const array& a2, slimcv::ConvolveMode mode, bool oa) {
+    auto c1 = b::as_c_array<T>(a1);
+    auto c2 = b::as_c_array<T>(a2);
+    const auto ndim = c1.ndim();
+    if (ndim == 0 || ndim != c2.ndim()) throw nb::value_error("inputs must have matching nonzero rank");
+    std::vector<std::size_t> s1(static_cast<std::size_t>(ndim));
+    std::vector<std::size_t> s2(static_cast<std::size_t>(ndim));
+    bool s1_ge_s2 = true, s2_ge_s1 = true;
+    for (Py_ssize_t d = 0; d < ndim; ++d) {
+        const auto ud = static_cast<std::size_t>(d);
+        s1[ud] = static_cast<std::size_t>(c1.shape(d));
+        s2[ud] = static_cast<std::size_t>(c2.shape(d));
+        if (s1[ud] < s2[ud]) s1_ge_s2 = false;
+        if (s2[ud] < s1[ud]) s2_ge_s1 = false;
+    }
+    if (mode == slimcv::ConvolveMode::valid && !s1_ge_s2 && !s2_ge_s1) {
+        throw nb::value_error("for 'valid' mode, one array must be at least as large as the other in every dimension");
+    }
+    std::vector<Py_ssize_t> out_shape(static_cast<std::size_t>(ndim));
+    for (std::size_t d = 0; d < static_cast<std::size_t>(ndim); ++d) {
+        if (mode == slimcv::ConvolveMode::full) out_shape[d] = static_cast<Py_ssize_t>(s1[d] + s2[d] - 1);
+        else if (mode == slimcv::ConvolveMode::same) out_shape[d] = static_cast<Py_ssize_t>(s1[d]);
+        else out_shape[d] = static_cast<Py_ssize_t>(s1_ge_s2 ? (s1[d] - s2[d] + 1) : (s2[d] - s1[d] + 1));
+    }
+    auto out = b::alloc_c_array<T>(out_shape);
+    const T* p1 = c1.data();
+    const T* p2 = c2.data();
+    T* pd = out.mutable_data();
+    {
+        nb::gil_scoped_release release;
+        if (oa) slimcv::oaconvolve_into(p1, s1, p2, s2, pd, mode);
+        else slimcv::fftconvolve_into(p1, s1, p2, s2, pd, mode);
+    }
+    return out;
+}
+
+object run_fft_conv(object in1, object in2, const std::string& mode_str, bool oa) {
+    auto a1 = b::as_array(in1, 1);
+    auto a2 = b::as_array(in2, 1);
+    auto mode = parse_conv_mode(mode_str);
+    const bool single = (a1.dtype().num() == NPY_FLOAT && a2.dtype().num() == NPY_FLOAT);
+    return single ? run_fft_conv_typed<float>(a1, a2, mode, oa)
+                  : run_fft_conv_typed<double>(a1, a2, mode, oa);
+}
+
+template <class T>
+object run_nd_conv_typed(const array& a, const array& k, slimcv::ConvolveBorder border, double cval, bool is_conv) {
+    auto ca = b::as_c_array<T>(a);
+    auto ck = b::as_c_array<T>(k);
+    const auto ndim = ca.ndim();
+    if (ndim == 0 || ndim != ck.ndim()) throw nb::value_error("input and weights must have matching nonzero rank");
+    std::vector<std::size_t> sa(static_cast<std::size_t>(ndim));
+    std::vector<std::size_t> sk(static_cast<std::size_t>(ndim));
+    std::vector<Py_ssize_t> out_shape(static_cast<std::size_t>(ndim));
+    for (Py_ssize_t d = 0; d < ndim; ++d) {
+        const auto ud = static_cast<std::size_t>(d);
+        sa[ud] = static_cast<std::size_t>(ca.shape(d));
+        sk[ud] = static_cast<std::size_t>(ck.shape(d));
+        out_shape[ud] = ca.shape(d);
+    }
+    auto out = b::alloc_c_array<T>(out_shape);
+    const T* pa = ca.data();
+    const T* pk = ck.data();
+    T* pd = out.mutable_data();
+    {
+        nb::gil_scoped_release release;
+        if (is_conv) slimcv::convolve_into(pa, sa, pk, sk, pd, border, static_cast<T>(cval));
+        else slimcv::correlate_into(pa, sa, pk, sk, pd, border, static_cast<T>(cval));
+    }
+    return out;
+}
+
+object run_nd_conv(object input, object weights, const std::string& mode_str, double cval, bool is_conv) {
+    auto a = b::as_array(input, 1);
+    auto k = b::as_array(weights, 1);
+    auto border = parse_conv_border(mode_str);
+    const bool single = (a.dtype().num() == NPY_FLOAT && (k.dtype().num() == NPY_FLOAT || k.dtype().kind() == 'f'));
+    if (a.dtype().num() == NPY_FLOAT && k.dtype().num() == NPY_FLOAT) {
+        return run_nd_conv_typed<float>(a, k, border, cval, is_conv);
+    }
+    (void)single;
+    return run_nd_conv_typed<double>(a, k, border, cval, is_conv);
+}
 } // namespace
 
 void bind_api_filters(nb::module_& m) {
@@ -1964,6 +2066,14 @@ void bind_api_filters(nb::module_& m) {
             "data"_a,"impulse_response"_a=none,"filter_params"_a=none,"max_gain"_a=2,"predefined_filter"_a=none);
     sub.def("wiener",[](object a,object f,object p,object k,object pre){return lpi_filter(2,a,f,p,k,pre);},
             "data"_a,"impulse_response"_a=none,"filter_params"_a=none,"K"_a=.25,"predefined_filter"_a=none);
+    sub.def("convolve",[](object a,object k,const std::string& mode,double cval){return run_nd_conv(a,k,mode,cval,true);},
+            "image"_a,"weights"_a,"mode"_a="reflect","cval"_a=0.0);
+    sub.def("correlate",[](object a,object k,const std::string& mode,double cval){return run_nd_conv(a,k,mode,cval,false);},
+            "image"_a,"weights"_a,"mode"_a="reflect","cval"_a=0.0);
+    sub.def("fftconvolve",[](object a,object b,const std::string& mode){return run_fft_conv(a,b,mode,false);},
+            "in1"_a,"in2"_a,"mode"_a="full");
+    sub.def("oaconvolve",[](object a,object b,const std::string& mode){return run_fft_conv(a,b,mode,true);},
+            "in1"_a,"in2"_a,"mode"_a="full");
     bind_api_filters_rank(sub);
     nb::list all;
     for(auto name:{"gaussian","difference_of_gaussians","unsharp_mask","sobel","sobel_h","sobel_v",
@@ -1972,6 +2082,10 @@ void bind_api_filters(nb::module_& m) {
         "correlate_sparse","gabor","gabor_kernel","frangi","hessian","meijering","sato","butterworth","window",
         "LPIFilter2D","filter_forward","filter_inverse","wiener","threshold_mean","threshold_otsu","threshold_yen",
         "threshold_triangle","threshold_isodata","threshold_minimum","threshold_li","threshold_multiotsu",
-        "threshold_niblack","threshold_sauvola","threshold_local"}) all.append(name);
+        "threshold_niblack","threshold_sauvola","threshold_local",
+        "convolve","correlate","fftconvolve","oaconvolve"}) all.append(name);
+    bind_exposed_filters(sub, all);
+    bind_fast_filters(sub, all);
+    bind_diffusion_filters(sub, all);
     sub.attr("__all__")=all;
 }

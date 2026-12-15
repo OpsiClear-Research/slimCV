@@ -11,3 +11,13 @@ import SlimCVProofs.BoundaryCsr
 import SlimCVProofs.GaussianBand
 import SlimCVProofs.GaussianWorkers
 import SlimCVProofs.DeviceBranches
+import SlimCVProofs.ParabolicEnvelope
+import SlimCVProofs.MaxFlowGraph
+import SlimCVProofs.SgmPathBounds
+import SlimCVProofs.UsacSampling
+import SlimCVProofs.TsdfVoxelIndex
+import SlimCVProofs.FdkRayBounds
+import SlimCVProofs.VulkanDispatchBounds
+import SlimCVProofs.MotKalmanBounds
+import SlimCVProofs.PoissonGridBounds
+import SlimCVProofs.VulkanHookDispatch

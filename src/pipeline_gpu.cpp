@@ -1,6 +1,57 @@
 #include "slimcv/pipeline_gpu.hpp"
+#include "slimcv/gpu_kernels.hpp"
 #include "pipeline_gpu_detail.hpp"
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
+#include <vector>
+
+namespace slimcv::pipeline::backend {
+namespace {
+std::size_t vk_dtype_bytes(DType t) noexcept {
+    return t == DType::f32 ? sizeof(float) : t == DType::f64 ? sizeof(double) : 1;
+}
+
+bool vulkan_run_group(View input, GpuBranches paths, std::span<void* const> outputs, int& workers, GpuGroupStats& stats) {
+    if (paths.empty() || outputs.size() != paths.size()) return false;
+    std::vector<View> specs(paths.size());
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        if (!vulkan_supports(input, paths[i])) return false;
+        try {
+            specs[i] = ImageEngine::output_spec(input, paths[i]);
+        } catch (...) {
+            return false;
+        }
+        if (!outputs[i]) return false;
+    }
+    if (paths.size() == 1) {
+        if (!vulkan_run(input, paths[0], outputs[0])) return false;
+        workers = 1;
+        const std::size_t in_b = input.height * input.width * input.channels * vk_dtype_bytes(input.dtype);
+        const std::size_t out_b = specs[0].height * specs[0].width * specs[0].channels * vk_dtype_bytes(specs[0].dtype);
+        stats = {in_b + out_b, in_b + out_b, 0, paths[0].size()};
+        return true;
+    }
+    std::vector<std::vector<std::byte>> staged(paths.size());
+    std::size_t total_out = 0;
+    std::size_t launches = 0;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const std::size_t out_b = specs[i].height * specs[i].width * specs[i].channels * vk_dtype_bytes(specs[i].dtype);
+        staged[i].resize(out_b);
+        if (!vulkan_run(input, paths[i], staged[i].data())) return false;
+        total_out += out_b;
+        launches += paths[i].size();
+    }
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        if (!staged[i].empty()) std::memcpy(outputs[i], staged[i].data(), staged[i].size());
+    }
+    workers = 1;
+    const std::size_t in_b = input.height * input.width * input.channels * vk_dtype_bytes(input.dtype);
+    stats = {in_b + total_out, in_b + total_out, 0, launches};
+    return true;
+}
+} // namespace
+} // namespace slimcv::pipeline::backend
 
 #if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
 #include "checked_math.hpp"
@@ -21,6 +72,7 @@
 #include <bit>
 #include <cfenv>
 #include <cmath>
+#include <complex>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -384,7 +436,9 @@ struct Context {
 bool same(const Transform& a, const Transform& b) {
     const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
     return a.op == b.op && a.border == b.border && a.precision == b.precision &&
-           bits(a.parameter) == bits(b.parameter) && bits(a.truncate) == bits(b.truncate);
+           bits(a.parameter) == bits(b.parameter) && bits(a.truncate) == bits(b.truncate) &&
+           a.binary_op == b.binary_op && a.aux_a == b.aux_a && a.aux_b == b.aux_b &&
+           a.aux_dtype == b.aux_dtype && a.aux_order == b.aux_order && bits(a.aux_cval) == bits(b.aux_cval);
 }
 
 // Leave each output a real store, even when it requests the shared prefix
@@ -622,8 +676,12 @@ enum class Status { success, failure, nan };
 struct Device {
     CUdevice id{};
     CUcontext context{};
-    CUmodule module{};
+    CUmodule module{}, dag_ext_module{};
     CUfunction inspect{}, transform{}, stencil{}, reindex{};
+    CUfunction remap_2d{}, box_iir_strip{}, parabolic_line{}, sgm_pass{}, tiled_knn_l2_popcnt{}, gmg_rb_smooth{};
+    CUfunction dag_cast_f64{}, dag_check_nan{}, dag_box_axis{}, dag_integral_axis{}, dag_binary_pointwise{};
+    std::once_flag dag_ext_once;
+    bool dag_ext_ready = false;
     char name[256]{};
     int arch = 0;
     bool unified = false;
@@ -672,7 +730,13 @@ struct Device {
         if (cuModuleGetFunction(&inspect, candidate, "inspect") != CUDA_SUCCESS ||
             cuModuleGetFunction(&transform, candidate, "transform") != CUDA_SUCCESS ||
             cuModuleGetFunction(&stencil, candidate, "stencil") != CUDA_SUCCESS ||
-            cuModuleGetFunction(&reindex, candidate, "reindex") != CUDA_SUCCESS) {
+            cuModuleGetFunction(&reindex, candidate, "reindex") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&remap_2d, candidate, "remap_2d_kernel") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&box_iir_strip, candidate, "box_iir_strip_kernel") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&parabolic_line, candidate, "parabolic_line_kernel") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&sgm_pass, candidate, "sgm_pass_kernel") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&tiled_knn_l2_popcnt, candidate, "tiled_knn_l2_popcnt_kernel") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&gmg_rb_smooth, candidate, "gmg_rb_smooth_kernel") != CUDA_SUCCESS) {
             cuModuleUnload(candidate);
             return false;
         }
@@ -698,6 +762,194 @@ struct Device {
     bool available() {
         Context current(context);
         return initialize(current);
+    }
+    bool ensure_dag_ext(const Context& current) {
+        if (!initialize(current)) return false;
+        std::call_once(dag_ext_once, [this] {
+            static constexpr const char dag_ext_src[] = R"CUDA(
+enum class DagPixel : int { u8 = 0, f32 = 1, f64 = 2, boolean = 3 };
+__device__ double dag_load(const void* src, int type, int i) {
+    if (type == 1) return double(static_cast<const float*>(src)[i]);
+    if (type == 2) return static_cast<const double*>(src)[i];
+    const unsigned char x = static_cast<const unsigned char*>(src)[i];
+    return type == 3 ? double(x != 0) : double(x);
+}
+__device__ int dag_boundary(int x, int size, int reflect) {
+    if (unsigned(x) < unsigned(size)) return x;
+    if (!reflect) return x < 0 ? 0 : size - 1;
+    if (size <= 1) return 0;
+    x %= 2 * size;
+    if (x < 0) x += 2 * size;
+    return x < size ? x : 2 * size - 1 - x;
+}
+__device__ bool dag_isfinite(double x) {
+    return (__double_as_longlong(x) & 0x7ff0000000000000LL) != 0x7ff0000000000000LL;
+}
+extern "C" __global__ void dag_cast_f64_kernel(const void* src, double* dst, int in_type, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] = dag_load(src, in_type, i);
+}
+extern "C" __global__ void dag_check_nan_kernel(const void* buf, int type, int n, int* nan_flag) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        const double v = dag_load(buf, type, i);
+        if (v != v) atomicExch(nan_flag, 1);
+    }
+}
+extern "C" __global__ void dag_box_axis_kernel(
+    const void* src, void* dst, int in_type, int out_type,
+    int outer, int len, int inner, int radius, int reflect, int* nan_flag) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = outer * len * inner;
+    if (radius <= 0) {
+        if (idx >= total) return;
+        const double v = dag_load(src, in_type, idx);
+        if (v != v) atomicExch(nan_flag, 1);
+        if (out_type == 1) static_cast<float*>(dst)[idx] = float(v);
+        else static_cast<double*>(dst)[idx] = v;
+        return;
+    }
+    const double inv_win = 1.0 / double(2 * radius + 1);
+    if (radius <= 64) {
+        if (idx >= total) return;
+        const int col = idx % inner;
+        const int pos = (idx / inner) % len;
+        const int o = idx / (len * inner);
+        const int base = o * len * inner + col;
+        double sum = 0.0;
+        for (int k = -radius; k <= radius; ++k) {
+            const int m = dag_boundary(pos + k, len, reflect);
+            sum += dag_load(src, in_type, base + m * inner);
+        }
+        const double val = sum * inv_win;
+        if (out_type == 1) {
+            const float fv = float(val);
+            if (fv != fv) atomicExch(nan_flag, 1);
+            static_cast<float*>(dst)[idx] = fv;
+        } else {
+            if (val != val) atomicExch(nan_flag, 1);
+            static_cast<double*>(dst)[idx] = val;
+        }
+        return;
+    }
+    const int num_lines = outer * inner;
+    if (idx >= num_lines || len <= 0) return;
+    const int base = (idx / inner) * (len * inner) + (idx % inner);
+    bool finite = true;
+    for (int p = 0; p < len; ++p) {
+        if (!dag_isfinite(dag_load(src, in_type, base + p * inner))) { finite = false; break; }
+    }
+    if (finite) {
+        double sum = 0.0;
+        for (int k = -radius; k <= radius; ++k) {
+            sum += dag_load(src, in_type, base + dag_boundary(k, len, reflect) * inner);
+        }
+        for (int p = 0; p < len; ++p) {
+            const double val = sum * inv_win;
+            if (out_type == 1) {
+                const float fv = float(val);
+                if (fv != fv) atomicExch(nan_flag, 1);
+                static_cast<float*>(dst)[base + p * inner] = fv;
+            } else {
+                if (val != val) atomicExch(nan_flag, 1);
+                static_cast<double*>(dst)[base + p * inner] = val;
+            }
+            if (p + 1 < len) {
+                sum += dag_load(src, in_type, base + dag_boundary(p + 1 + radius, len, reflect) * inner)
+                     - dag_load(src, in_type, base + dag_boundary(p - radius, len, reflect) * inner);
+            }
+        }
+    } else {
+        for (int p = 0; p < len; ++p) {
+            double sum = 0.0;
+            for (int k = -radius; k <= radius; ++k) {
+                sum += dag_load(src, in_type, base + dag_boundary(p + k, len, reflect) * inner);
+            }
+            const double val = sum * inv_win;
+            if (out_type == 1) {
+                const float fv = float(val);
+                if (fv != fv) atomicExch(nan_flag, 1);
+                static_cast<float*>(dst)[base + p * inner] = fv;
+            } else {
+                if (val != val) atomicExch(nan_flag, 1);
+                static_cast<double*>(dst)[base + p * inner] = val;
+            }
+        }
+    }
+}
+extern "C" __global__ void dag_integral_axis_kernel(
+    const void* src, double* dst, int in_type, int outer, int len, int inner, int* nan_flag) {
+    const int line = blockIdx.x * blockDim.x + threadIdx.x;
+    if (line >= outer * inner || len <= 0) return;
+    const int base = (line / inner) * (len * inner) + (line % inner);
+    double sum = dag_load(src, in_type, base);
+    if (sum != sum) atomicExch(nan_flag, 1);
+    dst[base] = sum;
+    for (int q = 1; q < len; ++q) {
+        sum += dag_load(src, in_type, base + q * inner);
+        if (sum != sum) atomicExch(nan_flag, 1);
+        dst[base + q * inner] = sum;
+    }
+}
+extern "C" __global__ void dag_binary_pointwise_kernel(
+    const void* src, const void* aux, void* dst,
+    int in_type, int aux_type, int out_type, int bop, int n, int* nan_flag) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const double a = dag_load(src, in_type, i);
+    const double b = dag_load(aux, aux_type, i);
+    double res = a;
+    if (bop == 0) res = a - b;
+    else if (bop == 1) res = a * b;
+    else if (bop == 2) res = a / b;
+    else if (bop == 3) res = (a != a || b != b) ? __longlong_as_double(0x7ff8000000000000LL) : (a < b ? a : b);
+    else res = (a != a || b != b) ? __longlong_as_double(0x7ff8000000000000LL) : (a > b ? a : b);
+    if (out_type == 1) {
+        const float fv = float(res);
+        if (fv != fv) atomicExch(nan_flag, 1);
+        static_cast<float*>(dst)[i] = fv;
+    } else {
+        if (res != res) atomicExch(nan_flag, 1);
+        static_cast<double*>(dst)[i] = res;
+    }
+}
+)CUDA";
+            int arch_count = 0;
+            int compile_arch = arch;
+            if (nvrtcGetNumSupportedArchs(&arch_count) == NVRTC_SUCCESS && arch_count > 0) {
+                auto archs = std::make_unique_for_overwrite<int[]>(arch_count);
+                if (nvrtcGetSupportedArchs(archs.get()) == NVRTC_SUCCESS) {
+                    int best_arch = 0;
+                    for (int i = 0; i < arch_count; ++i)
+                        if (archs[i] <= arch) best_arch = std::max(best_arch, archs[i]);
+                    if (best_arch > 0) compile_arch = best_arch;
+                }
+            }
+            const auto target = "--gpu-architecture=compute_" + std::to_string(compile_arch);
+            const char* options[] = {target.c_str(), "--std=c++14", "--fmad=false", "--ftz=false",
+                                     "--prec-div=true", "--prec-sqrt=true"};
+            nvrtcProgram prog{};
+            if (nvrtcCreateProgram(&prog, dag_ext_src, "slimcv_dag_ext.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS) return;
+            struct Guard { nvrtcProgram p; ~Guard() { if (p) nvrtcDestroyProgram(&p); } } guard{prog};
+            if (nvrtcCompileProgram(prog, static_cast<int>(std::size(options)), options) != NVRTC_SUCCESS) return;
+            size_t ptx_sz = 0;
+            if (nvrtcGetPTXSize(prog, &ptx_sz) != NVRTC_SUCCESS || !ptx_sz) return;
+            auto ptx = std::make_unique_for_overwrite<char[]>(ptx_sz);
+            if (nvrtcGetPTX(prog, ptx.get()) != NVRTC_SUCCESS) return;
+            CUmodule mod{};
+            if (cuModuleLoadData(&mod, ptx.get()) != CUDA_SUCCESS) return;
+            if (cuModuleGetFunction(&dag_cast_f64, mod, "dag_cast_f64_kernel") != CUDA_SUCCESS ||
+                cuModuleGetFunction(&dag_check_nan, mod, "dag_check_nan_kernel") != CUDA_SUCCESS ||
+                cuModuleGetFunction(&dag_box_axis, mod, "dag_box_axis_kernel") != CUDA_SUCCESS ||
+                cuModuleGetFunction(&dag_integral_axis, mod, "dag_integral_axis_kernel") != CUDA_SUCCESS ||
+                cuModuleGetFunction(&dag_binary_pointwise, mod, "dag_binary_pointwise_kernel") != CUDA_SUCCESS) {
+                cuModuleUnload(mod);
+                return;
+            }
+            dag_ext_module = mod;
+            dag_ext_ready = true;
+        });
+        return dag_ext_ready;
     }
     void require(const Context& current) {
         if (!initialize(current))
@@ -798,6 +1050,7 @@ struct Device {
             // An undrained stream may still reference the module and context.
             if (!drained) return;
             free_buffers(std::move(quarantined));
+            if (dag_ext_module) cuModuleUnload(dag_ext_module);
             if (module) cuModuleUnload(module);
         }
         cuDevicePrimaryCtxRelease(id);
@@ -1005,20 +1258,514 @@ const std::shared_ptr<Device>& device() {
     static const auto instance = std::make_shared<Device>();
     return instance;
 }
+struct ScopedDeviceMem {
+    CUdeviceptr ptr{};
+    ScopedDeviceMem() = default;
+    ScopedDeviceMem(const ScopedDeviceMem&) = delete;
+    ScopedDeviceMem& operator=(const ScopedDeviceMem&) = delete;
+    ~ScopedDeviceMem() { if (ptr) cuMemFree(ptr); }
+    bool alloc(size_t n) noexcept {
+        if (ptr) { cuMemFree(ptr); ptr = 0; }
+        return cuMemAlloc(&ptr, n ? n : 4) == CUDA_SUCCESS;
+    }
+};
+
+struct YvvHostPlan {
+    double a1 = 0.0, a2 = 0.0, a3 = 0.0, B = 1.0, M[9]{};
+};
+
+bool solve_9x9_host(double A[9][9], double b[9], double x[9]) noexcept {
+    for (int col = 0; col < 9; ++col) {
+        int piv = col;
+        double best = std::abs(A[col][col]);
+        for (int row = col + 1; row < 9; ++row) {
+            const double val = std::abs(A[row][col]);
+            if (val > best) { best = val; piv = row; }
+        }
+        if (best <= 1e-30) return false;
+        if (piv != col) {
+            for (int c = col; c < 9; ++c) std::swap(A[col][c], A[piv][c]);
+            std::swap(b[col], b[piv]);
+        }
+        const double inv = 1.0 / A[col][col];
+        for (int row = col + 1; row < 9; ++row) {
+            const double factor = A[row][col] * inv;
+            if (factor == 0.0) continue;
+            for (int c = col; c < 9; ++c) A[row][c] -= factor * A[col][c];
+            b[row] -= factor * b[col];
+        }
+    }
+    for (int row = 8; row >= 0; --row) {
+        double sum = b[row];
+        for (int c = row + 1; c < 9; ++c) sum -= A[row][c] * x[c];
+        x[row] = sum / A[row][row];
+    }
+    return true;
+}
+
+YvvHostPlan make_yvv_host_plan(double sigma) noexcept {
+    const std::complex<double> d0(1.41650, 1.00829);
+    const double d2 = 1.86543;
+    const std::complex<double> l0 = std::log(d0);
+    const double l2 = std::log(d2);
+    const double target_var = sigma * sigma;
+    double u = 2.0 / sigma;
+    for (int iter = 0; iter < 14; ++iter) {
+        const std::complex<double> p0 = std::exp(-u * l0);
+        const double p2 = std::exp(-u * l2);
+        const std::complex<double> om0 = 1.0 - p0;
+        const double om2 = 1.0 - p2;
+        const double var = 2.0 * (2.0 * p0 / (om0 * om0)).real() + (2.0 * p2 / (om2 * om2));
+        const double dvar = 2.0 * (-l0 * p0 * 2.0 * (1.0 + p0) / (om0 * om0 * om0)).real() +
+                            (-l2 * p2 * 2.0 * (1.0 + p2) / (om2 * om2 * om2));
+        if (std::abs(dvar) <= 1e-30) break;
+        const double step = (var - target_var) / dvar;
+        u -= step;
+        if (u <= 1e-12) u = 1e-12;
+        if (std::abs(step) <= 1e-13 * u) break;
+    }
+    const std::complex<double> p0 = std::exp(-u * l0);
+    const std::complex<double> p1 = std::conj(p0);
+    const double p2 = std::exp(-u * l2);
+    YvvHostPlan plan;
+    plan.a1 = (p0 + p1 + p2).real();
+    plan.a2 = -(p0 * p1 + p0 * p2 + p1 * p2).real();
+    plan.a3 = (p0 * p1 * p2).real();
+    plan.B = 1.0 - (plan.a1 + plan.a2 + plan.a3);
+    const double A_shift[3][3] = {{plan.a1, plan.a2, plan.a3}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}};
+    const double a[3] = {plan.a1, plan.a2, plan.a3};
+    double K[9][9]{}, rhs[9]{};
+    for (int c = 0; c < 3; ++c) {
+        K[c][c] = 1.0;
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 3; ++j) K[c][k * 3 + j] -= a[k] * A_shift[j][c];
+        rhs[c] = (c == 0) ? plan.B : 0.0;
+        K[3 + c][3 + c] = 1.0;
+        for (int j = 0; j < 3; ++j) K[3 + c][j] -= A_shift[j][c];
+        K[6 + c][6 + c] = 1.0;
+        for (int j = 0; j < 3; ++j) K[6 + c][3 + j] -= A_shift[j][c];
+    }
+    solve_9x9_host(K, rhs, plan.M);
+    return plan;
+}
+bool has_cycle4_op(Ops ops) noexcept {
+    return std::any_of(ops.begin(), ops.end(), [](const Transform& t) { return t.op >= Op::box_filter; });
+}
+
+bool cuda_chain_supported(View input, Ops ops, View& out_spec, size_t* widest_pixel = nullptr) {
+    if (!eligible(input, ops, out_spec)) return false;
+    if (!widest_pixel && !has_cycle4_op(ops)) return true;
+    DType cur = input.dtype;
+    for (const auto& t : ops) {
+        switch (t.op) {
+        case Op::rgb2gray:
+        case Op::gaussian:
+        case Op::sobel:
+        case Op::prewitt:
+        case Op::scharr:
+        case Op::box_filter:
+        case Op::parabolic_envelope:
+            if (cur == DType::u8) cur = DType::f64;
+            break;
+        case Op::iir_gaussian:
+            if (input.rank() > 2 || cur == DType::boolean) return false;
+            if (t.parameter > 0.0 && t.parameter < 0.5) return false;
+            if (cur == DType::u8) cur = DType::f64;
+            break;
+        case Op::remap:
+            if (input.rank() != 2 || cur == DType::boolean) return false;
+            if (t.aux_order != 0 && t.aux_order != 1) return false;
+            break;
+        case Op::integral:
+            cur = DType::f64;
+            break;
+        case Op::binary_pointwise:
+            if (cur == DType::u8 || (cur == DType::f32 && t.aux_dtype == DType::f64)) cur = DType::f64;
+            break;
+        case Op::cast_f32: cur = DType::f32; break;
+        case Op::cast_f64: cur = DType::f64; break;
+        case Op::greater: cur = DType::boolean; break;
+        default: break;
+        }
+        if (widest_pixel) *widest_pixel = std::max(*widest_pixel, size(pixel(cur)));
+    }
+    return true;
+}
+
+bool run_dag_ext_cuda(View input, GpuBranches paths, Outputs outputs, int* workers, GpuGroupStats* stats) {
+    auto& gpu = *device();
+    Context current(gpu.context);
+    if (!gpu.ensure_dag_ext(current)) return false;
+
+    // The input has its own allocation. Every transform produces a single
+    // channel, and either reusable slot can hold any intermediate type.
+    size_t widest_pixel = 0;
+    std::vector<View> specs(paths.size());
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (!cuda_chain_supported(input, paths[i], specs[i], &widest_pixel)) return false;
+    }
+
+    Device::Lease lease(gpu, View{}, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) return false;
+    const auto stream = lease.slot->stream;
+
+    const size_t pixels = input.height * input.width;
+    const size_t in_bytes = bytes(input);
+    const auto shape = input.shape();
+    const size_t rank = input.rank();
+
+    ScopedDeviceMem d_in, d_flag, d_a, d_b;
+    const size_t slot_bytes = pixels * widest_pixel;
+    if (!d_in.alloc(in_bytes) || !d_flag.alloc(sizeof(int)) ||
+        !d_a.alloc(slot_bytes) || !d_b.alloc(slot_bytes)) return false;
+    if (cuMemcpyHtoDAsync(d_in.ptr, input.data, in_bytes, stream) != CUDA_SUCCESS) return false;
+
+    std::vector<std::vector<std::byte>> staged(paths.size());
+    std::vector<int> nan_flags(paths.size(), 0);
+    size_t total_out_bytes = 0;
+    size_t total_launches = 0;
+
+    ScopedDeviceMem d_scratch, d_v, d_z, d_aux, d_my, d_mx;
+    std::vector<std::unique_ptr<ScopedDeviceMem>> weight_allocs;
+    size_t cap_scratch = 0, cap_v = 0, cap_z = 0, cap_aux = 0, cap_my = 0, cap_mx = 0;
+
+    auto ensure_mem = [&](ScopedDeviceMem& mem, size_t& cap, size_t req) -> bool {
+        if (req <= cap) return true;
+        if (!mem.alloc(req)) return false;
+        cap = req;
+        return true;
+    };
+
+    for (size_t bi = 0; bi < paths.size(); ++bi) {
+        const auto ops = paths[bi];
+        const size_t out_bytes = bytes(specs[bi]);
+        staged[bi].resize(out_bytes);
+        total_out_bytes += out_bytes;
+
+        if (cuMemsetD32Async(d_flag.ptr, 0, 1, stream) != CUDA_SUCCESS) return false;
+
+        CUdeviceptr d_cur = d_in.ptr;
+        auto next_slot = [&]() -> CUdeviceptr { return (d_cur == d_a.ptr) ? d_b.ptr : d_a.ptr; };
+        DType cur_dt = input.dtype;
+        size_t cur_ch = input.channels;
+
+        for (size_t idx = 0; idx < ops.size();) {
+            const auto& t = ops[idx];
+            if (t.op < Op::box_filter) {
+                size_t seg_end = idx + 1;
+                while (seg_end < ops.size() && ops[seg_end].op < Op::box_filter) ++seg_end;
+                const auto seg = ops.subspan(idx, seg_end - idx);
+                View seg_in = View::from_shape(nullptr, {shape.data(), rank}, cur_dt, cur_ch);
+                std::vector<double> seg_weights;
+                Plan seg_plan;
+                if (!seg_plan.lower(seg_in, seg, Kind::resident, gpu.unified, &seg_weights)) return false;
+                const size_t w_bytes = seg_weights.size() * sizeof(double);
+                const size_t pad = w_bytes ? sizeof(double) : 0;
+                CUdeviceptr d_weights_ptr = 0;
+                if (w_bytes + pad > 0) {
+                    auto wbuf = std::make_unique<ScopedDeviceMem>();
+                    if (!wbuf->alloc(w_bytes + pad)) return false;
+                    d_weights_ptr = wbuf->ptr;
+                    weight_allocs.push_back(std::move(wbuf));
+                    if (w_bytes && cuMemcpyHtoDAsync(d_weights_ptr + pad, seg_weights.data(), w_bytes, stream) != CUDA_SUCCESS)
+                        return false;
+                }
+                const CUdeviceptr d_w = d_weights_ptr + pad;
+                const CUdeviceptr d_inspect = pad ? d_weights_ptr : 0;
+                CUdeviceptr unsafe_ptr = 0;
+                for (size_t pi = 0; pi < seg_plan.passes.size(); ++pi) {
+                    const auto& pass = seg_plan.passes[pi];
+                    const auto& p = pass.params;
+                    if (p.mode == Mode::gaussian && p.axis == 0) {
+                        unsafe_ptr = pass.inspect ? d_inspect : 0;
+                        if (unsafe_ptr && (cuMemsetD32Async(unsafe_ptr, 0, 1, stream) != CUDA_SUCCESS ||
+                                           !launch(stream, gpu.inspect, (int(pixels) + block_width - 1) / block_width,
+                                                   0, d_cur, int(pixels), unsafe_ptr)))
+                            return false;
+                    }
+                    const CUdeviceptr dst = next_slot();
+                    if (!launch(stream, pass.shared_bytes ? gpu.stencil : gpu.transform,
+                                pass.blocks, pass.shared_bytes,
+                                d_cur, dst, seg_plan.layout, p, d_w + pass.offset * sizeof(double),
+                                unsafe_ptr, CUdeviceptr{0}))
+                        return false;
+                    d_cur = dst;
+                    ++total_launches;
+                }
+                cur_dt = seg_plan.output;
+                cur_ch = 1;
+                idx = seg_end;
+                continue;
+            }
+
+            if (t.op == Op::box_filter) {
+                const int r = static_cast<int>(std::floor(t.parameter));
+                const DType out_dt = (cur_dt == DType::u8) ? DType::f64 : cur_dt;
+                if (r == 0) {
+                    if (cur_dt == DType::u8) {
+                        const CUdeviceptr dst = next_slot();
+                        const int blocks = int((pixels + block_width - 1) / block_width);
+                        if (!launch(stream, gpu.dag_cast_f64, blocks, 0,
+                                    d_cur, dst, int(pixel(cur_dt)), int(pixels)))
+                            return false;
+                        d_cur = dst;
+                        cur_dt = DType::f64;
+                        ++total_launches;
+                    }
+                } else {
+                    const int refl = (t.border == Border::reflect) ? 1 : 0;
+                    for (size_t ax = 0; ax < rank; ++ax) {
+                        size_t outer = 1, inner = 1;
+                        for (size_t d = 0; d < ax; ++d) outer *= shape[d];
+                        for (size_t d = ax + 1; d < rank; ++d) inner *= shape[d];
+                        const size_t len = shape[ax];
+                        const size_t work = (r <= 64) ? pixels : (outer * inner);
+                        const int blocks = int((work + block_width - 1) / block_width);
+                        const CUdeviceptr dst = next_slot();
+                        if (!launch(stream, gpu.dag_box_axis, blocks, 0,
+                                    d_cur, dst, int(pixel(cur_dt)), int(pixel(out_dt)),
+                                    int(outer), int(len), int(inner), r, refl, d_flag.ptr))
+                            return false;
+                        d_cur = dst;
+                        cur_dt = out_dt;
+                        ++total_launches;
+                    }
+                }
+                ++idx;
+            } else if (t.op == Op::iir_gaussian) {
+                if (cur_dt == DType::u8) {
+                    const CUdeviceptr dst = next_slot();
+                    const int blocks = int((pixels + block_width - 1) / block_width);
+                    if (!launch(stream, gpu.dag_cast_f64, blocks, 0,
+                                d_cur, dst, int(pixel(cur_dt)), int(pixels)))
+                        return false;
+                    d_cur = dst;
+                    cur_dt = DType::f64;
+                    ++total_launches;
+                }
+                if (t.parameter > 0.0) {
+                    if (!ensure_mem(d_scratch, cap_scratch, pixels * 2 * sizeof(double))) return false;
+                    BoxIirParams p{};
+                    p.type = pixel(cur_dt);
+                    p.h = int(input.height);
+                    p.w = int(input.width);
+                    p.mode = int(StripFilterMode::iir_yvv);
+                    p.sigma = t.parameter;
+                    const auto plan = make_yvv_host_plan(t.parameter);
+                    p.a1 = plan.a1; p.a2 = plan.a2; p.a3 = plan.a3; p.B = plan.B;
+                    std::memcpy(p.M, plan.M, sizeof(p.M));
+                    if (input.width > 1 || input.height == 1) {
+                        p.axis = 0;
+                        const int blocks = int((input.height + block_width - 1) / block_width);
+                        const CUdeviceptr dst = next_slot();
+                        if (!launch(stream, gpu.box_iir_strip, blocks, 0, d_cur, dst, d_scratch.ptr, p))
+                            return false;
+                        d_cur = dst;
+                        ++total_launches;
+                    }
+                    if (input.height > 1) {
+                        p.axis = 1;
+                        const int blocks = int((input.width + block_width - 1) / block_width);
+                        const CUdeviceptr dst = next_slot();
+                        if (!launch(stream, gpu.box_iir_strip, blocks, 0, d_cur, dst, d_scratch.ptr, p))
+                            return false;
+                        d_cur = dst;
+                        ++total_launches;
+                    }
+                }
+                ++idx;
+            } else if (t.op == Op::remap) {
+                const size_t map_bytes = pixels * size(pixel(t.aux_dtype));
+                if (!ensure_mem(d_my, cap_my, map_bytes) || !ensure_mem(d_mx, cap_mx, map_bytes)) return false;
+                if (cuMemcpyHtoDAsync(d_my.ptr, t.aux_a, map_bytes, stream) != CUDA_SUCCESS ||
+                    cuMemcpyHtoDAsync(d_mx.ptr, t.aux_b, map_bytes, stream) != CUDA_SUCCESS)
+                    return false;
+                const RemapInterp interp = (t.aux_order == 0) ? RemapInterp::nearest : RemapInterp::bilinear;
+                const RemapBorder border = (t.border == Border::reflect) ? RemapBorder::reflect : RemapBorder::nearest;
+                const RemapParams p{pixel(cur_dt), pixel(t.aux_dtype), pixel(cur_dt),
+                                    int(input.height), int(input.width), 1,
+                                    int(input.height), int(input.width), int(interp), int(border), t.aux_cval};
+                const int blocks = int((pixels + block_width - 1) / block_width);
+                const CUdeviceptr dst = next_slot();
+                if (!launch(stream, gpu.remap_2d, blocks, 0, d_cur, d_my.ptr, d_mx.ptr, dst, p))
+                    return false;
+                d_cur = dst;
+                ++total_launches;
+                ++idx;
+            } else if (t.op == Op::parabolic_envelope) {
+                if (cur_dt == DType::u8) {
+                    const CUdeviceptr dst = next_slot();
+                    const int blocks = int((pixels + block_width - 1) / block_width);
+                    if (!launch(stream, gpu.dag_cast_f64, blocks, 0,
+                                d_cur, dst, int(pixel(cur_dt)), int(pixels)))
+                        return false;
+                    d_cur = dst;
+                    cur_dt = DType::f64;
+                    ++total_launches;
+                }
+                size_t max_lines = 1, max_z = 0;
+                for (size_t ax = 0; ax < rank; ++ax) {
+                    const size_t nl = pixels / shape[ax];
+                    max_lines = std::max(max_lines, nl);
+                    max_z = std::max(max_z, nl * (shape[ax] + 1));
+                }
+                if (!ensure_mem(d_v, cap_v, pixels * sizeof(long long)) ||
+                    !ensure_mem(d_z, cap_z, max_z * sizeof(double)))
+                    return false;
+                const int lower = (t.aux_order != 0) ? 1 : 0;
+                const Pixel pt = pixel(cur_dt);
+                for (size_t ax = rank; ax-- > 0;) {
+                    size_t outer = 1, inner = 1;
+                    for (size_t d = 0; d < ax; ++d) outer *= shape[d];
+                    for (size_t d = ax + 1; d < rank; ++d) inner *= shape[d];
+                    const size_t len = shape[ax];
+                    const int blocks = int((outer * inner + block_width - 1) / block_width);
+                    const CUdeviceptr dst = next_slot();
+                    if (!launch(stream, gpu.parabolic_line, blocks, 0,
+                                d_cur, dst, pt, int(outer), int(len), int(inner),
+                                t.parameter, lower, d_v.ptr, d_z.ptr))
+                        return false;
+                    d_cur = dst;
+                    ++total_launches;
+                }
+                ++idx;
+            } else if (t.op == Op::integral) {
+                for (size_t ax = 0; ax < rank; ++ax) {
+                    size_t outer = 1, inner = 1;
+                    for (size_t d = 0; d < ax; ++d) outer *= shape[d];
+                    for (size_t d = ax + 1; d < rank; ++d) inner *= shape[d];
+                    const size_t len = shape[ax];
+                    const int blocks = int((outer * inner + block_width - 1) / block_width);
+                    const CUdeviceptr dst = next_slot();
+                    if (!launch(stream, gpu.dag_integral_axis, blocks, 0,
+                                d_cur, dst, int(pixel(cur_dt)), int(outer), int(len), int(inner), d_flag.ptr))
+                        return false;
+                    d_cur = dst;
+                    cur_dt = DType::f64;
+                    ++total_launches;
+                }
+                ++idx;
+            } else if (t.op == Op::binary_pointwise) {
+                const size_t abytes = pixels * size(pixel(t.aux_dtype));
+                if (!ensure_mem(d_aux, cap_aux, abytes)) return false;
+                if (cuMemcpyHtoDAsync(d_aux.ptr, t.aux_a, abytes, stream) != CUDA_SUCCESS) return false;
+                const DType out_dt = (cur_dt == DType::u8 || t.aux_dtype == DType::f64) ? DType::f64 : cur_dt;
+                const int blocks = int((pixels + block_width - 1) / block_width);
+                const CUdeviceptr dst = next_slot();
+                if (!launch(stream, gpu.dag_binary_pointwise, blocks, 0,
+                            d_cur, d_aux.ptr, dst, int(pixel(cur_dt)), int(pixel(t.aux_dtype)),
+                            int(pixel(out_dt)), int(t.binary_op), int(pixels), d_flag.ptr))
+                    return false;
+                d_cur = dst;
+                cur_dt = out_dt;
+                ++total_launches;
+                ++idx;
+            }
+        }
+
+        if (cur_dt == DType::f32 || cur_dt == DType::f64) {
+            const int blocks = int((pixels + block_width - 1) / block_width);
+            if (!launch(stream, gpu.dag_check_nan, blocks, 0, d_cur, int(pixel(cur_dt)), int(pixels), d_flag.ptr))
+                return false;
+        }
+        if (cuMemcpyDtoHAsync(&nan_flags[bi], d_flag.ptr, sizeof(int), stream) != CUDA_SUCCESS ||
+            cuMemcpyDtoHAsync(staged[bi].data(), d_cur, out_bytes, stream) != CUDA_SUCCESS)
+            return false;
+    }
+
+    if (cuStreamSynchronize(stream) != CUDA_SUCCESS) return false;
+    for (int f : nan_flags) {
+        if (f != 0) return false;
+    }
+    for (size_t bi = 0; bi < paths.size(); ++bi) {
+        if (!staged[bi].empty()) std::memcpy(outputs[bi], staged[bi].data(), staged[bi].size());
+    }
+    if (workers) *workers = 1;
+    if (stats) *stats = {in_bytes + total_out_bytes, in_bytes + total_out_bytes, 0, total_launches};
+    return true;
+}
 } // namespace
 
-bool gpu_available() { return device()->available(); }
-std::string gpu_name() { return gpu_available() ? device()->name : ""; }
+bool gpu_available() {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) return vulkan_available();
+    return device()->available();
+}
+std::string gpu_name() {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) return vulkan_name();
+    return device()->available() ? device()->name : "";
+}
 
 bool gpu_supports(View input, std::span<const Transform> ops) {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) return vulkan_supports(input, ops);
     View result;
-    return eligible(input, ops, result) && gpu_available();
+    return cuda_chain_supported(input, ops, result) && device()->available();
 }
 
 cost::DeviceCost gpu_cost(View input, GpuBranches paths) {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) return {};
     if (!addressable(input)) return {};
     ir::Environment env;
     if (!env.held) return {};
+    const bool any_cycle4 = std::any_of(paths.begin(), paths.end(), [](Ops ops) { return has_cycle4_op(ops); });
+    if (any_cycle4) {
+        cost::DeviceTraffic traffic{bytes(input)};
+        size_t launches = 0;
+        double operations = 0;
+        for (const auto ops : paths) {
+            View out_spec;
+            if (!cuda_chain_supported(input, ops, out_spec)) return {};
+            for (const auto& t : ops) {
+                switch (t.op) {
+                case Op::gaussian:
+                    operations += describe(t).ops_per_pixel * 0.5 * input.rank();
+                    launches += input.rank();
+                    break;
+                case Op::sobel:
+                case Op::prewitt:
+                case Op::scharr:
+                    if (input.rank() == 1) operations += input.dtype == DType::u8 ? 3 : 1;
+                    else if (input.rank() == 2) operations += describe(t).ops_per_pixel;
+                    else operations += 2.0 * input.rank() * slimcv::detail::gradient_nd_taps(input.rank());
+                    ++launches;
+                    break;
+                case Op::box_filter:
+                    operations += 4.0 * input.rank();
+                    launches += input.rank();
+                    break;
+                case Op::iir_gaussian:
+                    operations += 28.0 * 0.5 * input.rank();
+                    launches += input.rank();
+                    break;
+                case Op::remap:
+                    operations += 22.0;
+                    traffic.upload += input.height * input.width * size(pixel(t.aux_dtype)) * 2;
+                    ++launches;
+                    break;
+                case Op::parabolic_envelope:
+                    operations += 20.0 * 0.5 * input.rank();
+                    launches += input.rank();
+                    break;
+                case Op::integral:
+                    operations += 2.0 * input.rank();
+                    launches += input.rank();
+                    break;
+                case Op::binary_pointwise:
+                    operations += 2.0;
+                    traffic.upload += input.height * input.width * size(pixel(t.aux_dtype));
+                    ++launches;
+                    break;
+                default:
+                    operations += describe(t).ops_per_pixel;
+                    ++launches;
+                    break;
+                }
+            }
+            const size_t ob = bytes(out_spec);
+            const bool flt = (out_spec.dtype == DType::f32 || out_spec.dtype == DType::f64);
+            if (!traffic.add(out_spec.dtype, ob, ob + (flt ? sizeof(int) : 0))) return {};
+        }
+        return cost::device_cost(input.dtype, traffic, operations * input.height * input.width, std::max<size_t>(1, launches));
+    }
     cost::DeviceTraffic traffic{bytes(input)};
     size_t launches = 0;
     double operations = 0;
@@ -1048,6 +1795,9 @@ cost::DeviceCost gpu_cost(View input, GpuBranches paths) {
 }
 
 static bool run_host(View input, GpuBranches paths, Outputs outputs, int* workers, GpuGroupStats* stats = nullptr) {
+    if (std::any_of(paths.begin(), paths.end(), [](Ops ops) { return has_cycle4_op(ops); })) {
+        return run_dag_ext_cuda(input, paths, outputs, workers, stats);
+    }
     auto& gpu = *device();
     Context current(gpu.context);
     if (!gpu.initialize(current)) return false;
@@ -1056,13 +1806,349 @@ static bool run_host(View input, GpuBranches paths, Outputs outputs, int* worker
 }
 
 bool gpu_run_group(View input, GpuBranches paths, Outputs outputs, int& workers, GpuGroupStats& stats) {
-    return addressable(input) && supported_fp() && run_host(input, paths, outputs, &workers, &stats);
+    if (requested_gpu_backend() == RequestedBackend::vulkan)
+        return vulkan_run_group(input, paths, outputs, workers, stats);
+    if (!addressable(input) || !supported_fp() || paths.empty() || outputs.size() != paths.size()) return false;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        View res;
+        if (!cuda_chain_supported(input, paths[i], res) || !disjoint(input, paths[i], res, outputs[i], nullptr))
+            return false;
+    }
+    return run_host(input, paths, outputs, &workers, &stats);
 }
 
 bool gpu_run(View input, std::span<const Transform> ops, void* output, int* workers) {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) {
+        if (!vulkan_run(input, ops, output)) return false;
+        if (workers) *workers = 1;
+        return true;
+    }
     View result;
-    return eligible(input, ops, result) && disjoint(input, ops, result, output, workers) &&
+    return cuda_chain_supported(input, ops, result) && disjoint(input, ops, result, output, workers) &&
            run_host(input, {&ops, 1}, {&output, 1}, workers);
+}
+
+bool cuda_remap_2d(
+    const void* src, const void* map_y, const void* map_x, void* dst,
+    DType src_dtype, DType map_dtype, DType dst_dtype,
+    std::size_t src_h, std::size_t src_w, std::size_t channels,
+    std::size_t dst_h, std::size_t dst_w,
+    RemapInterp interp, RemapBorder border, double cval) {
+    if (!src || !map_y || !map_x || !dst || !src_h || !src_w || !channels || !dst_h || !dst_w) return false;
+    if (src_dtype == DType::boolean || dst_dtype == DType::boolean) return false;
+    if (map_dtype != DType::f32 && map_dtype != DType::f64) return false;
+    if (!supported_fp()) return false;
+    constexpr size_t int_lim = static_cast<size_t>(std::numeric_limits<int>::max());
+    size_t src_px = 0, src_elems = 0, dst_px = 0, dst_elems = 0;
+    size_t src_bytes = 0, map_bytes = 0, dst_bytes = 0;
+    const Pixel sp = pixel(src_dtype), mp = pixel(map_dtype), dp = pixel(dst_dtype);
+    if (!slimcv::detail::try_multiply(src_h, src_w, int_lim, src_px) ||
+        !slimcv::detail::try_multiply(src_px, channels, int_lim, src_elems) ||
+        !slimcv::detail::try_multiply(src_elems, size(sp), std::numeric_limits<size_t>::max(), src_bytes) ||
+        !slimcv::detail::try_multiply(dst_h, dst_w, int_lim, dst_px) ||
+        !slimcv::detail::try_multiply(dst_px, channels, int_lim, dst_elems) ||
+        !slimcv::detail::try_multiply(dst_elems, size(dp), std::numeric_limits<size_t>::max(), dst_bytes) ||
+        !slimcv::detail::try_multiply(dst_px, size(mp), std::numeric_limits<size_t>::max(), map_bytes))
+        return false;
+
+    auto& gpu = *device();
+    Context current(gpu.context);
+    if (!gpu.initialize(current)) return false;
+    Device::Lease lease(gpu, View{}, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) return false;
+    const auto stream = lease.slot->stream;
+
+    ScopedDeviceMem d_src, d_my, d_mx, d_dst;
+    if (!d_src.alloc(src_bytes) || !d_my.alloc(map_bytes) || !d_mx.alloc(map_bytes) || !d_dst.alloc(dst_bytes))
+        return false;
+    if (cuMemcpyHtoDAsync(d_src.ptr, src, src_bytes, stream) != CUDA_SUCCESS ||
+        cuMemcpyHtoDAsync(d_my.ptr, map_y, map_bytes, stream) != CUDA_SUCCESS ||
+        cuMemcpyHtoDAsync(d_mx.ptr, map_x, map_bytes, stream) != CUDA_SUCCESS)
+        return false;
+    const RemapParams p{sp, mp, dp, int(src_h), int(src_w), int(channels),
+                        int(dst_h), int(dst_w), int(interp), int(border), cval};
+    const int blocks = int((dst_px + block_width - 1) / block_width);
+    if (!launch(stream, gpu.remap_2d, blocks, 0, d_src.ptr, d_my.ptr, d_mx.ptr, d_dst.ptr, p)) {
+        cuStreamSynchronize(stream);
+        return false;
+    }
+    if (cuMemcpyDtoHAsync(dst, d_dst.ptr, dst_bytes, stream) != CUDA_SUCCESS ||
+        cuStreamSynchronize(stream) != CUDA_SUCCESS)
+        return false;
+    return true;
+}
+
+bool cuda_box_iir_strip(
+    const void* src, void* dst,
+    DType dtype,
+    std::size_t height, std::size_t width,
+    StripFilterMode mode,
+    int radius,
+    double sigma) {
+    if (!src || !dst || !height || !width) return false;
+    if (dtype != DType::f32 && dtype != DType::f64) return false;
+    if (mode == StripFilterMode::iir_yvv && (!(sigma > 0.0) || !std::isfinite(sigma))) return false;
+    if (!supported_fp()) return false;
+    constexpr size_t int_lim = static_cast<size_t>(std::numeric_limits<int>::max());
+    size_t n_elem = 0, elem_bytes = 0;
+    const Pixel pt = pixel(dtype);
+    if (!slimcv::detail::try_multiply(height, width, int_lim, n_elem) ||
+        !slimcv::detail::try_multiply(n_elem, size(pt), std::numeric_limits<size_t>::max(), elem_bytes))
+        return false;
+
+    auto& gpu = *device();
+    Context current(gpu.context);
+    if (!gpu.initialize(current)) return false;
+    Device::Lease lease(gpu, View{}, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) return false;
+    const auto stream = lease.slot->stream;
+
+    ScopedDeviceMem d_src, d_tmp, d_dst, d_scratch;
+    if (!d_src.alloc(elem_bytes) || !d_tmp.alloc(elem_bytes) || !d_dst.alloc(elem_bytes)) return false;
+    if (mode == StripFilterMode::iir_yvv) {
+        size_t sc_bytes = 0;
+        if (!slimcv::detail::try_multiply(n_elem, 2 * sizeof(double), std::numeric_limits<size_t>::max(), sc_bytes) ||
+            !d_scratch.alloc(sc_bytes))
+            return false;
+    }
+    if (cuMemcpyHtoDAsync(d_src.ptr, src, elem_bytes, stream) != CUDA_SUCCESS) return false;
+
+    BoxIirParams p{};
+    p.type = pt;
+    p.h = int(height);
+    p.w = int(width);
+    p.mode = int(mode);
+    p.radius = radius;
+    p.sigma = sigma;
+    if (mode == StripFilterMode::iir_yvv) {
+        const auto plan = make_yvv_host_plan(sigma);
+        p.a1 = plan.a1; p.a2 = plan.a2; p.a3 = plan.a3; p.B = plan.B;
+        std::memcpy(p.M, plan.M, sizeof(p.M));
+    }
+
+    auto blocks_for = [&](int axis) {
+        if (mode == StripFilterMode::box && radius <= 64)
+            return int((n_elem + block_width - 1) / block_width);
+        const size_t n_lines = axis == 0 ? height : width;
+        return int((n_lines + block_width - 1) / block_width);
+    };
+    p.axis = 0;
+    if (!launch(stream, gpu.box_iir_strip, blocks_for(0), 0, d_src.ptr, d_tmp.ptr, d_scratch.ptr, p)) {
+        cuStreamSynchronize(stream);
+        return false;
+    }
+    p.axis = 1;
+    if (!launch(stream, gpu.box_iir_strip, blocks_for(1), 0, d_tmp.ptr, d_dst.ptr, d_scratch.ptr, p)) {
+        cuStreamSynchronize(stream);
+        return false;
+    }
+    if (cuMemcpyDtoHAsync(dst, d_dst.ptr, elem_bytes, stream) != CUDA_SUCCESS ||
+        cuStreamSynchronize(stream) != CUDA_SUCCESS)
+        return false;
+    return true;
+}
+
+bool cuda_parabolic_line(
+    const void* src, void* dst,
+    DType dtype,
+    std::size_t outer, std::size_t line_len, std::size_t inner,
+    double scale, bool lower_envelope) {
+    if (!src || !dst || !outer || !line_len || !inner || !(scale >= 0.0) || !std::isfinite(scale)) return false;
+    if (dtype != DType::f32 && dtype != DType::f64) return false;
+    if (!supported_fp()) return false;
+    constexpr size_t int_lim = static_cast<size_t>(std::numeric_limits<int>::max());
+    size_t num_lines = 0, total_elems = 0, elem_bytes = 0, v_bytes = 0, z_bytes = 0;
+    const Pixel pt = pixel(dtype);
+    if (!slimcv::detail::try_multiply(outer, inner, int_lim, num_lines) ||
+        !slimcv::detail::try_multiply(num_lines, line_len, int_lim, total_elems) ||
+        !slimcv::detail::try_multiply(total_elems, size(pt), std::numeric_limits<size_t>::max(), elem_bytes) ||
+        !slimcv::detail::try_multiply(total_elems, sizeof(long long), std::numeric_limits<size_t>::max(), v_bytes) ||
+        !slimcv::detail::try_multiply(num_lines * (line_len + 1), sizeof(double), std::numeric_limits<size_t>::max(), z_bytes))
+        return false;
+    if (line_len > int_lim) return false;
+
+    auto& gpu = *device();
+    Context current(gpu.context);
+    if (!gpu.initialize(current)) return false;
+    Device::Lease lease(gpu, View{}, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) return false;
+    const auto stream = lease.slot->stream;
+
+    ScopedDeviceMem d_src, d_dst, d_v, d_z;
+    if (!d_src.alloc(elem_bytes) || !d_dst.alloc(elem_bytes) || !d_v.alloc(v_bytes) || !d_z.alloc(z_bytes))
+        return false;
+    if (cuMemcpyHtoDAsync(d_src.ptr, src, elem_bytes, stream) != CUDA_SUCCESS) return false;
+    const int blocks = int((num_lines + block_width - 1) / block_width);
+    if (!launch(stream, gpu.parabolic_line, blocks, 0, d_src.ptr, d_dst.ptr, pt,
+                int(outer), int(line_len), int(inner), scale, int(lower_envelope), d_v.ptr, d_z.ptr)) {
+        cuStreamSynchronize(stream);
+        return false;
+    }
+    if (cuMemcpyDtoHAsync(dst, d_dst.ptr, elem_bytes, stream) != CUDA_SUCCESS ||
+        cuStreamSynchronize(stream) != CUDA_SUCCESS)
+        return false;
+    return true;
+}
+
+bool cuda_sgm_pass(
+    const std::uint16_t* cost, std::uint32_t* agg,
+    std::size_t height, std::size_t width, std::size_t disp_count,
+    int dx, int dy,
+    std::uint16_t p1, std::uint16_t p2) {
+    if (!cost || !agg || !height || !width || !disp_count || disp_count > 8000) return false;
+    if (dx < -1 || dx > 1 || dy < -1 || dy > 1 || (dx == 0 && dy == 0)) return false;
+    constexpr size_t int_lim = static_cast<size_t>(std::numeric_limits<int>::max());
+    size_t pixels = 0, total = 0, cost_bytes = 0, agg_bytes = 0;
+    if (!slimcv::detail::try_multiply(height, width, int_lim, pixels) ||
+        !slimcv::detail::try_multiply(pixels, disp_count, int_lim, total) ||
+        !slimcv::detail::try_multiply(total, sizeof(std::uint16_t), std::numeric_limits<size_t>::max(), cost_bytes) ||
+        !slimcv::detail::try_multiply(total, sizeof(std::uint32_t), std::numeric_limits<size_t>::max(), agg_bytes))
+        return false;
+
+    auto& gpu = *device();
+    Context current(gpu.context);
+    if (!gpu.initialize(current)) return false;
+    Device::Lease lease(gpu, View{}, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) return false;
+    const auto stream = lease.slot->stream;
+
+    ScopedDeviceMem d_cost, d_agg;
+    if (!d_cost.alloc(cost_bytes) || !d_agg.alloc(agg_bytes)) return false;
+    if (cuMemcpyHtoDAsync(d_cost.ptr, cost, cost_bytes, stream) != CUDA_SUCCESS ||
+        cuMemcpyHtoDAsync(d_agg.ptr, agg, agg_bytes, stream) != CUDA_SUCCESS)
+        return false;
+
+    const int num_lines = dy == 0 ? int(height) : dx == 0 ? int(width) : int(width + height - 1);
+    const unsigned shared_bytes = static_cast<unsigned>((2 * disp_count + block_width) * sizeof(std::uint16_t));
+    if (!launch(stream, gpu.sgm_pass, num_lines, shared_bytes,
+                d_cost.ptr, d_agg.ptr, int(height), int(width), int(disp_count), dx, dy, p1, p2)) {
+        cuStreamSynchronize(stream);
+        return false;
+    }
+    if (cuMemcpyDtoHAsync(agg, d_agg.ptr, agg_bytes, stream) != CUDA_SUCCESS ||
+        cuStreamSynchronize(stream) != CUDA_SUCCESS)
+        return false;
+    return true;
+}
+
+bool cuda_tiled_knn_l2_popcnt(
+    const void* queries, std::size_t n_queries,
+    const void* database, std::size_t n_db,
+    std::size_t dim, std::size_t k,
+    KnnMetric metric,
+    std::int64_t* out_indices,
+    double* out_distances) {
+    if (!k || k > 64) return false;
+    if (!n_queries) return true;
+    if (!queries || !out_indices || !out_distances) return false;
+    if (!n_db) {
+        const double inf = std::numeric_limits<double>::infinity();
+        std::fill_n(out_indices, n_queries * k, std::int64_t(-1));
+        std::fill_n(out_distances, n_queries * k, inf);
+        return true;
+    }
+    if (!database || !dim || !supported_fp()) return false;
+    constexpr size_t int_lim = static_cast<size_t>(std::numeric_limits<int>::max());
+    if (n_queries > int_lim || n_db > int_lim || dim > int_lim) return false;
+    const size_t elem_sz = metric == KnnMetric::hamming ? sizeof(std::uint8_t) : sizeof(float);
+    size_t q_bytes = 0, db_bytes = 0, idx_bytes = 0, dist_bytes = 0;
+    if (!slimcv::detail::try_multiply(n_queries, dim * elem_sz, std::numeric_limits<size_t>::max(), q_bytes) ||
+        !slimcv::detail::try_multiply(n_db, dim * elem_sz, std::numeric_limits<size_t>::max(), db_bytes) ||
+        !slimcv::detail::try_multiply(n_queries * k, sizeof(std::int64_t), std::numeric_limits<size_t>::max(), idx_bytes) ||
+        !slimcv::detail::try_multiply(n_queries * k, sizeof(double), std::numeric_limits<size_t>::max(), dist_bytes))
+        return false;
+
+    auto& gpu = *device();
+    Context current(gpu.context);
+    if (!gpu.initialize(current)) return false;
+    Device::Lease lease(gpu, View{}, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) return false;
+    const auto stream = lease.slot->stream;
+
+    ScopedDeviceMem d_q, d_db, d_idx, d_dist;
+    if (!d_q.alloc(q_bytes) || !d_db.alloc(db_bytes) || !d_idx.alloc(idx_bytes) || !d_dist.alloc(dist_bytes))
+        return false;
+    if (cuMemcpyHtoDAsync(d_q.ptr, queries, q_bytes, stream) != CUDA_SUCCESS ||
+        cuMemcpyHtoDAsync(d_db.ptr, database, db_bytes, stream) != CUDA_SUCCESS)
+        return false;
+
+    const unsigned blocks = static_cast<unsigned>((n_queries + 15) / 16);
+    int arg_nq = int(n_queries), arg_ndb = int(n_db), arg_dim = int(dim), arg_k = int(k), arg_m = int(metric);
+    void* params[] = {&d_q.ptr, &arg_nq, &d_db.ptr, &arg_ndb, &arg_dim, &arg_k, &arg_m, &d_idx.ptr, &d_dist.ptr};
+    if (cuLaunchKernel(gpu.tiled_knn_l2_popcnt, blocks, 1, 1, 16, 16, 1, 0, stream, params, nullptr) != CUDA_SUCCESS) {
+        cuStreamSynchronize(stream);
+        return false;
+    }
+    if (cuMemcpyDtoHAsync(out_indices, d_idx.ptr, idx_bytes, stream) != CUDA_SUCCESS ||
+        cuMemcpyDtoHAsync(out_distances, d_dist.ptr, dist_bytes, stream) != CUDA_SUCCESS ||
+        cuStreamSynchronize(stream) != CUDA_SUCCESS)
+        return false;
+    return true;
+}
+
+bool cuda_gmg_rb_smooth(
+    void* u_fine, const void* rhs_fine,
+    DType dtype,
+    std::size_t h, std::size_t w,
+    double alpha, double inv_h2,
+    double inv_h2_end_r, double inv_h2_end_c,
+    bool dirichlet_bc, int sweeps,
+    const void* u_coarse, std::size_t hc, std::size_t wc) {
+    if (!u_fine || !rhs_fine || !h || !w || sweeps < 0) return false;
+    if (dtype != DType::f32 && dtype != DType::f64) return false;
+    if (u_coarse && (!hc || !wc)) return false;
+    if (!supported_fp()) return false;
+    constexpr size_t int_lim = static_cast<size_t>(std::numeric_limits<int>::max());
+    const Pixel pt = pixel(dtype);
+    size_t n_fine = 0, fine_bytes = 0, coarse_bytes = 0;
+    if (!slimcv::detail::try_multiply(h, w, int_lim, n_fine) ||
+        !slimcv::detail::try_multiply(n_fine, size(pt), std::numeric_limits<size_t>::max(), fine_bytes))
+        return false;
+    if (u_coarse) {
+        size_t n_coarse = 0;
+        if (!slimcv::detail::try_multiply(hc, wc, int_lim, n_coarse) ||
+            !slimcv::detail::try_multiply(n_coarse, size(pt), std::numeric_limits<size_t>::max(), coarse_bytes))
+            return false;
+    }
+
+    auto& gpu = *device();
+    Context current(gpu.context);
+    if (!gpu.initialize(current)) return false;
+    Device::Lease lease(gpu, View{}, {}, true);
+    if (!lease.slot || !lease.slot->ensure_stream()) return false;
+    const auto stream = lease.slot->stream;
+
+    ScopedDeviceMem d_u, d_rhs, d_coarse;
+    if (!d_u.alloc(fine_bytes) || !d_rhs.alloc(fine_bytes)) return false;
+    if (u_coarse && !d_coarse.alloc(coarse_bytes)) return false;
+    if (cuMemcpyHtoDAsync(d_u.ptr, u_fine, fine_bytes, stream) != CUDA_SUCCESS ||
+        cuMemcpyHtoDAsync(d_rhs.ptr, rhs_fine, fine_bytes, stream) != CUDA_SUCCESS)
+        return false;
+    if (u_coarse && cuMemcpyHtoDAsync(d_coarse.ptr, u_coarse, coarse_bytes, stream) != CUDA_SUCCESS)
+        return false;
+
+    const int blocks = int((n_fine + block_width - 1) / block_width);
+    const int ih = int(h), iw = int(w), ihc = int(hc), iwc = int(wc), dbc = int(dirichlet_bc);
+    if (u_coarse) {
+        if (!launch(stream, gpu.gmg_rb_smooth, blocks, 0, d_u.ptr, d_rhs.ptr, d_coarse.ptr, pt,
+                    ih, iw, ihc, iwc, alpha, inv_h2, inv_h2_end_r, inv_h2_end_c, dbc, -1)) {
+            cuStreamSynchronize(stream);
+            return false;
+        }
+    }
+    for (int s = 0; s < sweeps; ++s) {
+        for (int color = 0; color < 2; ++color) {
+            if (!launch(stream, gpu.gmg_rb_smooth, blocks, 0, d_u.ptr, d_rhs.ptr, d_coarse.ptr, pt,
+                        ih, iw, ihc, iwc, alpha, inv_h2, inv_h2_end_r, inv_h2_end_c, dbc, color)) {
+                cuStreamSynchronize(stream);
+                return false;
+            }
+        }
+    }
+    if (cuMemcpyDtoHAsync(u_fine, d_u.ptr, fine_bytes, stream) != CUDA_SUCCESS ||
+        cuStreamSynchronize(stream) != CUDA_SUCCESS)
+        return false;
+    return true;
 }
 } // namespace slimcv::pipeline::backend
 
@@ -1197,12 +2283,47 @@ void DeviceImage::download_into(std::span<std::byte> output) const {
 
 #else
 namespace slimcv::pipeline::backend {
-bool gpu_available() { return false; }
-std::string gpu_name() { return {}; }
-bool gpu_supports(View, std::span<const Transform>) { return false; }
-bool gpu_run(View, std::span<const Transform>, void*, int*) { return false; }
+bool gpu_available() {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) return vulkan_available();
+    return false;
+}
+std::string gpu_name() {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) return vulkan_name();
+    return {};
+}
+bool gpu_supports(View input, std::span<const Transform> ops) {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) return vulkan_supports(input, ops);
+    return false;
+}
+bool gpu_run(View input, std::span<const Transform> ops, void* output, int* workers) {
+    if (requested_gpu_backend() == RequestedBackend::vulkan) {
+        if (!vulkan_run(input, ops, output)) return false;
+        if (workers) *workers = 1;
+        return true;
+    }
+    return false;
+}
 cost::DeviceCost gpu_cost(View, GpuBranches) { return {}; }
-bool gpu_run_group(View, GpuBranches, std::span<void* const>, int&, GpuGroupStats&) { return false; }
+bool gpu_run_group(View input, GpuBranches paths, std::span<void* const> outputs, int& workers, GpuGroupStats& stats) {
+    if (requested_gpu_backend() == RequestedBackend::vulkan)
+        return vulkan_run_group(input, paths, outputs, workers, stats);
+    return false;
+}
+
+bool cuda_remap_2d(const void*, const void*, const void*, void*, DType, DType, DType,
+                   std::size_t, std::size_t, std::size_t, std::size_t, std::size_t,
+                   RemapInterp, RemapBorder, double) { return false; }
+bool cuda_box_iir_strip(const void*, void*, DType, std::size_t, std::size_t,
+                        StripFilterMode, int, double) { return false; }
+bool cuda_parabolic_line(const void*, void*, DType, std::size_t, std::size_t, std::size_t,
+                         double, bool) { return false; }
+bool cuda_sgm_pass(const std::uint16_t*, std::uint32_t*, std::size_t, std::size_t, std::size_t,
+                   int, int, std::uint16_t, std::uint16_t) { return false; }
+bool cuda_tiled_knn_l2_popcnt(const void*, std::size_t, const void*, std::size_t,
+                              std::size_t, std::size_t, KnnMetric, std::int64_t*, double*) { return false; }
+bool cuda_gmg_rb_smooth(void*, const void*, DType, std::size_t, std::size_t,
+                        double, double, double, double, bool, int,
+                        const void*, std::size_t, std::size_t) { return false; }
 } // namespace slimcv::pipeline::backend
 
 namespace slimcv::pipeline {
@@ -1218,6 +2339,44 @@ DeviceImage DeviceImage::crop(std::size_t, std::size_t, std::size_t, std::size_t
 void DeviceImage::download_into(std::span<std::byte>) const { cuda_disabled(); }
 } // namespace slimcv::pipeline
 #endif
+
+namespace slimcv::pipeline::backend {
+RequestedBackend requested_gpu_backend() noexcept {
+#ifdef _MSC_VER
+    char value[32];
+    std::size_t length = 0;
+    if (getenv_s(&length, value, sizeof(value), "SLIMCV_PIPELINE_BACKEND") != 0 || length <= 1)
+        return RequestedBackend::automatic;
+#else
+    const char* value = std::getenv("SLIMCV_PIPELINE_BACKEND");
+    if (!value || !*value) return RequestedBackend::automatic;
+#endif
+    if (std::strcmp(value, "cpu") == 0) return RequestedBackend::cpu;
+    if (std::strcmp(value, "cuda") == 0) return RequestedBackend::cuda;
+    if (std::strcmp(value, "vulkan") == 0) return RequestedBackend::vulkan;
+    return RequestedBackend::automatic;
+}
+
+BackendKind active_gpu_backend() {
+    switch (requested_gpu_backend()) {
+    case RequestedBackend::cpu: return BackendKind::cpu;
+    case RequestedBackend::vulkan: return vulkan_available() ? BackendKind::vulkan : BackendKind::cpu;
+    case RequestedBackend::cuda:
+#if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
+        return device()->available() ? BackendKind::cuda : BackendKind::cpu;
+#else
+        return BackendKind::cpu;
+#endif
+    case RequestedBackend::automatic:
+#if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
+        return device()->available() ? BackendKind::cuda : BackendKind::cpu;
+#else
+        return BackendKind::cpu;
+#endif
+    }
+    return BackendKind::cpu;
+}
+} // namespace slimcv::pipeline::backend
 
 namespace slimcv::pipeline {
 DeviceImage DeviceImage::orient(DihedralOp orientation) const {

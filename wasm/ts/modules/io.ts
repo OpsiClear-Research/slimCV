@@ -1,6 +1,7 @@
 import { getNodeBuiltin } from '../helpers.js';
 import {
   NDArray,
+  type NDArrayInput,
   asNDArray,
   dtypeToCode,
   readOutputArray,
@@ -12,6 +13,19 @@ import {
 import { AnyTypedArray, DTypeName, SlimCVWasmModule } from '../types.js';
 
 export type ImageSource = string | Uint8Array | ArrayBuffer | NDArray;
+export type NDArrayLike = NDArrayInput;
+export type ImageFormat =
+  | 'png'
+  | 'jpg'
+  | 'jpeg'
+  | 'tif'
+  | 'tiff'
+  | 'hdr'
+  | 'exr'
+  | 'bmp'
+  | 'pgm'
+  | 'ppm'
+  | 'pnm';
 
 export interface SiftFeature {
   row: number;
@@ -31,11 +45,44 @@ export interface SurfFeature {
 
 export interface ImsaveOptions {
   check_contrast?: boolean;
-  format?: 'pgm' | 'ppm' | 'pnm' | 'bmp';
+  format?: ImageFormat;
   plugin?: string;
+  compression_level?: number;
+  quality?: number;
+  subsampling?: string;
+  compression?: string;
+  pixel_type?: string;
 }
 
 const MAX_NETPBM_PIXELS = 64 * 1024 * 1024;
+
+const SUPPORTED_EXT_MAP: Record<string, ImageFormat> = {
+  png: 'png',
+  jpg: 'jpg',
+  jpeg: 'jpeg',
+  tif: 'tif',
+  tiff: 'tiff',
+  hdr: 'hdr',
+  exr: 'exr',
+  bmp: 'bmp',
+  pgm: 'pgm',
+  ppm: 'ppm',
+  pnm: 'pnm',
+};
+
+function toByteArray(data: Uint8Array | ArrayBuffer): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  throw new TypeError('Expected Uint8Array or ArrayBuffer');
+}
+
+function startsWithAscii(bytes: Uint8Array, prefix: string): boolean {
+  if (bytes.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; ++i) {
+    if (bytes[i] !== prefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
 
 function globMatch(pattern: string, candidate: string): boolean {
   const escaped = pattern
@@ -81,7 +128,11 @@ export function createIoModule(mod: SlimCVWasmModule) {
     throw new Error(`Cannot read file '${fname}' in this environment; pass Uint8Array or save to virtual path first`);
   }
 
-  function decodeBytes(bytes: Uint8Array, as_gray = false): NDArray {
+  function decodePtrLen(
+    data: Uint8Array | ArrayBuffer,
+    fn: (ptr: number, len: number) => any,
+  ): NDArray {
+    const bytes = toByteArray(data);
     if (bytes.byteLength === 0) {
       throw new Error('Cannot decode empty image buffer');
     }
@@ -89,24 +140,107 @@ export function createIoModule(mod: SlimCVWasmModule) {
     if (!ptr) {
       throw new Error(`WASM _malloc(${bytes.byteLength}) failed`);
     }
-    let decoded: NDArray;
     try {
       mod.HEAPU8.set(bytes, ptr);
-      if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
-        decoded = readOutputArray(mod, mod.io_decode_bmp(ptr, bytes.byteLength));
-      } else if (
-        bytes.length >= 2 &&
-        bytes[0] === 0x50 &&
-        (bytes[1] === 0x32 || bytes[1] === 0x33 || bytes[1] === 0x35 || bytes[1] === 0x36)
-      ) {
-        decoded = readOutputArray(mod, mod.io_decode_netpbm(ptr, bytes.byteLength, MAX_NETPBM_PIXELS));
-      } else {
-        throw new Error('Unsupported image format (supported native codecs: Netpbm P2/P3/P5/P6 and uncompressed BMP)');
-      }
+      return readOutputArray(mod, fn(ptr, bytes.byteLength));
     } catch (err) {
       throw translateWasmError(mod, err);
     } finally {
       mod._free(ptr);
+    }
+  }
+
+  function decodeByteBuffer(
+    data: Uint8Array | ArrayBuffer,
+    fn: (ptr: number, dt: number, sh: any) => any,
+  ): NDArray {
+    const bytes = toByteArray(data);
+    if (bytes.byteLength === 0) {
+      throw new Error('Cannot decode empty image buffer');
+    }
+    return withWasmInput(mod, bytes, (p, dt, sh) => readOutputArray(mod, fn(p, dt, sh)));
+  }
+
+  function encodeWithWasm(
+    image: NDArrayLike,
+    fn: (ptr: number, dt: number, sh: any) => any,
+  ): Uint8Array {
+    const encoded = withWasmInput(mod, image, (p, dt, sh) => readOutputArray(mod, fn(p, dt, sh)));
+    return encoded.data as Uint8Array;
+  }
+
+  function decode_png(data: Uint8Array | ArrayBuffer): NDArray {
+    return decodePtrLen(data, (p, n) => mod.io_decode_png(p, n, false));
+  }
+
+  function encode_png(image: NDArrayLike, compression_level = 6): Uint8Array {
+    return encodeWithWasm(image, (p, dt, sh) => mod.io_encode_png(p, dt, sh, compression_level));
+  }
+
+  function decode_jpeg(data: Uint8Array | ArrayBuffer): NDArray {
+    return decodePtrLen(data, (p, n) => mod.io_decode_jpeg(p, n));
+  }
+
+  function encode_jpeg(image: NDArrayLike, quality = 90, subsampling = '420'): Uint8Array {
+    return encodeWithWasm(image, (p, dt, sh) => mod.io_encode_jpeg(p, dt, sh, quality, subsampling));
+  }
+
+  function decode_tiff(data: Uint8Array | ArrayBuffer): NDArray {
+    return decodeByteBuffer(data, (p, dt, sh) => mod.io_decode_tiff(p, dt, sh, false));
+  }
+
+  function encode_tiff(image: NDArrayLike, compression = 'none'): Uint8Array {
+    return encodeWithWasm(image, (p, dt, sh) => mod.io_encode_tiff(p, dt, sh, compression));
+  }
+
+  function decode_hdr(data: Uint8Array | ArrayBuffer): NDArray {
+    return decodeByteBuffer(data, (p, dt, sh) => mod.io_decode_hdr(p, dt, sh));
+  }
+
+  function encode_hdr(image: NDArrayLike): Uint8Array {
+    return encodeWithWasm(image, (p, dt, sh) => mod.io_encode_hdr(p, dt, sh));
+  }
+
+  function decode_exr(data: Uint8Array | ArrayBuffer): NDArray {
+    return decodeByteBuffer(data, (p, dt, sh) => mod.io_decode_exr(p, dt, sh));
+  }
+
+  function encode_exr(image: NDArrayLike, pixel_type = 'half', compression = 'rle'): Uint8Array {
+    return encodeWithWasm(image, (p, dt, sh) => mod.io_encode_exr(p, dt, sh, pixel_type, compression));
+  }
+
+  function decodeBytes(bytes: Uint8Array, as_gray = false): NDArray {
+    if (bytes.byteLength === 0) {
+      throw new Error('Cannot decode empty image buffer');
+    }
+    let decoded: NDArray;
+    if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return decodePtrLen(bytes, (p, n) => mod.io_decode_png(p, n, as_gray));
+    } else if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      decoded = decode_jpeg(bytes);
+    } else if (
+      bytes.length >= 4 &&
+      ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+        (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
+    ) {
+      // The decoder distinguishes a grayscale stack from an image with a channel axis.
+      return decodeByteBuffer(bytes, (p, dt, sh) => mod.io_decode_tiff(p, dt, sh, as_gray));
+    } else if (startsWithAscii(bytes, '#?RADIANCE') || startsWithAscii(bytes, '#?RGBE')) {
+      decoded = decode_hdr(bytes);
+    } else if (bytes.length >= 4 && bytes[0] === 0x76 && bytes[1] === 0x2f && bytes[2] === 0x31 && bytes[3] === 0x01) {
+      decoded = decode_exr(bytes);
+    } else if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+      decoded = decodePtrLen(bytes, (p, n) => mod.io_decode_bmp(p, n));
+    } else if (
+      bytes.length >= 2 &&
+      bytes[0] === 0x50 &&
+      (bytes[1] === 0x32 || bytes[1] === 0x33 || bytes[1] === 0x35 || bytes[1] === 0x36)
+    ) {
+      decoded = decodePtrLen(bytes, (p, n) => mod.io_decode_netpbm(p, n, MAX_NETPBM_PIXELS));
+    } else {
+      throw new Error(
+        'Unsupported image format (supported formats: PNG, JPEG, TIFF, Radiance HDR, OpenEXR, BMP, Netpbm P2/P3/P5/P6)',
+      );
     }
 
     if (as_gray && decoded.ndim === 3 && (decoded.shape[2] === 3 || decoded.shape[2] === 4)) {
@@ -115,6 +249,10 @@ export function createIoModule(mod: SlimCVWasmModule) {
       );
     }
     return decoded;
+  }
+
+  function imdecode(data: Uint8Array | ArrayBuffer, as_gray = false): NDArray {
+    return decodeBytes(toByteArray(data), as_gray);
   }
 
   function imread(
@@ -127,7 +265,7 @@ export function createIoModule(mod: SlimCVWasmModule) {
     return decodeBytes(bytes, as_gray);
   }
 
-  function encodeImageBytes(arrInput: NDArray | AnyTypedArray | any[], format: 'pgm' | 'ppm' | 'pnm' | 'bmp'): Uint8Array {
+  function encodeImageBytes(arrInput: NDArrayLike, format: 'pgm' | 'ppm' | 'pnm' | 'bmp'): Uint8Array {
     let arr = asNDArray(arrInput);
     if (arr.dtype !== 'uint8') {
       arr = withInputBuffer(mod, arr, (p, dt, sh) =>
@@ -147,9 +285,40 @@ export function createIoModule(mod: SlimCVWasmModule) {
     }
   }
 
+  function imencode(ext: string, image: NDArrayLike, options?: Record<string, any>): Uint8Array {
+    if (typeof ext !== 'string') {
+      throw new TypeError('imencode expects a format extension string');
+    }
+    const key = ext.trim().toLowerCase().replace(/^\./, '');
+    const fmt = SUPPORTED_EXT_MAP[key];
+    if (!fmt) {
+      throw new Error(`Unsupported image format extension: '${ext}'`);
+    }
+    const opts = options ?? {};
+    switch (fmt) {
+      case 'png':
+        return encode_png(image, opts.compression_level ?? 6);
+      case 'jpg':
+      case 'jpeg':
+        return encode_jpeg(image, opts.quality ?? 90, opts.subsampling ?? '420');
+      case 'tif':
+      case 'tiff':
+        return encode_tiff(image, opts.compression ?? 'none');
+      case 'hdr':
+        return encode_hdr(image);
+      case 'exr':
+        return encode_exr(image, opts.pixel_type ?? 'half', opts.compression ?? 'rle');
+      case 'bmp':
+      case 'pgm':
+      case 'ppm':
+      case 'pnm':
+        return encodeImageBytes(image, fmt);
+    }
+  }
+
   function imsave(
     fname: string | null | undefined,
-    arr: NDArray | AnyTypedArray | any[],
+    arr: NDArrayLike,
     options: ImsaveOptions | boolean = {},
   ): Uint8Array | void {
     const opts: ImsaveOptions = typeof options === 'boolean' ? { check_contrast: options } : (options ?? {});
@@ -167,19 +336,18 @@ export function createIoModule(mod: SlimCVWasmModule) {
       }
     }
 
-    let fmt: 'pgm' | 'ppm' | 'pnm' | 'bmp' | undefined = opts.format;
+    let fmt: ImageFormat | undefined = opts.format;
     if (!fmt && typeof fname === 'string') {
-      const lower = fname.toLowerCase();
-      if (lower.endsWith('.bmp')) fmt = 'bmp';
-      else if (lower.endsWith('.pgm')) fmt = 'pgm';
-      else if (lower.endsWith('.ppm')) fmt = 'ppm';
-      else if (lower.endsWith('.pnm')) fmt = 'pnm';
+      const match = /\.([a-z0-9]+)$/i.exec(fname);
+      if (match) {
+        fmt = SUPPORTED_EXT_MAP[match[1].toLowerCase()];
+      }
     }
     if (!fmt) {
       fmt = nd.ndim === 3 && nd.shape[2] === 3 ? 'ppm' : nd.ndim === 3 && nd.shape[2] === 4 ? 'bmp' : 'pgm';
     }
 
-    const bytes = encodeImageBytes(nd, fmt);
+    const bytes = imencode(fmt, nd, opts);
     if (fname === null || fname === undefined) {
       return bytes;
     }
@@ -517,6 +685,18 @@ export function createIoModule(mod: SlimCVWasmModule) {
     ImageCollection,
     MultiImage,
     concatenate_images,
+    decode_exr,
+    decode_hdr,
+    decode_jpeg,
+    decode_png,
+    decode_tiff,
+    encode_exr,
+    encode_hdr,
+    encode_jpeg,
+    encode_png,
+    encode_tiff,
+    imdecode,
+    imencode,
     imread,
     imread_collection,
     imread_collection_wrapper,

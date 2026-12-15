@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -129,21 +130,91 @@ template<class T> std::size_t partition_values(const std::vector<T>& values,T pi
     });
     return left;
 }
-template<class T> double minimum_spacing(const std::vector<T>& values,int workers) {
+template<class T> void build_prefix_suffix(const std::vector<T>& sorted,int workers,
+    std::vector<double>& prefix_sum,std::vector<double>& suffix_sum) {
+    const auto n=sorted.size();
+    prefix_sum.resize(n+1);
+    suffix_sum.resize(n+1);
+    prefix_sum[0]=0.;
+    suffix_sum[n]=0.;
+    if(!n)return;
+    if(workers==1 || n<8192) {
+        double sf=0.,cf=0.;
+        for(std::size_t i=0;i<n;++i) {
+            const double x=double(sorted[i]);
+            const double t=sf+x;
+            cf+=(std::abs(sf)>=std::abs(x)) ? ((sf-t)+x) : ((x-t)+sf);
+            sf=t;
+            prefix_sum[i+1]=sf+cf;
+        }
+        double sb=0.,cb=0.;
+        for(std::size_t i=n;i-->0;) {
+            const double x=double(sorted[i]);
+            const double t=sb+x;
+            cb+=(std::abs(sb)>=std::abs(x)) ? ((sb-t)+x) : ((x-t)+sb);
+            sb=t;
+            suffix_sum[i]=sb+cb;
+        }
+        return;
+    }
+    struct Chunk {std::size_t begin=0,end=0;double fwd=0.,bwd=0.;};
+    std::vector<Chunk> chunks{static_cast<std::size_t>(workers)};
+    detail::partition(n,workers,[&](auto begin,auto end,auto id){
+        chunks[id].begin=begin;chunks[id].end=end;
+        double sf=0.,cf=0.;
+        for(auto i=begin;i<end;++i) {
+            const double x=double(sorted[i]);
+            const double t=sf+x;
+            cf+=(std::abs(sf)>=std::abs(x)) ? ((sf-t)+x) : ((x-t)+sf);
+            sf=t;
+            prefix_sum[i+1]=sf+cf;
+        }
+        chunks[id].fwd=sf+cf;
+        double sb=0.,cb=0.;
+        for(auto i=end;i-->begin;) {
+            const double x=double(sorted[i]);
+            const double t=sb+x;
+            cb+=(std::abs(sb)>=std::abs(x)) ? ((sb-t)+x) : ((x-t)+sb);
+            sb=t;
+            suffix_sum[i]=sb+cb;
+        }
+        chunks[id].bwd=sb+cb;
+    });
+    std::vector<double> fwd_off(std::size_t(workers),0.),bwd_off(std::size_t(workers),0.);
+    double acc=0.;
+    for(int id=0;id<workers;++id){fwd_off[std::size_t(id)]=acc;acc+=chunks[std::size_t(id)].fwd;}
+    acc=0.;
+    for(int id=workers;id-->0;){bwd_off[std::size_t(id)]=acc;acc+=chunks[std::size_t(id)].bwd;}
+    detail::partition(std::size_t(workers),workers,[&](auto begin,auto end,auto){
+        for(auto id=begin;id<end;++id) {
+            const auto b=chunks[id].begin,e=chunks[id].end;
+            const double fo=fwd_off[id],bo=bwd_off[id];
+            if(fo!=0.)for(auto i=b+1;i<=e;++i)prefix_sum[i]+=fo;
+            if(bo!=0.)for(auto i=b;i<e;++i)suffix_sum[i]+=bo;
+        }
+    });
+}
+
+template<class T> double prepare_sorted(const std::vector<T>& values,int workers,
+    std::vector<T>& sorted_out,std::vector<double>& prefix_sum,std::vector<double>& suffix_sum) {
     const auto n=values.size();
-    if(n<=1)return std::numeric_limits<double>::quiet_NaN();
+    if(n<=1) {
+        sorted_out=values;
+        build_prefix_suffix(sorted_out,1,prefix_sum,suffix_sum);
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     if(n<=4096) {
-        T buf[4096];
-        std::copy_n(values.data(),n,buf);
-        std::sort(buf,buf+n);
+        sorted_out=values;
+        std::sort(sorted_out.begin(),sorted_out.end());
         T spacing=std::numeric_limits<T>::infinity();
         bool found=false;
         for(std::size_t i=1;i<n;++i) {
-            if(buf[i]!=buf[i-1]) {
-                spacing=std::min(spacing,T(buf[i]-buf[i-1]));
+            if(sorted_out[i]!=sorted_out[i-1]) {
+                spacing=std::min(spacing,T(sorted_out[i]-sorted_out[i-1]));
                 found=true;
             }
         }
+        build_prefix_suffix(sorted_out,1,prefix_sum,suffix_sum);
         return found ? double(spacing) : std::numeric_limits<double>::quiet_NaN();
     }
     using Key=std::conditional_t<sizeof(T)==4,std::uint32_t,std::uint64_t>;
@@ -165,7 +236,11 @@ template<class T> double minimum_spacing(const std::vector<T>& values,int worker
         if(mm.first<min_key)min_key=mm.first;
         if(mm.second>max_key)max_key=mm.second;
     }
-    if(min_key>=max_key)return std::numeric_limits<double>::quiet_NaN();
+    if(min_key>=max_key) {
+        sorted_out.assign(n,values[0]==0 ? T(0) : values[0]);
+        build_prefix_suffix(sorted_out,workers,prefix_sum,suffix_sum);
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     const Key diff=min_key^max_key;
     const unsigned diff_msb=unsigned(sizeof(Key)*8-1-std::countl_zero(diff));
     const unsigned shift=diff_msb>=10 ? diff_msb-10u : 0u;
@@ -272,6 +347,7 @@ template<class T> double minimum_spacing(const std::vector<T>& values,int worker
             if(sub_res.has_spacing){sp=std::min(sp,sub_res.spacing);has_sp=true;}
             prev_last=sub_res.last;
         }
+        std::copy_n(keys.data()+b_start,len,scratch.data()+b_start);
         res.last=prev_last;
         res.has_spacing=has_sp;
         res.spacing=sp;
@@ -288,6 +364,12 @@ template<class T> double minimum_spacing(const std::vector<T>& values,int worker
                 summaries[b]=process_bucket(bucket_offsets[b],bucket_offsets[b+1],shift);
         });
     }
+
+    sorted_out.resize(n);
+    detail::partition(n,workers,[&](auto begin,auto end,auto){
+        for(auto i=begin;i<end;++i)std::memcpy(&sorted_out[i],&scratch[i],sizeof(T));
+    });
+    build_prefix_suffix(sorted_out,workers,prefix_sum,suffix_sum);
 
     T spacing=std::numeric_limits<T>::infinity(),previous=0;bool found=false,first=true;
     for(const auto& s:summaries){
@@ -318,17 +400,56 @@ template<class T> void log_pair(T a,T b,const LiMath* math,T& out_a,T& out_b) {
     }
     out_a=std::log(a);out_b=std::log(b);
 }
-template<class T> LiResult floating_run(const std::vector<T>& values,T low,double tolerance,bool has_guess,double guess,const LiMath* math) {
-    const int workers=detail::active_workers(values.size());
+template<class T> struct SortedCache {
+    std::once_flag once;
+    double spacing=std::numeric_limits<double>::quiet_NaN();
+    std::vector<T> sorted;
+    std::vector<double> prefix_sum,suffix_sum;
+    void ensure(const std::vector<T>& values) {
+        std::call_once(once,[&]{
+            spacing=prepare_sorted(values,detail::active_workers(values.size()),sorted,prefix_sum,suffix_sum);
+        });
+    }
+};
+template<class T> LiResult floating_run(const std::vector<T>& values,SortedCache<T>& cache,
+    T low,double tolerance,bool has_guess,double guess,const LiMath* math) {
+    const auto n=values.size();
+    const bool use_legacy=(n<=4096) || std::is_same_v<T,float>;
+    if(!use_legacy) {
+        cache.ensure(values);
+        T next=has_guess ? T(guess) : T(cache.prefix_sum[n]/double(n));
+        if(!std::isfinite(next))return {0,false,32};
+        LiResult result;
+        if(math && math->iteration)math->iteration(double(T(next+low)),false,math->context);
+        bool first=true;T current=0;std::size_t iterations=0;
+        while((first ? std::abs(double(next)+2*tolerance) : double(std::abs(T(next-current))))>tolerance) {
+            first=false;current=next;
+            const auto it=std::upper_bound(cache.sorted.begin(),cache.sorted.end(),current);
+            const auto left=std::size_t(it-cache.sorted.begin()),right=n-left;
+            const T mean_back=left ? T(cache.prefix_sum[left]/double(left)) : std::numeric_limits<T>::quiet_NaN();
+            const T mean_fore=right ? T(cache.suffix_sum[left]/double(right)) : std::numeric_limits<T>::quiet_NaN();
+            if(!right)result.status|=1;
+            if(!std::isfinite(mean_back) || (!std::isfinite(mean_fore) && right))return {0,false,32};
+            if(mean_back==0)break;
+            T log_back=0,log_fore=0;
+            log_pair(mean_back,mean_fore,math,log_back,log_fore);
+            const auto numerator=T(mean_back-mean_fore),denominator=T(log_back-log_fore);
+            next=T(numerator/denominator);result.updated=true;
+            if(math && math->iteration)math->iteration(double(T(next+low)),true,math->context);
+            if(math && math->poll && ((++iterations%1024)==0 || n>=8192))math->poll(math->context);
+        }
+        result.value=double(T(next+low));return result;
+    }
+    const int workers=detail::active_workers(n);
     const auto block=math ? math->reduction_block : 0;
-    T next=has_guess ? T(guess) : mean(values.data(),values.size(),workers,block);
+    T next=has_guess ? T(guess) : mean(values.data(),n,workers,block);
     if(!std::isfinite(next))return {0,false,32};
-    LiResult result;std::vector<T> back(values.size()+8),fore(values.size()+8);
+    LiResult result;std::vector<T> back(n+8),fore(n+8);
     if(math && math->iteration)math->iteration(double(T(next+low)),false,math->context);
     bool first=true;T current=0;std::size_t iterations=0;
     while((first ? std::abs(double(next)+2*tolerance) : double(std::abs(T(next-current))))>tolerance) {
         first=false;current=next;
-        const auto left=partition_values(values,current,back,fore,workers),right=values.size()-left;
+        const auto left=partition_values(values,current,back,fore,workers),right=n-left;
         const auto mean_fore=mean(fore.data(),right,workers,block),mean_back=mean(back.data(),left,workers,block);
         if(!right)result.status|=1;
         if(!std::isfinite(mean_back) || (!std::isfinite(mean_fore) && right))return {0,false,32};
@@ -338,7 +459,7 @@ template<class T> LiResult floating_run(const std::vector<T>& values,T low,doubl
         const auto numerator=T(mean_back-mean_fore),denominator=T(log_back-log_fore);
         next=T(numerator/denominator);result.updated=true;
         if(math && math->iteration)math->iteration(double(T(next+low)),true,math->context);
-        if(math && math->poll && ((++iterations%1024)==0 || values.size()>=8192))math->poll(math->context);
+        if(math && math->poll && ((++iterations%1024)==0 || n>=8192))math->poll(math->context);
     }
     result.value=double(T(next+low));return result;
 }
@@ -350,6 +471,8 @@ struct LiImage::Impl {
     double initial=0;
     std::vector<float> single;
     std::vector<double> wide;
+    mutable SortedCache<float> single_cache;
+    mutable SortedCache<double> wide_cache;
     template<class T> void prepare(const T* input,std::size_t n,std::vector<T>& values) {
         if(!std::isnan(input[0]) && constant_input(input,n)){kind=LiKind::constant;early=double(input[0]);return;}
         std::size_t first=0;while(first<n && std::isnan(input[first]))++first;
@@ -415,14 +538,16 @@ double LiImage::maximum()const{return impl_->high;}
 double LiImage::spacing()const {
     const auto& s=*impl_;
     if(s.kind!=LiKind::ready)throw std::invalid_argument("Li spacing requires prepared finite input");
-    return s.type==PixelType::uint8 ? 1. : s.type==PixelType::float32 ? minimum_spacing(s.single,detail::active_workers(s.count)) : minimum_spacing(s.wide,detail::active_workers(s.count));
+    if(s.type==PixelType::uint8)return 1.;
+    if(s.type==PixelType::float32){s.single_cache.ensure(s.single);return s.single_cache.spacing;}
+    s.wide_cache.ensure(s.wide);return s.wide_cache.spacing;
 }
 LiResult LiImage::run(double tolerance,bool has_guess,double guess,const LiMath* math)const {
     const auto& s=*impl_;
     if(s.kind!=LiKind::ready)throw std::invalid_argument("Li iteration requires prepared finite input");
     if(tolerance<0)throw std::invalid_argument("Li tolerance must be nonnegative");
-    if(s.type==PixelType::float32)return floating_run(s.single,float(s.low),tolerance,has_guess,guess,math);
-    if(s.type==PixelType::float64)return floating_run(s.wide,s.low,tolerance,has_guess,guess,math);
+    if(s.type==PixelType::float32)return floating_run(s.single,s.single_cache,float(s.low),tolerance,has_guess,guess,math);
+    if(s.type==PixelType::float64)return floating_run(s.wide,s.wide_cache,s.low,tolerance,has_guess,guess,math);
     double next=has_guess ? guess : s.initial,current=-2*tolerance;LiResult result;
     const auto bins=std::size_t(s.high)+1;
     std::size_t iterations=0;

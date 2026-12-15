@@ -34,7 +34,7 @@ struct RadixEdge {
     std::uint32_t index;
 };
 
-std::unique_ptr<std::uint32_t[]> unique_cost_order(const double* costs, Index count, bool& finite) {
+std::unique_ptr<std::uint32_t[]> unique_cost_order(const double* costs, Index count, double scale, bool& finite) {
     if (static_cast<std::uint64_t>(count) > std::numeric_limits<std::uint32_t>::max()) {
         finite = std::all_of(costs, costs + count, [](double v) { return std::isfinite(v); });
         return {};
@@ -82,27 +82,52 @@ std::unique_ptr<std::uint32_t[]> unique_cost_order(const double* costs, Index co
     }
     scratch.reset();
 
-    // Refine truncated-key collisions with the original double costs. True ties
-    // require NumPy's runtime-specific argsort order across the whole array.
+    // Refine truncated-key collisions with the original double costs. True nonzero ties
+    // require NumPy's runtime-specific argsort order; zero-cost ties are order-invariant
+    // whenever scale > 0 because every zero-cost edge merges unconditionally first.
+    const bool zero_invariant = scale > 0.0;
     for (Index first = 0; first + 1 < count;) {
         Index end = first + 1;
         if (edges[first].key == edges[end].key) {
-            if (costs[edges[first].index] == costs[edges[end].index])
-                return {};
-            while (end < count && edges[first].key == edges[end].key)
-                ++end;
-            const auto less = [&](RadixEdge a, RadixEdge b) {
-                return costs[a.index] < costs[b.index];
-            };
-            if (end - first == 2) {
-                if (less(edges[first + 1], edges[first]))
-                    std::swap(edges[first], edges[first + 1]);
+            if (edges[first].key == 0 && zero_invariant) {
+                while (end < count && edges[end].key == 0)
+                    ++end;
+                bool any_nonzero = false;
+                for (Index i = first; i < end; ++i) {
+                    if (costs[edges[i].index] != 0.0) {
+                        any_nonzero = true;
+                        break;
+                    }
+                }
+                if (any_nonzero) {
+                    const auto less = [&](RadixEdge a, RadixEdge b) {
+                        return costs[a.index] < costs[b.index];
+                    };
+                    std::sort(edges.get() + first, edges.get() + end, less);
+                    for (Index i = first + 1; i < end; ++i) {
+                        if (costs[edges[i].index] > 0.0 &&
+                            costs[edges[i - 1].index] == costs[edges[i].index])
+                            return {};
+                    }
+                }
             } else {
-                std::sort(edges.get() + first, edges.get() + end, less);
-            }
-            for (Index i = first + 1; i < end; ++i)
-                if (costs[edges[i - 1].index] == costs[edges[i].index])
+                if (costs[edges[first].index] == costs[edges[end].index])
                     return {};
+                while (end < count && edges[first].key == edges[end].key)
+                    ++end;
+                const auto less = [&](RadixEdge a, RadixEdge b) {
+                    return costs[a.index] < costs[b.index];
+                };
+                if (end - first == 2) {
+                    if (less(edges[first + 1], edges[first]))
+                        std::swap(edges[first], edges[first + 1]);
+                } else {
+                    std::sort(edges.get() + first, edges.get() + end, less);
+                }
+                for (Index i = first + 1; i < end; ++i)
+                    if (costs[edges[i - 1].index] == costs[edges[i].index])
+                        return {};
+            }
         }
         first = end;
     }
@@ -150,7 +175,7 @@ void bind_felzenszwalb(nb::module_& module) {
             if (byte_gray && channels == 1 && slimcv::felzenszwalb_byte_gray_has_ties(count)) {
                 finite = std::all_of(weights, weights + count, [](double v) { return std::isfinite(v); });
             } else {
-                native_order = unique_cost_order(weights, count, finite);
+                native_order = unique_cost_order(weights, count, scale, finite);
             }
         }
         if (!finite) return nb::none();

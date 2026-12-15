@@ -1,4 +1,4 @@
-import { resolveChannelAxis } from '../helpers.js';
+import { isOptionsObject, resolveChannelAxis } from '../helpers.js';
 import {
   NDArray,
   allocTypedArray,
@@ -480,14 +480,183 @@ export function createExposureModule(mod: SlimCVWasmModule) {
     }
   }
 
+  function parseRangesFlat(
+    ranges: readonly (readonly [number, number])[] | readonly [number, number] | null | undefined,
+  ): { flat: number[]; hasRanges: boolean } {
+    if (ranges === null || ranges === undefined) {
+      return { flat: [], hasRanges: false };
+    }
+    if (!Array.isArray(ranges)) {
+      throw new Error('ranges must be null or a sequence of [low, high] pairs');
+    }
+    if (
+      ranges.length === 2 &&
+      typeof ranges[0] === 'number' &&
+      typeof ranges[1] === 'number'
+    ) {
+      return { flat: [Number(ranges[0]), Number(ranges[1])], hasRanges: true };
+    }
+    const flat: number[] = [];
+    for (const pair of ranges) {
+      if (!Array.isArray(pair) || pair.length !== 2) {
+        throw new Error('each range entry must be a [low, high] pair');
+      }
+      flat.push(Number(pair[0]), Number(pair[1]));
+    }
+    return { flat, hasRanges: true };
+  }
+
+  function histogram_nd(
+    image: ArrayInput,
+    binsOrOpts:
+      | number
+      | readonly number[]
+      | {
+          bins?: number | readonly number[];
+          ranges?: readonly (readonly [number, number])[] | readonly [number, number] | null;
+          mask?: ArrayInput | null;
+          density?: boolean;
+        } = 16,
+    rangesOrOpts?:
+      | readonly (readonly [number, number])[]
+      | readonly [number, number]
+      | {
+          ranges?: readonly (readonly [number, number])[] | readonly [number, number] | null;
+          mask?: ArrayInput | null;
+          density?: boolean;
+        }
+      | null,
+    maskArg: ArrayInput | null = null,
+    densityArg = false,
+  ): [NDArray, NDArray[]] {
+    let binsSpec: number | readonly number[] = 16;
+    let rangesSpec: readonly (readonly [number, number])[] | readonly [number, number] | null | undefined = null;
+    let maskSpec: ArrayInput | null | undefined = maskArg;
+    let densityVal = densityArg;
+
+    if (isOptionsObject(binsOrOpts)) {
+      const o = binsOrOpts as {
+        bins?: number | readonly number[];
+        ranges?: readonly (readonly [number, number])[] | readonly [number, number] | null;
+        mask?: ArrayInput | null;
+        density?: boolean;
+      };
+      binsSpec = o.bins ?? 16;
+      rangesSpec = o.ranges ?? null;
+      maskSpec = o.mask ?? null;
+      densityVal = Boolean(o.density ?? false);
+    } else {
+      binsSpec = binsOrOpts;
+      if (isOptionsObject(rangesOrOpts)) {
+        const o = rangesOrOpts as {
+          ranges?: readonly (readonly [number, number])[] | readonly [number, number] | null;
+          mask?: ArrayInput | null;
+          density?: boolean;
+        };
+        rangesSpec = o.ranges ?? null;
+        maskSpec = o.mask ?? null;
+        densityVal = Boolean(o.density ?? false);
+      } else {
+        rangesSpec = rangesOrOpts ?? null;
+      }
+    }
+
+    const binsList =
+      typeof binsSpec === 'number'
+        ? [binsSpec]
+        : Array.from(binsSpec, (v) => Number(v));
+    const { flat: rangesFlat, hasRanges } = parseRangesFlat(rangesSpec);
+    const hasMask = maskSpec !== null && maskSpec !== undefined;
+
+    try {
+      const binsVec = toVecDouble(mod, binsList);
+      const rangesVec = toVecDouble(mod, rangesFlat);
+      try {
+        const res = withInputBuffer(mod, image, (ptr, dt, sh) =>
+          withOptionalInputBuffer(mod, maskSpec, (mPtr, mDt, mSh) =>
+            readOutputArrayList(
+              mod,
+              mod.exposure_histogram_nd(
+                ptr, dt, sh,
+                binsVec,
+                rangesVec, hasRanges,
+                mPtr, mDt, mSh, hasMask,
+                densityVal,
+              ),
+            ),
+          ),
+        );
+        return [res[0], res.slice(1)];
+      } finally {
+        rangesVec.delete();
+        binsVec.delete();
+      }
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function backproject_histogram(
+    image: ArrayInput,
+    hist: ArrayInput,
+    rangesOrOpts?:
+      | readonly (readonly [number, number])[]
+      | readonly [number, number]
+      | {
+          ranges?: readonly (readonly [number, number])[] | readonly [number, number] | null;
+          scale?: number;
+        }
+      | null,
+    scale = 1.0,
+  ): NDArray {
+    let rangesSpec: readonly (readonly [number, number])[] | readonly [number, number] | null | undefined = null;
+    let scaleVal = scale;
+    if (isOptionsObject(rangesOrOpts)) {
+      const o = rangesOrOpts as {
+        ranges?: readonly (readonly [number, number])[] | readonly [number, number] | null;
+        scale?: number;
+      };
+      rangesSpec = o.ranges ?? null;
+      scaleVal = Number(o.scale ?? 1.0);
+    } else {
+      rangesSpec = rangesOrOpts ?? null;
+    }
+
+    const { flat: rangesFlat, hasRanges } = parseRangesFlat(rangesSpec);
+    try {
+      const rangesVec = toVecDouble(mod, rangesFlat);
+      try {
+        return withInputBuffer(mod, image, (iPtr, iDt, iSh) =>
+          withInputBuffer(mod, hist, (hPtr, hDt, hSh) =>
+            readOutputArray(
+              mod,
+              mod.exposure_backproject_histogram(
+                iPtr, iDt, iSh,
+                hPtr, hDt, hSh,
+                rangesVec, hasRanges,
+                scaleVal,
+              ),
+            ),
+          ),
+        );
+      } finally {
+        rangesVec.delete();
+      }
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
     adjust_gamma,
     adjust_log,
     adjust_sigmoid,
+    backproject_histogram,
     cumulative_distribution,
     equalize_adapthist,
     equalize_hist,
     histogram,
+    histogram_nd,
     is_low_contrast,
     match_histograms,
     rescale_intensity,

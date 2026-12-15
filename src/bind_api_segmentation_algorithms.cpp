@@ -1,7 +1,27 @@
 // Public orchestration for the SlimCV native API. Algorithm conventions follow
 // scikit-image (BSD-3-Clause), see third_party/scikit-image-LICENSE.txt.
 #include "bind_api_common.hpp"
+#include "slimcv/contours_snic.hpp"
+#include "slimcv/slic.hpp"
 #include <iterator>
+#include <span>
+
+namespace slimcv::detail {
+template<class T>
+bool slic_masked_seeded_into(const T* image, std::size_t image_size,
+                             std::span<const std::size_t> shape, std::size_t channels,
+                             const SlicOptions& options, const std::uint8_t* mask,
+                             std::span<const std::size_t> seed_indices,
+                             std::span<const std::size_t> dense_indices,
+                             std::ptrdiff_t* output, std::size_t output_size);
+template<class T>
+bool slic_prepared_masked_seeded_into(const T* features, std::size_t image_size,
+                                      std::span<const std::size_t> shape, std::size_t channels,
+                                      const SlicOptions& options, const std::uint8_t* mask,
+                                      std::span<const std::size_t> seed_indices,
+                                      std::span<const std::size_t> dense_indices,
+                                      std::ptrdiff_t* output, std::size_t output_size, bool planar);
+}  // namespace slimcv::detail
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <algorithm>
@@ -30,6 +50,12 @@ Obj checked(Obj result, const char* api) {
 void warn(PyObject* category, const char* msg) {
     if (PyErr_WarnEx(category, msg, 1) < 0)
         throw nb::python_error();
+}
+bool truth(nb::handle v) {
+    int result = PyObject_IsTrue(v.ptr());
+    if (result < 0)
+        throw nb::python_error();
+    return result != 0;
 }
 
 void require_image(Obj image, const char* name) {
@@ -211,7 +237,7 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
     auto c = core();
     auto dims = shape(image);
     const int rank = int(dims.size()) - !axis.is_none();
-    if (rank < 1 || rank > 4 || !mask.is_none() || !PyArray_CheckExact(image.ptr()))
+    if (rank < 1 || rank > 4 || !PyArray_CheckExact(image.ptr()))
         unsupported("slic");
     const auto accepts = [&](const Obj& input) {
         return nb::cast<bool>(c.attr("slic_accept_image")(input, rank));
@@ -261,17 +287,77 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
     bool blur = std::any_of(widths.begin(), widths.end(), [](double w) { return w > 0; });
     Obj features = image;
     bool prepared = use_lab || blur, planar = false;
+
+    if (mask.is_none()) {
+        if (prepared) {
+            const bool byte = b::as_array(image).dtype().num() == NPY_UINT8;
+            if (byte)
+                features = n.attr("multiply")(image, 1. / 255, "dtype"_a = "d", "order"_a = "C");
+            auto lo = features.attr("min")(), hi = features.attr("max")();
+            if (byte)
+                features -= lo;
+            else
+                features = n.attr("subtract")(features, lo, "order"_a = "C");
+            if (!hi.equal(lo))
+                features /= hi - lo;
+            Shape s = dims;
+            if (rank == 2)
+                s.insert(s.begin(), 1);
+            if (axis.is_none())
+                s.push_back(1);
+            features = features.attr("reshape")(s);
+            if (use_lab)
+                features = c.attr("color").attr("rgb2lab")(features);
+            if (blur) {
+                widths.push_back(0);
+                features = smooth(features, nb::cast(widths), nb::none());
+            }
+            features = features.attr("reshape")(dims);
+            planar = !axis.is_none() && dims.back() > 1;
+            if (planar)
+                features = n.attr("moveaxis")(features, -1, 0);
+            features = n.attr("multiply")(features, 1. / compact, "order"_a = "C");
+        } else if (pack) {
+            features = n.attr("ascontiguousarray")(image);
+        }
+        return checked(c.attr("slic_grid")(features, rank, segments, compact, iterations,
+                                           nb::tuple(nb::cast(sample)), connect, min_size, max_size, zero, start,
+                                           "prepared"_a = prepared, "planar"_a = planar),
+                       "slic");
+    }
+
+    // Native maskSLIC path when mask is provided.
+    Shape spatial_dims(dims.begin(), dims.begin() + rank);
+    auto mask_arr = b::as_c_array<bool>(mask);
+    if (mask_arr.ndim() != rank || !b::shapes_equal(mask_arr, spatial_dims.data(), rank))
+        throw nb::value_error("image and mask should have the same shape.");
+    const auto* mask_ptr = reinterpret_cast<const std::uint8_t*>(mask_arr.data());
+    const Py_ssize_t n_pixels = mask_arr.size();
+    Py_ssize_t active_count = 0;
+    for (Py_ssize_t i = 0; i < n_pixels; ++i) {
+        if (mask_ptr[i]) ++active_count;
+    }
+    if (active_count == 0)
+        throw nb::value_error("zero-size array to reduction operation minimum which has no identity");
+
     if (prepared) {
         const bool byte = b::as_array(image).dtype().num() == NPY_UINT8;
         if (byte)
             features = n.attr("multiply")(image, 1. / 255, "dtype"_a = "d", "order"_a = "C");
-        auto lo = features.attr("min")(), hi = features.attr("max")();
+        Obj mask_obj_arr = nb::borrow<Obj>(mask_arr.ptr());
+        Obj masked_vals = features[mask_obj_arr];
+        auto lo = masked_vals.attr("min")(), hi = masked_vals.attr("max")();
+        if (!truth(n.attr("isfinite")(lo)) || !truth(n.attr("isfinite")(hi)))
+            throw nb::value_error("unmasked NaN or infinite values in image are not supported");
         if (byte)
             features -= lo;
         else
             features = n.attr("subtract")(features, lo, "order"_a = "C");
         if (!hi.equal(lo))
             features /= hi - lo;
+        if (!truth(n.attr("all")(n.attr("isfinite")(features))))
+            features = n.attr("where")(n.attr("isfinite")(features), features,
+                                       n.attr("zeros")(nb::make_tuple(), "dtype"_a = features.attr("dtype")));
         Shape s = dims;
         if (rank == 2)
             s.insert(s.begin(), 1);
@@ -289,13 +375,99 @@ Obj slic(Obj image, int segments, double compact, int iterations, Obj sigma, Obj
         if (planar)
             features = n.attr("moveaxis")(features, -1, 0);
         features = n.attr("multiply")(features, 1. / compact, "order"_a = "C");
+        features = n.attr("ascontiguousarray")(features);
     } else if (pack) {
         features = n.attr("ascontiguousarray")(image);
     }
-    return checked(c.attr("slic_grid")(features, rank, segments, compact, iterations,
-                                       nb::tuple(nb::cast(sample)), connect, min_size, max_size, zero, start,
-                                       "prepared"_a = prepared, "planar"_a = planar),
-                   "slic");
+
+    if (segments <= 0 || iterations < 0 || start < 0 || start > 1)
+        throw nb::value_error("invalid SLIC parameters");
+    if (!(compact >= 1. / 1024 && compact <= 1024.))
+        unsupported("slic");
+
+    // Match skimage's RandomState(123) seed sampling for masked centroid initialization.
+    std::vector<std::size_t> seed_indices;
+    std::vector<std::size_t> dense_indices;
+    {
+        Obj rng = n.attr("random").attr("RandomState")(123);
+        const Py_ssize_t k_req = std::min(static_cast<Py_ssize_t>(segments), active_count);
+        Obj idx_full = n.attr("arange")(active_count, "dtype"_a = "int64");
+        Obj idx_obj = n.attr("sort")(rng.attr("choice")(idx_full, k_req, "replace"_a = false));
+        auto idx_arr = b::as_c_array<std::int64_t>(idx_obj);
+        seed_indices.resize(static_cast<std::size_t>(idx_arr.size()));
+        for (Py_ssize_t i = 0; i < idx_arr.size(); ++i)
+            seed_indices[static_cast<std::size_t>(i)] = static_cast<std::size_t>(idx_arr.data()[i]);
+
+        const int ndim_spatial = (rank == 2 && !axis.is_none()) ? 2 : 3;
+        std::size_t n_dense = static_cast<std::size_t>(segments);
+        for (int p = 0; p < ndim_spatial; ++p)
+            n_dense *= 10u;
+        if (static_cast<std::size_t>(active_count) > n_dense) {
+            Obj dense_obj = n.attr("sort")(rng.attr("choice")(
+                idx_full, static_cast<Py_ssize_t>(n_dense), "replace"_a = false));
+            auto dense_arr = b::as_c_array<std::int64_t>(dense_obj);
+            dense_indices.resize(static_cast<std::size_t>(dense_arr.size()));
+            for (Py_ssize_t i = 0; i < dense_arr.size(); ++i)
+                dense_indices[static_cast<std::size_t>(i)] = static_cast<std::size_t>(dense_arr.data()[i]);
+        }
+    }
+
+    slimcv::SlicOptions opts;
+    opts.n_segments = static_cast<std::size_t>(segments);
+    opts.compactness = compact;
+    opts.max_num_iter = static_cast<std::size_t>(iterations);
+    std::copy(sample.begin(), sample.end(), opts.spacing.begin());
+    opts.enforce_connectivity = connect;
+    opts.min_size_factor = min_size;
+    opts.max_size_factor = max_size;
+    opts.slic_zero = zero;
+    opts.start_label = static_cast<std::ptrdiff_t>(start);
+
+    std::array<std::size_t, 4> extents{};
+    for (int d = 0; d < rank; ++d)
+        extents[static_cast<std::size_t>(d)] = static_cast<std::size_t>(spatial_dims[static_cast<std::size_t>(d)]);
+    const std::span<const std::size_t> sp_span(extents.data(), static_cast<std::size_t>(rank));
+    const std::size_t channels = axis.is_none() ? 1u : static_cast<std::size_t>(dims.back());
+
+    auto feat_arr = b::as_array(features);
+    auto out_arr = b::alloc_c_array<Py_ssize_t>(spatial_dims);
+    auto* out_ptr = out_arr.mutable_data();
+    const std::size_t out_size = static_cast<std::size_t>(out_arr.size());
+    const std::size_t feat_size = static_cast<std::size_t>(feat_arr.size());
+    const int typ = feat_arr.dtype().num();
+
+    bool ok = false;
+    {
+        nb::gil_scoped_release release;
+        if (prepared) {
+            if (typ == NPY_FLOAT) {
+                ok = slimcv::detail::slic_prepared_masked_seeded_into(
+                    static_cast<const float*>(feat_arr.data()), feat_size, sp_span, channels,
+                    opts, mask_ptr, seed_indices, dense_indices, out_ptr, out_size, planar);
+            } else if (typ == NPY_DOUBLE) {
+                ok = slimcv::detail::slic_prepared_masked_seeded_into(
+                    static_cast<const double*>(feat_arr.data()), feat_size, sp_span, channels,
+                    opts, mask_ptr, seed_indices, dense_indices, out_ptr, out_size, planar);
+            }
+        } else {
+            if (typ == NPY_UINT8) {
+                ok = slimcv::detail::slic_masked_seeded_into(
+                    static_cast<const std::uint8_t*>(feat_arr.data()), feat_size, sp_span, channels,
+                    opts, mask_ptr, seed_indices, dense_indices, out_ptr, out_size);
+            } else if (typ == NPY_FLOAT) {
+                ok = slimcv::detail::slic_masked_seeded_into(
+                    static_cast<const float*>(feat_arr.data()), feat_size, sp_span, channels,
+                    opts, mask_ptr, seed_indices, dense_indices, out_ptr, out_size);
+            } else if (typ == NPY_DOUBLE) {
+                ok = slimcv::detail::slic_masked_seeded_into(
+                    static_cast<const double*>(feat_arr.data()), feat_size, sp_span, channels,
+                    opts, mask_ptr, seed_indices, dense_indices, out_ptr, out_size);
+            }
+        }
+    }
+    if (!ok)
+        throw nb::value_error("unmasked NaN or infinite values or invalid SLIC parameters");
+    return out_arr;
 }
 Obj watershed(Obj image, Obj markers, Obj conn, Obj offset, Obj mask, double compact, bool line) {
     require_image(image, "watershed");

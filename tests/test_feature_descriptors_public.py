@@ -297,11 +297,16 @@ def test_long_double_conversion():
 
 
 def test_native_module_and_detector_inputs():
+    import json
+    from pathlib import Path
     import slimcv
 
     assert feature is _core.feature
     assert getattr(feature, "__file__", None) is None
-    assert len(set(feature.__all__)) == len(feature.__all__) == 40
+    ext_spec = json.loads((Path(__file__).resolve().parents[1] / "spec" / "extensions.json").read_text(encoding="utf-8"))
+    ext_feature = {e["api"].split(".", 1)[1] for e in ext_spec["entries"] if e["api"].startswith("feature.")}
+    assert len(set(feature.__all__)) == len(feature.__all__)
+    assert len(set(feature.__all__) - ext_feature) == 40
     assert all(callable(getattr(feature, name)) for name in feature.__all__)
     image = np.zeros((64, 65), dtype=np.uint8)
     image[20:43, 19:45] = 255

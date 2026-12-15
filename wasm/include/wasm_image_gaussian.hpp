@@ -185,4 +185,48 @@ inline void band(const float* src, float* dst, size_t h, size_t w, size_t first,
         }
     }
 }
+
+// WASM SIMD128 f32x4 kernels matching FastGaussian's weighted-pair arithmetic order.
+template<class Source>
+inline void fast_pass_f32x4(Source at, const float* kernel, size_t radius, float* dst, size_t n) {
+    size_t x = 0;
+    const auto blocks = [&]<size_t N>() {
+        const auto center = wasm_f32x4_splat(kernel[0]);
+        for (; x + 4 * N <= n; x += 4 * N) {
+            v128_t sum[N];
+            const auto* mid = at(0) + x;
+            for (size_t i = 0; i < N; ++i)
+                sum[i] = wasm_f32x4_mul(wasm_v128_load(mid + 4 * i), center);
+            for (std::ptrdiff_t k = 1; k <= std::ptrdiff_t(radius); ++k) {
+                const auto weight = wasm_f32x4_splat(kernel[k]);
+                const auto* left = at(-k) + x;
+                const auto* right = at(k) + x;
+                for (size_t i = 0; i < N; ++i) {
+                    const auto a = wasm_f32x4_mul(wasm_v128_load(left + 4 * i), weight);
+                    const auto b = wasm_f32x4_mul(wasm_v128_load(right + 4 * i), weight);
+                    sum[i] = wasm_f32x4_add(sum[i], wasm_f32x4_add(a, b));
+                }
+            }
+            for (size_t i = 0; i < N; ++i) wasm_v128_store(dst + x + 4 * i, sum[i]);
+        }
+    };
+    blocks.template operator()<4>();
+    blocks.template operator()<1>();
+    for (; x < n; ++x) {
+        float sum = at(0)[x] * kernel[0];
+        for (std::ptrdiff_t k = 1; k <= std::ptrdiff_t(radius); ++k)
+            sum += at(-k)[x] * kernel[k] + at(k)[x] * kernel[k];
+        dst[x] = sum;
+    }
+}
+
+inline void fast_vertical(const float* const* window, const float* kernel, size_t radius,
+                          float* dst, size_t n) {
+    fast_pass_f32x4([&](std::ptrdiff_t k) { return window[k]; }, kernel, radius, dst, n);
+}
+
+inline void fast_horizontal(const float* center, const float* kernel, size_t radius,
+                            float* dst, size_t n) {
+    fast_pass_f32x4([&](std::ptrdiff_t k) { return center + k; }, kernel, radius, dst, n);
+}
 } // namespace slimcv::detail::wasm_gaussian

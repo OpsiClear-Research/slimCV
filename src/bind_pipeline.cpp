@@ -11,6 +11,7 @@
 #include "slimcv_gaussian_build.hpp"
 
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,7 @@ namespace bindings = slimcv::bindings;
 namespace pipeline = slimcv::pipeline;
 
 namespace {
+using pipeline::BinaryOp;
 using pipeline::DType;
 using pipeline::DeviceImage;
 using pipeline::GaussianPrecision;
@@ -700,6 +702,7 @@ bindings::array image_input(nb::handle value, std::span<const Transform> ops, Im
         // Batches may share a conversion; CUDA consumes contiguous buffers.
         if (use == ImageUse::single && native && bindings::is_aligned(input) &&
             bindings::is_exact_ndarray(input) && !dtype.has_fields() && !bindings::has_metadata(dtype) &&
+            std::none_of(ops.begin(), ops.end(), [](const Transform& t) { return t.op == Op::binary_pointwise; }) &&
             ImageEngine::can_run_inplace(view, ops) && !ImageEngine::cuda_requested())
             return input;
         auto* raw = PyArray_FROM_OTF(input.ptr(), dtype.num(), NPY_ARRAY_CARRAY_RO | NPY_ARRAY_ENSUREARRAY);
@@ -880,8 +883,21 @@ struct BoundPlan {
     const Transform* op = nullptr;
     ImageEngine* engine = nullptr;
     DenseTypes formats;
+    std::vector<std::vector<std::size_t>> aux_shapes;
 
     BoundPlan(Plan plan, const DenseTypes& types) : program(std::move(plan)), formats(types) {
+        program.visit_transform_metadata([&](const Transform& t, const nb::object& meta) {
+            if ((t.op == Op::remap || t.op == Op::binary_pointwise) && PyTuple_CheckExact(meta.ptr()) &&
+                PyTuple_GET_SIZE(meta.ptr()) >= 1) {
+                auto* first = PyTuple_GET_ITEM(meta.ptr(), 0);
+                if (PyArray_Check(first)) {
+                    const auto arr = nb::borrow<bindings::array>(first);
+                    ArrayShape ext;
+                    const auto s = array_shape(arr, ext);
+                    if (!s.empty()) aux_shapes.emplace_back(s.begin(), s.end());
+                }
+            }
+        });
         const auto chain = program.image_chain();
         if (chain.size() != 1) return;
         auto& [f32, f64, u8, boolean] = formats;
@@ -1011,11 +1027,23 @@ NB_INLINE PyObject* dense_unary(const BoundPlan& plan, nb::handle value, nb::han
     return output.release().ptr();
 }
 
+void check_aux_shapes(const std::vector<std::vector<std::size_t>>& aux_shapes, nb::handle value, bool rgb) {
+    if (aux_shapes.empty() || !PyArray_Check(value.ptr())) return;
+    const auto input = nb::borrow<bindings::array>(value);
+    ArrayShape extents;
+    const auto spatial = image_shape(input, extents, rgb);
+    for (const auto& expected : aux_shapes) {
+        if (spatial.size() != expected.size() || !std::equal(spatial.begin(), spatial.end(), expected.begin()))
+            throw nb::value_error("auxiliary array shape must match image spatial shape");
+    }
+}
+
 nb::object run_into_one(const BoundPlan& bound, nb::handle out, nb::handle value) {
     const auto& plan = bound.program;
     const auto ops = plan.image_input_ops();
     if (ops.empty() || !value)
         throw nb::value_error("run_into requires one input and a single image transform chain");
+    check_aux_shapes(bound.aux_shapes, value, ops.front().op == Op::rgb2gray);
     if (bound.op)
         if (auto* result = dense_unary(bound, value, out)) return nb::steal(result);
 
@@ -1141,7 +1169,13 @@ constexpr auto direct_catalog = [](const pipeline::CatalogEntry& entry, const nb
 using pipeline::scheduler::SingleInput;
 
 // Leave argument ownership and result collection off the allocating image path.
-PyObject* run_values(const Plan& plan, PyObject* const* args, std::size_t count) {
+PyObject* run_values(const BoundPlan& bound, PyObject* const* args, std::size_t count) {
+    const auto& plan = bound.program;
+    if (!bound.aux_shapes.empty() && count >= 1 && PyArray_Check(args[0])) {
+        const auto ops = plan.image_input_ops();
+        const bool rgb = !ops.empty() && ops.front().op == Op::rgb2gray;
+        check_aux_shapes(bound.aux_shapes, args[0], rgb);
+    }
     if (count == 1) {
         const auto input = nb::borrow(args[0]);
         if (auto result = SingleInput::try_catalog(plan, input, direct_catalog))
@@ -1167,7 +1201,7 @@ PyObject* run_fastcall(PyObject* self, PyTypeObject* cls, PyObject* const* args,
         const auto& bound = *nb::inst_ptr<BoundPlan>(self);
         if (count == 1 && bound.op)
             if (auto* result = dense_unary(bound, args[0])) return result;
-        return run_values(bound.program, args, count);
+        return run_values(bound, args, count);
     } catch (nb::python_error& e) {
         e.restore();
     } catch (const nb::builtin_exception& e) {
@@ -1184,6 +1218,192 @@ PyObject* run_fastcall(PyObject* self, PyTypeObject* cls, PyObject* const* args,
         PyErr_SetString(PyExc_RuntimeError, e.what());
     }
     return nullptr;
+}
+
+slimcv::Border parse_border(const std::string& mode) {
+    if (mode == "nearest") return slimcv::Border::nearest;
+    if (mode == "reflect") return slimcv::Border::reflect;
+    throw nb::value_error("supported modes are nearest and reflect");
+}
+
+BinaryOp parse_binary_op(const std::string& op) {
+    if (op == "sub") return BinaryOp::sub;
+    if (op == "mul") return BinaryOp::mul;
+    if (op == "div") return BinaryOp::div;
+    if (op == "min") return BinaryOp::min;
+    if (op == "max") return BinaryOp::max;
+    throw nb::value_error("binary_pointwise op must be sub, mul, div, min or max");
+}
+
+struct PreparedAux {
+    bindings::array array;
+    DType dtype;
+    std::vector<std::size_t> shape;
+};
+
+PreparedAux prepare_aux_array(nb::handle obj, bool coords_only) {
+    auto arr = bindings::as_array(obj);
+    bindings::check_array_storage_with_buffers(arr);
+    ArrayShape ext;
+    auto shape_span = array_shape(arr, ext);
+    if (shape_span.empty() || shape_span.size() > max_spatial_rank)
+        throw nb::value_error("auxiliary array must have 1 to 4 nonempty spatial dimensions");
+    if (coords_only && shape_span.size() != 2)
+        throw nb::value_error("remap coordinate maps must be 2D");
+    auto dtype = arr.dtype();
+    auto type = image_type(dtype.num());
+    if (!type || dtype.has_fields() || bindings::has_metadata(dtype))
+        throw nb::type_error("auxiliary array must have uint8, float32, float64 or bool dtype without metadata");
+    if (coords_only && *type != DType::f32 && *type != DType::f64)
+        throw nb::type_error("remap coordinate maps must have float32 or float64 dtype");
+    if (!bindings::is_native_byteorder(dtype) || !bindings::is_aligned_c(arr)) {
+        auto* raw = PyArray_FROM_OTF(arr.ptr(), dtype.num(), NPY_ARRAY_CARRAY_RO | NPY_ARRAY_ENSUREARRAY);
+        if (!raw) throw nb::python_error();
+        arr = nb::steal<bindings::array>(raw);
+    }
+    return {arr, *type, std::vector<std::size_t>(shape_span.begin(), shape_span.end())};
+}
+
+struct PyPipelineStep {
+    Transform transform{};
+    nb::object owner_a;
+    nb::object owner_b;
+    std::vector<std::size_t> aux_shape;
+
+    void visit_constants(auto&& visit) const {
+        if (owner_a) visit(owner_a);
+        if (owner_b) visit(owner_b);
+    }
+    void visit_functions(auto&&) const {}
+};
+
+PyPipelineStep make_box_step(double radius, const std::string& mode) {
+    return {Transform{Op::box_filter, radius, parse_border(mode)}, {}, {}, {}};
+}
+
+PyPipelineStep make_iir_gaussian_step(double sigma, const std::string& mode) {
+    return {Transform{Op::iir_gaussian, sigma, parse_border(mode)}, {}, {}, {}};
+}
+
+PyPipelineStep make_remap_step(nb::handle map_y, nb::handle map_x, int order,
+                               const std::string& mode, double cval) {
+    auto my = prepare_aux_array(map_y, true);
+    auto mx = prepare_aux_array(map_x, true);
+    if (my.shape != mx.shape)
+        throw nb::value_error("remap map_y and map_x must have identical shapes");
+    if (my.dtype != mx.dtype) {
+        if (my.dtype == DType::f32) {
+            auto* raw = PyArray_FROM_OTF(my.array.ptr(), NPY_FLOAT64, NPY_ARRAY_CARRAY_RO | NPY_ARRAY_ENSUREARRAY);
+            if (!raw) throw nb::python_error();
+            my.array = nb::steal<bindings::array>(raw);
+            my.dtype = DType::f64;
+        } else {
+            auto* raw = PyArray_FROM_OTF(mx.array.ptr(), NPY_FLOAT64, NPY_ARRAY_CARRAY_RO | NPY_ARRAY_ENSUREARRAY);
+            if (!raw) throw nb::python_error();
+            mx.array = nb::steal<bindings::array>(raw);
+            mx.dtype = DType::f64;
+        }
+    }
+    Transform t{Op::remap, 0.0, parse_border(mode), 4.0, GaussianPrecision::precise,
+                BinaryOp::sub, my.array.data(), mx.array.data(), my.dtype, order, cval};
+    return {t, my.array, mx.array, std::move(my.shape)};
+}
+
+PyPipelineStep make_parabolic_step(double scale, bool lower) {
+    Transform t{Op::parabolic_envelope, scale, slimcv::Border::nearest, 4.0, GaussianPrecision::precise,
+                BinaryOp::sub, nullptr, nullptr, DType::f64, lower ? 1 : 0, 0.0};
+    return {t, {}, {}, {}};
+}
+
+PyPipelineStep make_integral_step() {
+    return {Transform{Op::integral}, {}, {}, {}};
+}
+
+PyPipelineStep make_binary_step(nb::handle other, const std::string& op) {
+    auto aux = prepare_aux_array(other, false);
+    Transform t{Op::binary_pointwise, 0.0, slimcv::Border::nearest, 4.0, GaussianPrecision::precise,
+                parse_binary_op(op), aux.array.data(), nullptr, aux.dtype, 1, 0.0};
+    return {t, aux.array, {}, std::move(aux.shape)};
+}
+
+PyPipelineStep parse_dict_step(const nb::dict& d) {
+    if (!d.contains("op")) throw nb::value_error("pipeline step dict must contain 'op'");
+    const std::string name = nb::cast<std::string>(d["op"]);
+    auto get_double = [&](const char* k, double def) {
+        return d.contains(k) ? nb::cast<double>(d[k]) : def;
+    };
+    auto get_str = [&](const char* k, const char* def) {
+        return d.contains(k) ? nb::cast<std::string>(d[k]) : std::string(def);
+    };
+    if (name == "rgb2gray") return {Transform{Op::rgb2gray}, {}, {}, {}};
+    if (name == "gaussian") {
+        const auto prec = get_str("precision", "precise");
+        GaussianPrecision gp = prec == "fast" ? GaussianPrecision::fast :
+            prec == "precise" ? GaussianPrecision::precise : throw nb::value_error("invalid precision");
+        return {Transform{Op::gaussian, get_double("sigma", 1.0), parse_border(get_str("mode", "nearest")),
+                          get_double("truncate", 4.0), gp}, {}, {}, {}};
+    }
+    if (name == "sobel") return {Transform{Op::sobel}, {}, {}, {}};
+    if (name == "prewitt") return {Transform{Op::prewitt}, {}, {}, {}};
+    if (name == "scharr") return {Transform{Op::scharr}, {}, {}, {}};
+    if (name == "float32") return {Transform{Op::cast_f32}, {}, {}, {}};
+    if (name == "float64") return {Transform{Op::cast_f64}, {}, {}, {}};
+    if (name == "scale") return {Transform{Op::scale, get_double("value", 1.0)}, {}, {}, {}};
+    if (name == "add") return {Transform{Op::add, get_double("value", 0.0)}, {}, {}, {}};
+    if (name == "clamp") return {Transform{Op::clamp}, {}, {}, {}};
+    if (name == "greater") return {Transform{Op::greater, get_double("threshold", 0.0)}, {}, {}, {}};
+    if (name == "invert") return {Transform{Op::invert}, {}, {}, {}};
+    if (name == "box_filter") return make_box_step(get_double("radius", 1.0), get_str("mode", "nearest"));
+    if (name == "iir_gaussian") return make_iir_gaussian_step(get_double("sigma", 1.0), get_str("mode", "nearest"));
+    if (name == "remap") {
+        if (!d.contains("map_y") || !d.contains("map_x"))
+            throw nb::value_error("remap step requires 'map_y' and 'map_x'");
+        const int order = d.contains("order") ? nb::cast<int>(d["order"]) : 1;
+        return make_remap_step(d["map_y"], d["map_x"], order, get_str("mode", "nearest"), get_double("cval", 0.0));
+    }
+    if (name == "parabolic_envelope") {
+        const bool lower = d.contains("lower") ? nb::cast<bool>(d["lower"]) : true;
+        return make_parabolic_step(get_double("scale", 1.0), lower);
+    }
+    if (name == "integral") return make_integral_step();
+    if (name == "binary_pointwise") {
+        if (!d.contains("other")) throw nb::value_error("binary_pointwise step requires 'other'");
+        const auto bop = d.contains("binary_op") ? nb::cast<std::string>(d["binary_op"]) : get_str("op_name", "sub");
+        return make_binary_step(d["other"], bop);
+    }
+    throw nb::value_error(("unknown pipeline step op: " + name).c_str());
+}
+
+nb::object run_image_chain_py(const nb::object& image, nb::handle steps) {
+    auto seq = bindings::snapshot_sequence_tuple(steps, "steps must be a sequence of PipelineStep or dict");
+    std::vector<PyPipelineStep> owned;
+    std::vector<Transform> ops;
+    owned.reserve(seq.size());
+    ops.reserve(seq.size());
+    std::vector<std::vector<std::size_t>> aux_shapes;
+    for (auto item : seq) {
+        if (nb::isinstance<PyPipelineStep>(item)) {
+            owned.push_back(*nb::inst_ptr<PyPipelineStep>(item));
+        } else if (PyDict_Check(item.ptr())) {
+            owned.push_back(parse_dict_step(nb::borrow<nb::dict>(item)));
+        } else {
+            throw nb::type_error("steps must contain PipelineStep or dict items");
+        }
+        ops.push_back(owned.back().transform);
+        if (!owned.back().aux_shape.empty()) aux_shapes.push_back(owned.back().aux_shape);
+    }
+    const bool rgb = !ops.empty() && ops.front().op == Op::rgb2gray;
+    check_aux_shapes(aux_shapes, image, rgb);
+    ImageEngine engine;
+    return run_images(image, ops, engine);
+}
+
+Node apply_step(Graph& g, Node x, const PyPipelineStep& s) {
+    if (s.owner_a || s.owner_b) {
+        return g.transform(x, s.transform, nb::make_tuple(s.owner_a ? s.owner_a : nb::none(),
+                                                          s.owner_b ? s.owner_b : nb::none()));
+    }
+    return g.transform(x, s.transform);
 }
 
 } // namespace
@@ -1311,7 +1531,38 @@ void bind_pipeline(nb::module_& m) {
             return g.transform(x, {Op::greater, threshold});
         }, nb::arg("x"), nb::arg("threshold"))
         .def("invert", [](Graph& g, Node x) { return g.transform(x, {Op::invert}); }, nb::arg("x"))
+        .def("box_filter", [](Graph& g, Node x, double radius, const std::string& mode) {
+            return apply_step(g, x, make_box_step(radius, mode));
+        }, nb::arg("x"), nb::arg("radius") = 1.0, nb::arg("mode") = "nearest")
+        .def("iir_gaussian", [](Graph& g, Node x, double sigma, const std::string& mode) {
+            return apply_step(g, x, make_iir_gaussian_step(sigma, mode));
+        }, nb::arg("x"), nb::arg("sigma") = 1.0, nb::arg("mode") = "nearest")
+        .def("remap", [](Graph& g, Node x, nb::handle map_y, nb::handle map_x, int order,
+                         const std::string& mode, double cval) {
+            return apply_step(g, x, make_remap_step(map_y, map_x, order, mode, cval));
+        }, nb::arg("x"), nb::arg("map_y"), nb::arg("map_x"), nb::arg("order") = 1,
+           nb::arg("mode") = "nearest", nb::arg("cval") = 0.0)
+        .def("parabolic_envelope", [](Graph& g, Node x, double scale, bool lower) {
+            return apply_step(g, x, make_parabolic_step(scale, lower));
+        }, nb::arg("x"), nb::arg("scale") = 1.0, nb::arg("lower") = true)
+        .def("integral", [](Graph& g, Node x) {
+            return apply_step(g, x, make_integral_step());
+        }, nb::arg("x"))
+        .def("binary_pointwise", [](Graph& g, Node x, nb::handle other, const std::string& op) {
+            return apply_step(g, x, make_binary_step(other, op));
+        }, nb::arg("x"), nb::arg("other"), nb::arg("op") = "sub")
+        .def("step", &apply_step, nb::arg("x"), nb::arg("step"))
         .def("compile", [types](const Graph& graph, const nb::args& outputs) {
             return compile(graph, outputs, types);
         }, "Compile one or more output nodes into a reusable plan.");
+    nb::class_<PyPipelineStep>(m, "PipelineStep", nb::is_final(), nb::type_slots(gc_slots<PyPipelineStep>));
+    m.def("pipeline_step_box", &make_box_step, nb::arg("radius") = 1.0, nb::arg("mode") = "nearest");
+    m.def("pipeline_step_iir_gaussian", &make_iir_gaussian_step, nb::arg("sigma") = 1.0, nb::arg("mode") = "nearest");
+    m.def("pipeline_step_remap", &make_remap_step, nb::arg("map_y"), nb::arg("map_x"),
+          nb::arg("order") = 1, nb::arg("mode") = "nearest", nb::arg("cval") = 0.0);
+    m.def("pipeline_step_parabolic", &make_parabolic_step, nb::arg("scale") = 1.0, nb::arg("lower") = true);
+    m.def("pipeline_step_integral", &make_integral_step);
+    m.def("pipeline_step_binary", &make_binary_step, nb::arg("other"), nb::arg("op") = "sub");
+    m.def("run_image_chain", &run_image_chain_py, nb::arg("image"), nb::arg("steps"),
+          "Run a sequence of PipelineStep or dict transform descriptors through a fused ImageEngine.");
 }

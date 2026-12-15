@@ -914,5 +914,8 @@ void bind_api_color(nb::module_& m) {
     for (const char* name : {"xyz_tristimulus_values","separate_stains","combine_stains","rgb2hed","hed2rgb",
                              "convert_colorspace","deltaE_cie76","deltaE_ciede94","deltaE_ciede2000","deltaE_cmc"})
         names.append(name);
+    bind_exposed_color(sub, names);
+    bind_color_isp(sub, names);
     sub.attr("__all__") = names;
+    slimcv::bind_api::register_color_comp_photo_ext(sub);
 }

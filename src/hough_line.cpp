@@ -1,5 +1,6 @@
 #include "slimcv/hough_line.hpp"
 #include "slimcv/runtime.hpp"
+#include "execution.hpp"
 
 #include <algorithm>
 #include <array>
@@ -111,48 +112,70 @@ void extract_nonzeros(const std::uint8_t* image, std::size_t height, std::size_t
     }
 }
 
-void hough_line_sparse(const std::vector<NonzeroRow>& rows, const double* columns, int offset,
+void hough_line_sparse(const std::vector<NonzeroRow>& rows, const double* columns,
+                       std::size_t column_count, int offset,
                        const double* HOUGH_LINE_RESTRICT cosines,
                        const double* HOUGH_LINE_RESTRICT sines, std::size_t angles,
                        std::uint64_t* HOUGH_LINE_RESTRICT accumulator,
                        std::size_t accumulator_count, bool use_simd) {
     std::fill_n(accumulator, accumulator_count, std::uint64_t{0});
+    const int workers = angles >= 8
+        ? detail::active_workers(column_count * angles)
+        : 1;
+    const auto run_angles = [&](std::size_t angle_begin, std::size_t angle_end) {
 #if SLIMCV_HL_SSE2
-    const __m128d sign_mask = _mm_set1_pd(-0.0);
-    const __m128d half_v = _mm_set1_pd(0.5);
-    const __m128i offset_v = _mm_set1_epi32(offset);
+        const __m128d sign_mask = _mm_set1_pd(-0.0);
+        const __m128d half_v = _mm_set1_pd(0.5);
+        const __m128i offset_v = _mm_set1_epi32(offset);
 #else
-    (void)use_simd;
+        (void)use_simd;
 #endif
-    for (const auto& entry : rows) {
-        const double drow = entry.row;
-        for (std::size_t i = 0; i < entry.count; ++i) {
-            const double dcol = *columns++;
-            std::size_t angle = 0;
+        const double* col_ptr = columns;
+        for (const auto& entry : rows) {
+            const double drow = entry.row;
+            for (std::size_t i = 0; i < entry.count; ++i) {
+                const double dcol = *col_ptr++;
+                std::size_t angle = angle_begin;
 #if SLIMCV_HL_SSE2
-            if (use_simd && angles >= 2) {
-                const __m128d col_v = _mm_set1_pd(dcol);
-                const __m128d row_v = _mm_set1_pd(drow);
-                for (; angle + 1 < angles; angle += 2) {
-                    const __m128d proj = _mm_add_pd(
-                        _mm_mul_pd(_mm_loadu_pd(cosines + angle), col_v),
-                        _mm_mul_pd(_mm_loadu_pd(sines + angle), row_v));
-                    std::size_t d0 = 0;
-                    std::size_t d1 = 0;
-                    distance_two(proj, offset_v, sign_mask, half_v, d0, d1);
-                    ++accumulator[d0 * angles + angle];
-                    ++accumulator[d1 * angles + angle + 1];
+                if (use_simd && angle_end - angle_begin >= 2) {
+                    const __m128d col_v = _mm_set1_pd(dcol);
+                    const __m128d row_v = _mm_set1_pd(drow);
+                    for (; angle + 1 < angle_end; angle += 2) {
+                        const __m128d proj = _mm_add_pd(
+                            _mm_mul_pd(_mm_loadu_pd(cosines + angle), col_v),
+                            _mm_mul_pd(_mm_loadu_pd(sines + angle), row_v));
+                        std::size_t d0 = 0;
+                        std::size_t d1 = 0;
+                        distance_two(proj, offset_v, sign_mask, half_v, d0, d1);
+                        ++accumulator[d0 * angles + angle];
+                        ++accumulator[d1 * angles + angle + 1];
+                    }
+                }
+#endif
+                for (; angle < angle_end; ++angle) {
+                    // The pinned rounding helper separately adjusts by half before truncating.
+                    const double projection = cosines[angle] * dcol + sines[angle] * drow;
+                    const double adjusted = projection > 0.0 ? projection + 0.5 : projection - 0.5;
+                    const auto distance = std::size_t(offset + static_cast<std::int64_t>(adjusted));
+                    ++accumulator[distance * angles + angle];
                 }
             }
-#endif
-            for (; angle < angles; ++angle) {
-                // The pinned rounding helper separately adjusts by half before truncating.
-                const double projection = cosines[angle] * dcol + sines[angle] * drow;
-                const double adjusted = projection > 0.0 ? projection + 0.5 : projection - 0.5;
-                const auto distance = std::size_t(offset + static_cast<std::int64_t>(adjusted));
-                ++accumulator[distance * angles + angle];
-            }
         }
+    };
+    if (workers <= 1) {
+        run_angles(0, angles);
+    } else {
+        const std::size_t pairs = angles / 2;
+        detail::partition(pairs > 0 ? pairs : angles, workers,
+            [&](std::size_t begin, std::size_t end, std::size_t) {
+                if (pairs > 0) {
+                    const std::size_t a_begin = begin * 2;
+                    const std::size_t a_end = (end == pairs) ? angles : end * 2;
+                    run_angles(a_begin, a_end);
+                } else {
+                    run_angles(begin, end);
+                }
+            });
     }
 }
 
@@ -283,7 +306,8 @@ void vote_angle(const std::vector<NonzeroRow>& rows, const double* columns,
     }
 }
 
-void hough_line_dense(const std::vector<NonzeroRow>& rows, const double* columns, int offset,
+void hough_line_dense(const std::vector<NonzeroRow>& rows, const double* columns,
+                      std::size_t column_count, int offset,
                       const double* cosines, const double* sines, std::size_t angles,
                       std::uint64_t* accumulator, bool use_simd) {
     const auto num_distances = std::size_t(2 * offset + 1);
@@ -298,55 +322,66 @@ void hough_line_dense(const std::vector<NonzeroRow>& rows, const double* columns
     // Only the active angle needs these extra histograms.
     const std::size_t extra_columns = use_avx2 ? 8 : use_simd ? 1 : 0;
     const auto tile_columns = std::min(angles, tile_size);
-    std::vector<std::uint32_t> bins(num_distances * (tile_columns + extra_columns));
-    auto* extra = bins.data() + tile_columns * num_distances;
-    for (std::size_t first = 0; first < angles; first += tile_columns) {
-        const auto block = std::min(tile_columns, angles - first);
-        for (std::size_t local = 0; local < block; ++local) {
-            const auto angle = first + local;
-            auto* votes = bins.data() + local * num_distances;
+    const auto num_tiles = (angles + tile_columns - 1) / tile_columns;
+    const int workers = num_tiles > 1
+        ? detail::active_workers(column_count * angles)
+        : 1;
+
+    detail::partition(num_tiles, workers, [&](std::size_t tile_begin, std::size_t tile_end, std::size_t) {
+        std::vector<std::uint32_t> bins(num_distances * (tile_columns + extra_columns));
+        auto* extra = bins.data() + tile_columns * num_distances;
+        for (std::size_t tile = tile_begin; tile < tile_end; ++tile) {
+            const std::size_t first = tile * tile_columns;
+            const auto block = std::min(tile_columns, angles - first);
+            for (std::size_t local = 0; local < block; ++local) {
+                const auto angle = first + local;
+                auto* votes = bins.data() + local * num_distances;
 #if SLIMCV_HL_AVX2
-            if (use_avx2) {
-                const double cosine = cosines[angle];
-                const double sine = sines[angle];
-                if (cosine >= 0.0 && sine >= 0.0) {
-                    vote_angle_avx2<false>(rows, columns, cosine, sine, offset, 0.5, extra);
-                } else if (cosine <= 0.0 && sine <= 0.0) {
-                    vote_angle_avx2<false>(rows, columns, cosine, sine, offset, -0.5, extra);
-                } else {
-                    vote_angle_avx2<true>(rows, columns, cosine, sine, offset, 0.5, extra);
-                }
-                merge_vote_banks(votes, extra, num_distances);
-            } else
+                if (use_avx2) {
+                    const double cosine = cosines[angle];
+                    const double sine = sines[angle];
+                    if (cosine >= 0.0 && sine >= 0.0) {
+                        vote_angle_avx2<false>(rows, columns, cosine, sine, offset, 0.5, extra);
+                    } else if (cosine <= 0.0 && sine <= 0.0) {
+                        vote_angle_avx2<false>(rows, columns, cosine, sine, offset, -0.5, extra);
+                    } else {
+                        vote_angle_avx2<true>(rows, columns, cosine, sine, offset, 0.5, extra);
+                    }
+                    merge_vote_banks(votes, extra, num_distances);
+                } else
 #endif
-            {
-                vote_angle(rows, columns, cosines[angle], sines[angle], offset, use_simd, votes, extra);
-                if (use_simd) {
-                    for (std::size_t distance = 0; distance < num_distances; ++distance)
-                        votes[distance] += extra[distance];
+                {
+                    vote_angle(rows, columns, cosines[angle], sines[angle], offset, use_simd, votes, extra);
+                    if (use_simd) {
+                        for (std::size_t distance = 0; distance < num_distances; ++distance)
+                            votes[distance] += extra[distance];
+                    }
                 }
+                std::fill_n(extra, extra_columns * num_distances, std::uint32_t{0});
             }
-            std::fill_n(extra, extra_columns * num_distances, std::uint32_t{0});
+            // Store adjacent public angle columns together.
+            for (std::size_t distance = 0; distance < num_distances; ++distance) {
+                auto* output = accumulator + distance * angles + first;
+                for (std::size_t local = 0; local < block; ++local)
+                    output[local] = bins[local * num_distances + distance];
+            }
+            if (!use_avx2 && tile + 1 < tile_end)
+                std::fill_n(bins.data(), block * num_distances, std::uint32_t{0});
         }
-        // Store adjacent public angle columns together.
-        for (std::size_t distance = 0; distance < num_distances; ++distance) {
-            auto* output = accumulator + distance * angles + first;
-            for (std::size_t local = 0; local < block; ++local)
-                output[local] = bins[local * num_distances + distance];
-        }
-        if (!use_avx2)
-            std::fill_n(bins.data(), block * num_distances, std::uint32_t{0});
-    }
+    });
 }
 
 }  // namespace
 
 int hough_line_offset(std::size_t height, std::size_t width, std::size_t angles) {
-    if (height == 0 || width == 0 || height > 4096 || width > 4096 ||
-        angles == 0 || angles > 1024 || height * width > 1048576 ||
-        height * width > 134217728 / angles)
+    if (height == 0 || width == 0 || height > 4096 || width > 4096 || angles == 0 ||
+        height > std::numeric_limits<std::size_t>::max() / width)
         throw std::invalid_argument("hough_line shape is outside the bounded domain");
-    return static_cast<int>(std::ceil(std::sqrt(double(height * height + width * width))));
+    const int offset = static_cast<int>(std::ceil(std::sqrt(double(height * height + width * width))));
+    const std::size_t num_distances = std::size_t(2 * offset + 1);
+    if (angles > std::numeric_limits<std::size_t>::max() / num_distances)
+        throw std::invalid_argument("hough_line shape is outside the bounded domain");
+    return offset;
 }
 
 void hough_line_into(const std::uint8_t* image, std::size_t image_count,
@@ -381,10 +416,10 @@ void hough_line_into(const std::uint8_t* image, std::size_t image_count,
     const bool use_simd = simd_allowed();
     const auto num_distances = std::size_t(2 * offset + 1);
     if (columns.size() < 2 * num_distances) {
-        hough_line_sparse(rows, columns.data(), offset, cosines, sines, angles,
+        hough_line_sparse(rows, columns.data(), columns.size(), offset, cosines, sines, angles,
                           accumulator, accumulator_count, use_simd);
     } else {
-        hough_line_dense(rows, columns.data(), offset, cosines, sines, angles,
+        hough_line_dense(rows, columns.data(), columns.size(), offset, cosines, sines, angles,
                          accumulator, use_simd);
     }
 }

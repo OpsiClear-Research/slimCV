@@ -1,0 +1,73 @@
+#version 450
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf { uint src_words[]; };
+layout(std430, binding = 1) writeonly buffer DstBuf { uint dst_words[]; };
+layout(std430, binding = 2) buffer FlagBuf { uint nan_flag; };
+
+layout(push_constant) uniform TransformParams {
+    uint pixels;
+    uint src_type;   // 0: u8, 1: f32, 3: bool
+    uint dst_type;   // 0: u8, 1: f32, 3: bool
+    uint pack_mask;
+    uint op_code;    // 0: cast_f32, 1: scale, 2: add, 3: clamp, 4: invert, 5: greater
+    float param;
+} pc;
+
+shared uint s_bits[256];
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint lid = gl_LocalInvocationID.x;
+    precise float x = 0.0;
+    bool valid = i < pc.pixels;
+
+    if (valid) {
+        if (pc.src_type == 0u || pc.src_type == 3u) {
+            uint word = src_words[i >> 2u];
+            uint b = (word >> ((i & 3u) * 8u)) & 0xffu;
+            x = (pc.src_type == 3u) ? float(b != 0u ? 1u : 0u) : float(b);
+        } else {
+            x = uintBitsToFloat(src_words[i]);
+        }
+
+        if (pc.op_code == 1u) {
+            x = x * pc.param;
+        } else if (pc.op_code == 2u) {
+            x = x + pc.param;
+        } else if (pc.op_code == 3u) {
+            x = clamp(x, 0.0, 1.0);
+        } else if (pc.op_code == 4u) {
+            if (pc.src_type == 0u) x = 255.0 - x;
+            else if (pc.src_type == 3u) x = (x == 0.0) ? 1.0 : 0.0;
+            else x = 1.0 - x;
+        } else if (pc.op_code == 5u) {
+            x = (x > pc.param) ? 1.0 : 0.0;
+        }
+    }
+
+    if (pc.dst_type == 3u && pc.pack_mask != 0u) {
+        // Workgroup-level bit packing decoupled from hardware subgroup/warp width.
+        s_bits[lid] = (valid && x != 0.0) ? (1u << (lid & 31u)) : 0u;
+        barrier();
+        if (lid < 8u) {
+            uint base = lid * 32u;
+            uint w = 0u;
+            for (uint k = 0u; k < 32u; ++k) {
+                w |= s_bits[base + k];
+            }
+            dst_words[gl_WorkGroupID.x * 8u + lid] = w;
+        }
+        return;
+    }
+
+    if (valid) {
+        if (pc.dst_type == 1u) {
+            if (isnan(x)) atomicOr(nan_flag, 1u);
+            dst_words[i] = floatBitsToUint(x);
+        } else {
+            dst_words[i] = uint(x);
+        }
+    }
+}

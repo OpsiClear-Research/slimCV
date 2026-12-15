@@ -353,7 +353,7 @@ template<class Input,class Output> void separable_axes(const Input* input,Output
 
 template<class Output> bool separable_sample(double value) {
     const auto magnitude=std::abs(value);
-    const auto maximum=std::is_same_v<Output,float> ? 65536. : 16.;
+    const auto maximum=std::is_same_v<Output,float> ? 65536. : 1e12;
     if(!(magnitude<=maximum))return false;
     if(magnitude==0)return true;
     // Widened half subnormals can expose different signed cancellation.

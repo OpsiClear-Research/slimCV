@@ -7,14 +7,20 @@ import { initSlimCV } from '../dist/index.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
 const apiJsonPath = path.join(repoRoot, 'spec', 'api.json');
+const extJsonPath = path.join(repoRoot, 'spec', 'extensions.json');
 const apiSpec = JSON.parse(fs.readFileSync(apiJsonPath, 'utf8'));
+const extSpec = JSON.parse(fs.readFileSync(extJsonPath, 'utf8'));
 
 const sdk = await initSlimCV();
 const missing = [];
 const kindMismatch = [];
 
 try {
-  for (const entry of apiSpec.entries) {
+  const allEntries = [
+    ...apiSpec.entries,
+    ...extSpec.entries.filter((e) => e.wasm_supported === true),
+  ];
+  for (const entry of allEntries) {
     const dotted = entry.api;
     const parts = dotted.split('.');
     let cur = sdk;
@@ -42,7 +48,7 @@ try {
     }
   }
 
-  console.log(`VERIFIED ${apiSpec.entries.length - missing.length}/${apiSpec.entries.length} APIs (missing=${missing.length}, kind_mismatch=${kindMismatch.length})`);
+  console.log(`VERIFIED ${allEntries.length - missing.length}/${allEntries.length} APIs (missing=${missing.length}, kind_mismatch=${kindMismatch.length})`);
   if (missing.length > 0) {
     console.error('MISSING_APIS:', missing);
   }

@@ -4,6 +4,7 @@ from typing import Any, Callable, Iterable, Literal
 import numpy
 
 from slimcv._core import (
+    calib3d as calib3d,
     color as color,
     data as data,
     draw as draw,
@@ -13,14 +14,19 @@ from slimcv._core import (
     future as future,
     graph as graph,
     io as io,
+    linalg as linalg,
     measure as measure,
     metrics as metrics,
     morphology as morphology,
+    optimize as optimize,
     registration as registration,
     restoration as restoration,
     segmentation as segmentation,
+    spatial as spatial,
+    tracking as tracking,
     transform as transform,
-    util as util
+    util as util,
+    vision3d as vision3d
 )
 
 
@@ -84,7 +90,24 @@ class Pipeline:
     def clamp(self, x: Node) -> Node: ...
     def greater(self, x: Node, threshold: float) -> Node: ...
     def invert(self, x: Node) -> Node: ...
+    def box_filter(self, x: Node, radius: float = 1.0, mode: str = 'nearest') -> Node: ...
+    def iir_gaussian(self, x: Node, sigma: float = 1.0, mode: str = 'nearest') -> Node: ...
+    def remap(self, x: Node, map_y: object, map_x: object, order: int = 1, mode: str = 'nearest', cval: float = 0.0) -> Node: ...
+    def parabolic_envelope(self, x: Node, scale: float = 1.0, lower: bool = True) -> Node: ...
+    def integral(self, x: Node) -> Node: ...
+    def binary_pointwise(self, x: Node, other: object, op: str = 'sub') -> Node: ...
+    def step(self, x: Node, step: PipelineStep) -> Node: ...
     def compile(self, output: Node, /, *other_outputs: Node) -> Plan: ...
+
+class PipelineStep: ...
+
+def pipeline_step_box(radius: float = 1.0, mode: str = 'nearest') -> PipelineStep: ...
+def pipeline_step_iir_gaussian(sigma: float = 1.0, mode: str = 'nearest') -> PipelineStep: ...
+def pipeline_step_remap(map_y: object, map_x: object, order: int = 1, mode: str = 'nearest', cval: float = 0.0) -> PipelineStep: ...
+def pipeline_step_parabolic(scale: float = 1.0, lower: bool = True) -> PipelineStep: ...
+def pipeline_step_integral() -> PipelineStep: ...
+def pipeline_step_binary(other: object, op: str = 'sub') -> PipelineStep: ...
+def run_image_chain(image: numpy.ndarray, steps: Any) -> Any: ...
 
 def gabor_kernel_accurate(*args, **kwargs) -> Any:
     """
@@ -1571,7 +1594,7 @@ def resize_local_mean_bounded(*args, **kwargs) -> Any:
 
 def restoration_nl_means(*args, **kwargs) -> Any:
     """
-    restoration_nl_means(image: numpy.ndarray, rank: int, patch: int, distance: int, h: float, sigma: float) -> object
+    restoration_nl_means(image: numpy.ndarray, rank: int, patch: int, distance: int, h: float, sigma: float, preserve_range: bool) -> object
     """
 
 def restoration_estimate_sigma(*args, **kwargs) -> Any:
@@ -1581,7 +1604,7 @@ def restoration_estimate_sigma(*args, **kwargs) -> Any:
 
 def restoration_wavelet(*args, **kwargs) -> Any:
     """
-    restoration_wavelet(image: numpy.ndarray, rank: int, length: int, levels: int, sigma: float, automatic: bool, soft: bool, bayes: bool) -> object
+    restoration_wavelet(image: numpy.ndarray, rank: int, length: int, levels: int, sigma: float, automatic: bool, soft: bool, bayes: bool, rescale_sigma: bool) -> object
     """
 
 def restoration_inpaint(*args, **kwargs) -> Any:

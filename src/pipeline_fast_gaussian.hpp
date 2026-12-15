@@ -1,6 +1,9 @@
 #pragma once
 
 #include "image_gaussian.hpp"
+#ifdef __wasm_simd128__
+#include "wasm_image_gaussian.hpp"
+#endif
 #include <algorithm>
 #include <cstddef>
 #include <new>
@@ -50,8 +53,9 @@ struct FastGaussian {
         }
     }
 
-    template<class Pass>
-    void filter(const float* src, float* dst, size_t h, size_t first, size_t last, Pass pass) const {
+    template<class VerticalPass, class HorizontalPass>
+    void filter_vh(const float* src, float* dst, size_t h, size_t first, size_t last,
+                   VerticalPass vertical_pass, HorizontalPass horizontal_pass) const {
         const auto span = columns(width,radius);
         for (size_t x = 0; x < width; x += span) {
             const auto n = std::min(width-x,span);
@@ -69,7 +73,7 @@ struct FastGaussian {
                 }
                 for (size_t j = 0; j < count; ++j) {
                     const auto* window = rows+j+radius;
-                    pass([&](Index k) { return window[k]; }, start, right-left);
+                    vertical_pass(window, start, right-left);
                     if (border == Border::nearest) {
                         std::fill_n(padded,lo,start[0]);
                         std::fill_n(end,hi,end[-1]);
@@ -81,18 +85,43 @@ struct FastGaussian {
                         }
                     }
                     const auto* center = padded+radius;
-                    pass([&](Index k) { return center+k; }, dst+(y+j-first)*width+x, n);
+                    horizontal_pass(center, dst+(y+j-first)*width+x, n);
                 }
             }
         }
     }
 
+    template<class Pass>
+    void filter(const float* src, float* dst, size_t h, size_t first, size_t last, Pass pass) const {
+        filter_vh(src, dst, h, first, last,
+                  [&](const float* const* window, float* out, size_t n) {
+                      pass([&](Index k) { return window[k]; }, out, n);
+                  },
+                  [&](const float* center, float* out, size_t n) {
+                      pass([&](Index k) { return center + k; }, out, n);
+                  });
+    }
+
 #ifdef SLIMCV_AVX2
     void avx2(const float*, float*, size_t h, size_t first, size_t last) const;
+#endif
+#ifdef __wasm_simd128__
+    void wasm128(const float* src, float* dst, size_t h, size_t first, size_t last) const {
+        filter_vh(src, dst, h, first, last,
+                  [&](const float* const* window, float* out, size_t n) {
+                      slimcv::detail::wasm_gaussian::fast_vertical(window, kernel, radius, out, n);
+                  },
+                  [&](const float* center, float* out, size_t n) {
+                      slimcv::detail::wasm_gaussian::fast_horizontal(center, kernel, radius, out, n);
+                  });
+    }
 #endif
     void run(const float* src, float* dst, size_t h, size_t first, size_t last) const {
 #ifdef SLIMCV_AVX2
         if (width >= 8 && has_avx2()) return avx2(src,dst,h,first,last);
+#endif
+#ifdef __wasm_simd128__
+        if (width >= 4 && slimcv::detail::simd_enabled_by_environment()) return wasm128(src,dst,h,first,last);
 #endif
         filter(src,dst,h,first,last,[&](auto at, float* out, size_t n) { scalar(at,out,n); });
     }

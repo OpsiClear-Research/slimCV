@@ -607,5 +607,11 @@ void bind_api_registration(nb::module_& m) {
         },
         "reference_image"_a, "moving_image"_a, nb::kw_only(), "attachment"_a = 15, "tightness"_a = 0.3,
         "num_warp"_a = 5, "num_iter"_a = 10, "tol"_a = 1e-4, "prefilter"_a = false, "dtype"_a = single);
-    sub.attr("__all__") = nb::make_tuple("phase_cross_correlation", "optical_flow_ilk", "optical_flow_tvl1");
+    nb::list names;
+    for (const char* name : {"phase_cross_correlation", "optical_flow_ilk", "optical_flow_tvl1"})
+        names.append(name);
+    bind_optical_flow_registration(sub, names);
+    bind_ecc_registration(sub, names);
+    bind_nonrigid_registration(sub, names);
+    sub.attr("__all__") = nb::tuple(names);
 }

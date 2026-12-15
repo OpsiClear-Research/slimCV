@@ -1,4 +1,4 @@
-#include "wasm_ndarray.hpp"
+#include "wasm_io_gray.hpp"
 #include "slimcv/contrast.hpp"
 #include "slimcv/data_checkerboard.hpp"
 #include "slimcv/data_loaders_a.hpp"
@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace slimcv::wasm::io_data_future {
@@ -673,43 +674,57 @@ WasmArray io_read_features(std::uintptr_t ptr, std::size_t len, bool is_surf) {
     return out;
 }
 
+WasmArray decoded_gray_f64(const void* data, WasmDType dtype,
+                           std::vector<std::size_t> spatial_shape, std::size_t channels) {
+    WasmArray out(WasmDType::Float64, std::move(spatial_shape));
+    const std::size_t count = out.numel();
+    if (!count) return out;
+    auto* dst = out.mut_ptr<double>();
+
+    // Composite over white in the same pass as luminance conversion. Both
+    // color and opacity use the full sample range, not the observed maximum.
+    const auto convert = [&]<class T>(const T* src) {
+        if constexpr (std::is_same_v<T, std::uint8_t> || std::is_same_v<T, double>) {
+            if (channels == 3) {
+                slimcv::rgb2gray_into(src, dst, 1, count);
+                return;
+            }
+        }
+        const auto sample = [](T value) -> double {
+            if constexpr (std::is_floating_point_v<T>) return value;
+            const double scaled = value * (1.0 / std::numeric_limits<T>::max());
+            return std::is_signed_v<T> ? std::max(-1.0, scaled) : scaled;
+        };
+        for (std::size_t i = 0; i < count; ++i, src += channels) {
+            const double gray = channels == 2 ? sample(src[0])
+                : 0.2125 * sample(src[0]) + 0.7154 * sample(src[1]) + 0.0721 * sample(src[2]);
+            if (channels == 3) {
+                dst[i] = gray;
+            } else {
+                const double alpha = sample(src[channels - 1]);
+                dst[i] = (1.0 - alpha) + alpha * gray;
+            }
+        }
+    };
+    switch (dtype) {
+        case WasmDType::UInt8: convert(static_cast<const std::uint8_t*>(data)); break;
+        case WasmDType::UInt16: convert(static_cast<const std::uint16_t*>(data)); break;
+        case WasmDType::Int16: convert(static_cast<const std::int16_t*>(data)); break;
+        case WasmDType::Float32: convert(static_cast<const float*>(data)); break;
+        case WasmDType::Float64: convert(static_cast<const double*>(data)); break;
+        default: throw std::invalid_argument("Unsupported decoded image dtype");
+    }
+    return out;
+}
+
 WasmArray io_rgb2gray_f64(std::uintptr_t ptr, int dtype_code, const std::vector<double>& shape_js) {
     auto view = WasmInputView::from_wasm_heap(ptr, dtype_code, shape_js);
-    if (view.shape.size() != 3 || (view.shape[2] != 3 && view.shape[2] != 4)) {
-        throw std::invalid_argument("io_rgb2gray_f64 expects (H, W, 3) or (H, W, 4)");
+    if (view.shape.size() != 3 || view.shape[2] < 2 || view.shape[2] > 4) {
+        throw std::invalid_argument("io_rgb2gray_f64 expects a GA, RGB, or RGBA image");
     }
-    const std::size_t h = view.shape[0];
-    const std::size_t w = view.shape[1];
-    const std::size_t ch = view.shape[2];
-    WasmArray out(WasmDType::Float64, {h, w});
-    if (view.n == 0) {
-        return out;
-    }
-    if (ch == 3 && view.dtype == WasmDType::UInt8) {
-        slimcv::rgb2gray_into(view.as_typed<std::uint8_t>(), out.mut_ptr<double>(), h, w);
-        return out;
-    }
-    if (ch == 3 && view.dtype == WasmDType::Float64) {
-        slimcv::rgb2gray_into(view.as_typed<double>(), out.mut_ptr<double>(), h, w);
-        return out;
-    }
-    std::vector<double> rgb(h * w * 3);
-    auto f64 = view_as_const<double>(view);
-    const double norm = (view.dtype == WasmDType::UInt8) ? (1.0 / 255.0) : 1.0;
-    if (ch == 3) {
-        for (std::size_t i = 0; i < h * w * 3; ++i) {
-            rgb[i] = f64[i] * norm;
-        }
-    } else {
-        for (std::size_t i = 0; i < h * w; ++i) {
-            const double a = f64[4 * i + 3] * norm;
-            rgb[3 * i] = f64[4 * i] * norm * a + (1.0 - a);
-            rgb[3 * i + 1] = f64[4 * i + 1] * norm * a + (1.0 - a);
-            rgb[3 * i + 2] = f64[4 * i + 2] * norm * a + (1.0 - a);
-        }
-    }
-    slimcv::rgb2gray_into(rgb.data(), out.mut_ptr<double>(), h, w);
-    return out;
+    const auto channels = view.shape.back();
+    view.shape.pop_back();
+    return decoded_gray_f64(view.ptr, view.dtype, std::move(view.shape), channels);
 }
 
 // =========================================================================

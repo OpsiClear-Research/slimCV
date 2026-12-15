@@ -1,4 +1,5 @@
 #include "bind_api_transform.hpp"
+#include "execution.hpp"
 #include <iterator>
 
 namespace transform_api {
@@ -173,25 +174,54 @@ template <class T> array area_axis(array a, int axis, Py_ssize_t size, bool grid
     for (size_t i = axis + 1; i < shape.size(); ++i)
         inner *= shape[i];
     auto outer = out.size() / inner / size;
+    std::vector<double> lo_vec(static_cast<size_t>(size)), hi_vec(static_cast<size_t>(size));
+    std::vector<Py_ssize_t> first_vec(static_cast<size_t>(size));
     Py_ssize_t first = 0;
     for (Py_ssize_t dest = 0; dest < size; ++dest) {
         double lo = boundary(dest, size, old, grid), hi = boundary(dest + 1, size, old, grid);
         while (first + 1 < old && boundary(first + 1, old, old, grid) <= lo)
             ++first;
-        for (Py_ssize_t k = 0; k < outer; ++k) {
-            auto target = out.mutable_data() + (k * size + dest) * inner;
-            std::fill_n(target, inner, T(0));
-            for (auto j = first; j < old; ++j) {
-                double left = boundary(j, old, old, grid);
-                if (left >= hi)
-                    break;
-                double right = boundary(j + 1, old, old, grid);
-                T weight = T((std::min(right, hi) - std::max(left, lo)) / (hi - lo));
-                auto pixels = src.data() + (k * old + j) * inner;
-                for (Py_ssize_t u = 0; u < inner; ++u)
-                    target[u] += weight * pixels[u];
-            }
+        lo_vec[size_t(dest)] = lo;
+        hi_vec[size_t(dest)] = hi;
+        first_vec[size_t(dest)] = first;
+    }
+    const T* src_ptr = src.data();
+    T* out_ptr = out.mutable_data();
+    const auto compute_row = [&](Py_ssize_t k, Py_ssize_t dest) {
+        const double lo = lo_vec[size_t(dest)], hi = hi_vec[size_t(dest)];
+        const Py_ssize_t j0 = first_vec[size_t(dest)];
+        auto* target = out_ptr + (k * size + dest) * inner;
+        std::fill_n(target, inner, T(0));
+        for (auto j = j0; j < old; ++j) {
+            double left = boundary(j, old, old, grid);
+            if (left >= hi)
+                break;
+            double right = boundary(j + 1, old, old, grid);
+            T weight = T((std::min(right, hi) - std::max(left, lo)) / (hi - lo));
+            const auto* pixels = src_ptr + (k * old + j) * inner;
+            for (Py_ssize_t u = 0; u < inner; ++u)
+                target[u] += weight * pixels[u];
         }
+    };
+    const auto work = std::size_t(out.size()) * std::max<std::size_t>(1, std::size_t(old) / std::size_t(size));
+    const int workers = slimcv::detail::active_workers(work);
+    nb::gil_scoped_release release;
+    if (workers <= 1) {
+        for (Py_ssize_t dest = 0; dest < size; ++dest)
+            for (Py_ssize_t k = 0; k < outer; ++k)
+                compute_row(k, dest);
+    } else if (outer >= 4 * workers) {
+        slimcv::detail::partition(std::size_t(outer), workers, [&](std::size_t k_begin, std::size_t k_end, std::size_t) {
+            for (Py_ssize_t dest = 0; dest < size; ++dest)
+                for (auto k = Py_ssize_t(k_begin); k < Py_ssize_t(k_end); ++k)
+                    compute_row(k, dest);
+        });
+    } else {
+        const std::size_t total_rows = std::size_t(outer) * std::size_t(size);
+        slimcv::detail::partition(total_rows, workers, [&](std::size_t begin, std::size_t end, std::size_t) {
+            for (std::size_t row = begin; row < end; ++row)
+                compute_row(Py_ssize_t(row / std::size_t(size)), Py_ssize_t(row % std::size_t(size)));
+        });
     }
     return out;
 }

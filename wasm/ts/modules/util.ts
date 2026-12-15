@@ -802,8 +802,102 @@ export function createUtilModule(mod: SlimCVWasmModule) {
     );
   }
 
+  function alpha_composite(dst: ArrayLikeInput, src: ArrayLikeInput): NDArray {
+    const d = asNDArray(dst);
+    const s = asNDArray(src);
+    try {
+      return withInputBuffer(mod, d, (dp, ddt, dsh) =>
+        withInputBuffer(mod, s, (sp, sdt, ssh) => {
+          const out = mod.exposed_alpha_composite(dp, ddt, dsh, sp, sdt, ssh);
+          try {
+            return readOutputArray(mod, out);
+          } finally {
+            out.delete?.();
+          }
+        }),
+      );
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  const DIHEDRAL_MAP: Record<string, number> = {
+    identity: 1,
+    flip_h: 2,
+    rotate_180: 3,
+    flip_v: 4,
+    transpose: 5,
+    rotate_90_cw: 6,
+    transverse: 7,
+    rotate_270_cw: 8,
+  };
+
+  function orient_2d(image: ArrayLikeInput, op: number | string): NDArray {
+    const code = typeof op === 'number' ? op : DIHEDRAL_MAP[op];
+    if (code === undefined) {
+      throw new Error(`Unsupported orient_2d op: ${String(op)}`);
+    }
+    const arr = asNDArray(image);
+    try {
+      return withInputBuffer(mod, arr, (ptr, dt, sh) => {
+        const out = mod.exposed_orient_2d(ptr, dt, sh, code);
+        try {
+          return readOutputArray(mod, out);
+        } finally {
+          out.delete?.();
+        }
+      });
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
+  function band_stats(
+    image: ArrayLikeInput,
+    mask: ArrayLikeInput | null = null,
+    options: { channel_axis?: number | null } = {},
+  ) {
+    const arr = asNDArray(image);
+    const hasCA = options.channel_axis !== undefined ? options.channel_axis !== null : arr.shape.length >= 3;
+    const ca = options.channel_axis ?? -1;
+    try {
+      const mat = withInputBuffer(mod, arr, (ip, idt, ish) => {
+        const run = (mp: number, mdt: number, msh: any) => {
+          const out = mod.exposed_band_stats(ip, idt, ish, mp, mdt, msh, hasCA, ca);
+          try {
+            return readOutputArray(mod, out);
+          } finally {
+            out.delete?.();
+          }
+        };
+        if (mask === null) {
+          return withPooledVecDouble(mod, [], (empty) => run(0, 0, empty));
+        }
+        return withInputBuffer(mod, asNDArray(mask), (mp, mdt, msh) => run(mp, mdt, msh));
+      });
+      const ch = mat.shape[0];
+      const d = mat.data as Float64Array;
+      const col = (k: number) => Array.from({ length: ch }, (_, c) => d[c * 9 + k]);
+      return {
+        count: col(0),
+        min: col(1),
+        max: col(2),
+        sum: col(3),
+        sum2: col(4),
+        mean: col(5),
+        var: col(6),
+        stddev: col(7),
+        rms: col(8),
+      };
+    } catch (err) {
+      throw translateWasmError(mod, err);
+    }
+  }
+
   return {
     FailedEstimationAccessError,
+    alpha_composite,
+    band_stats,
     compare_images,
     crop,
     dtype_limits,
@@ -818,6 +912,7 @@ export function createUtilModule(mod: SlimCVWasmModule) {
     label_points,
     map_array,
     montage,
+    orient_2d,
     random_noise,
     regular_grid,
     regular_seeds,
