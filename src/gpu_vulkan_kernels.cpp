@@ -996,10 +996,19 @@ std::vector<std::uint32_t> emit_parabolic_line_spv(bool use_f64) {
                                 const auto has_hull = b.op(SpvGen::OpLoad, b.t_bool(), {var_hull});
                                 b.if_else_block(has_hull,
                                     [&]() {
+                                        // As in the pipeline shader, line_len > 0. Test at the back edge
+                                        // to avoid a fully masked nested z lookup on divergent lines.
                                         SpvGen::push_inst(b.code, SpvGen::OpStore, {var_idx, b.c_i32(0)});
-                                        b.for_loop(var_q, b.c_i32(0), cond_q_lt_len, step_q, [&]() {
-                                            const auto q = b.op(SpvGen::OpLoad, b.t_i32(), {var_q});
-                                            const auto dq = b.op(SpvGen::OpConvertSToF, fty, {q});
+                                        SpvGen::push_inst(b.code, SpvGen::OpStore, {var_q, b.c_i32(0)});
+                                        const auto qh = b.id(), qb = b.id(), qc = b.id(), qe = b.id();
+                                        SpvGen::push_inst(b.code, SpvGen::OpBranch, {qh});
+                                        SpvGen::push_inst(b.code, SpvGen::OpLabel, {qh});
+                                        const auto q = b.op(SpvGen::OpLoad, b.t_i32(), {var_q});
+                                        SpvGen::push_inst(b.code, SpvGen::OpLoopMerge, {qe, qc, 0});
+                                        SpvGen::push_inst(b.code, SpvGen::OpBranch, {qb});
+                                        SpvGen::push_inst(b.code, SpvGen::OpLabel, {qb});
+                                        const auto dq = b.op(SpvGen::OpConvertSToF, fty, {q});
+                                        {
                                             const auto lh = b.id(), lb = b.id(), lc = b.id(), le = b.id();
                                             SpvGen::push_inst(b.code, SpvGen::OpBranch, {lh});
                                             SpvGen::push_inst(b.code, SpvGen::OpLabel, {lh});
@@ -1014,14 +1023,20 @@ std::vector<std::uint32_t> emit_parabolic_line_spv(bool use_f64) {
                                             SpvGen::push_inst(b.code, SpvGen::OpStore, {var_idx, b.op(SpvGen::OpIAdd, b.t_i32(), {iv, b.c_i32(1)})});
                                             SpvGen::push_inst(b.code, SpvGen::OpBranch, {lh});
                                             SpvGen::push_inst(b.code, SpvGen::OpLabel, {le});
-
-                                            const auto pv = load_v(b.op(SpvGen::OpLoad, b.t_i32(), {var_idx}));
-                                            const auto diff = b.op(SpvGen::OpFSub, fty, {dq, b.op(SpvGen::OpConvertSToF, fty, {pv})});
-                                            const auto val = b.op(SpvGen::OpFAdd, fty,
-                                                {read_f(pv), b.op(SpvGen::OpFMul, fty,
-                                                    {scale, b.op(SpvGen::OpFMul, fty, {diff, diff})})});
-                                            write_out(q, val);
-                                        });
+                                        }
+                                        const auto pv = load_v(b.op(SpvGen::OpLoad, b.t_i32(), {var_idx}));
+                                        const auto diff = b.op(SpvGen::OpFSub, fty, {dq, b.op(SpvGen::OpConvertSToF, fty, {pv})});
+                                        const auto val = b.op(SpvGen::OpFAdd, fty,
+                                            {read_f(pv), b.op(SpvGen::OpFMul, fty,
+                                                {scale, b.op(SpvGen::OpFMul, fty, {diff, diff})})});
+                                        write_out(q, val);
+                                        SpvGen::push_inst(b.code, SpvGen::OpBranch, {qc});
+                                        SpvGen::push_inst(b.code, SpvGen::OpLabel, {qc});
+                                        const auto next_q = b.op(SpvGen::OpIAdd, b.t_i32(), {q, b.c_i32(1)});
+                                        SpvGen::push_inst(b.code, SpvGen::OpStore, {var_q, next_q});
+                                        const auto more = b.op(SpvGen::OpSLessThan, b.t_bool(), {next_q, line_len});
+                                        SpvGen::push_inst(b.code, SpvGen::OpBranchConditional, {more, qh, qe});
+                                        SpvGen::push_inst(b.code, SpvGen::OpLabel, {qe});
                                     },
                                     [&]() {
                                         b.for_loop(var_q, b.c_i32(0), cond_q_lt_len, step_q, [&]() {

@@ -2658,13 +2658,14 @@ std::vector<std::uint32_t> emit_parabolic_1d_f32_spv(DispatchGrid grid) {
     SpvBuilder::push_inst(b.code, SpvBuilder::OpStore, {var_idx, b.c_i32(0)});
     SpvBuilder::push_inst(b.code, SpvBuilder::OpStore, {var_q, b.c_i32(0)});
     {
+        // line_len > 0. Test at the back edge so a divergent exit cannot
+        // enter the nested z lookup with an empty SIMD execution mask.
         const auto lh = b.id(), lb = b.id(), lc = b.id(), le = b.id();
         SpvBuilder::push_inst(b.code, SpvBuilder::OpBranch, {lh});
         SpvBuilder::push_inst(b.code, SpvBuilder::OpLabel, {lh});
         const auto q = b.op(SpvBuilder::OpLoad, b.t_i32(), {var_q});
-        const auto cond = b.op(SpvBuilder::OpSLessThan, b.t_bool(), {q, line_len});
         SpvBuilder::push_inst(b.code, SpvBuilder::OpLoopMerge, {le, lc, 0});
-        SpvBuilder::push_inst(b.code, SpvBuilder::OpBranchConditional, {cond, lb, le});
+        SpvBuilder::push_inst(b.code, SpvBuilder::OpBranch, {lb});
         SpvBuilder::push_inst(b.code, SpvBuilder::OpLabel, {lb});
         const auto dq = b.op(SpvBuilder::OpConvertSToF, b.t_f64(), {q});
         {
@@ -2691,8 +2692,10 @@ std::vector<std::uint32_t> emit_parabolic_1d_f32_spv(DispatchGrid grid) {
         write_out(q, val);
         SpvBuilder::push_inst(b.code, SpvBuilder::OpBranch, {lc});
         SpvBuilder::push_inst(b.code, SpvBuilder::OpLabel, {lc});
-        SpvBuilder::push_inst(b.code, SpvBuilder::OpStore, {var_q, b.op(SpvBuilder::OpIAdd, b.t_i32(), {q, b.c_i32(1)})});
-        SpvBuilder::push_inst(b.code, SpvBuilder::OpBranch, {lh});
+        const auto next_q = b.op(SpvBuilder::OpIAdd, b.t_i32(), {q, b.c_i32(1)});
+        SpvBuilder::push_inst(b.code, SpvBuilder::OpStore, {var_q, next_q});
+        const auto more = b.op(SpvBuilder::OpSLessThan, b.t_bool(), {next_q, line_len});
+        SpvBuilder::push_inst(b.code, SpvBuilder::OpBranchConditional, {more, lh, le});
         SpvBuilder::push_inst(b.code, SpvBuilder::OpLabel, {le});
     }
     SpvBuilder::push_inst(b.code, SpvBuilder::OpBranch, {l_eval_end});

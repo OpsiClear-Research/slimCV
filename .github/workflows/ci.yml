@@ -125,6 +125,16 @@ jobs:
       EXPECT_VECTOR: neon
     steps: &vector-checks
       - *checkout
+      - name: Check hosted AVX-512 availability before building
+        if: env.EXPECT_VECTOR == 'avx512' && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          for feature in avx2 avx512f avx512bw avx512dq avx512vl; do
+            if ! grep -qw "$feature" /proc/cpuinfo; then
+              echo "::error::Hosted CPU lacks $feature. Re-run this job on a new runner or select a labelled AVX-512 runner."
+              exit 1
+            fi
+          done
       - name: Require native vector execution and check scalar parity
         shell: bash
         run: |
@@ -134,6 +144,7 @@ jobs:
           build/native-release/test_pipeline_vector_native "$EXPECT_VECTOR"
           SLIMCV_DISABLE_SIMD=1 build/native-release/test_pipeline_vector_native scalar
       - name: Time native and scalar execution, requiring the contrast mask ISA
+        id: vector-timing
         shell: bash
         run: |
           out="build/verify-receipts/pipeline-$EXPECT_VECTOR"
@@ -146,7 +157,7 @@ jobs:
           ctest --preset native-release --no-tests=error -R '^(pipeline|image_nd)_native(_scalar)?$' \
             --output-junit "$PWD/build/verify-receipts/pipeline-$EXPECT_VECTOR/gaussian.xml"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && (steps.vector-timing.outcome == 'success' || steps.vector-timing.outcome == 'failure')
         with:
           name: pipeline-${{ env.EXPECT_VECTOR }}
           path: build/verify-receipts/pipeline-${{ env.EXPECT_VECTOR }}

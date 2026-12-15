@@ -79,14 +79,17 @@ std::vector<T> make_pattern(std::size_t n, std::uint32_t seed) {
 }
 
 std::vector<const char*> active_gpu_modes() {
+    const auto requested = get_backend_env();
     std::vector<const char*> modes;
-    {
+    if (requested != "vulkan") {
         ScopedBackendEnv env("cuda");
         if (gpu::should_use_cuda(1, 0)) modes.push_back("cuda");
+        else require(requested != "cuda", "SLIMCV_PIPELINE_BACKEND=cuda requires a working CUDA device");
     }
-    {
+    if (requested != "cuda") {
         ScopedBackendEnv env("vulkan");
         if (gpu::should_use_vulkan(1, 0)) modes.push_back("vulkan");
+        else require(requested != "vulkan", "SLIMCV_PIPELINE_BACKEND=vulkan requires a Vulkan compute device");
     }
     return modes;
 }

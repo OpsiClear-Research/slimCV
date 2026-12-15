@@ -340,10 +340,10 @@ void verify_all_six_ops_for_backend(const char* backend_name, const char* expect
     }
 }
 
-void test_fallbacks_and_validation() {
+void test_fallbacks_and_validation(bool test_vulkan, bool test_cuda) {
     ImageEngine eng;
     // Rank > 2 fallback on Vulkan (3D box_filter -> CPU fallback)
-    if (vulkan_available()) {
+    if (test_vulkan) {
         EnvGuard::set("vulkan");
         const std::size_t dims3[3]{3, 5, 7};
         auto data3 = make_seq<float>(3 * 5 * 7, 505u);
@@ -373,20 +373,20 @@ void test_fallbacks_and_validation() {
         const Transform ops[] = {t};
         EnvGuard::set("cpu");
         const Image ref = eng.run(v, ops);
-        if (vulkan_available()) {
+        if (test_vulkan) {
             EnvGuard::set("vulkan");
             require(!vulkan_supports(v, ops), "Vulkan must decline remap order=3");
             const Image got = eng.run(v, ops);
             require(eng.explain().find("backend=cpu") != std::string::npos, "remap order=3 must fall back to CPU");
             assert_close_f32(got.data(), ref.data(), n, 1e-5f, "remap order=3 fallback mismatch");
         }
-#if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
-        EnvGuard::set("cuda");
-        require(!gpu_supports(v, ops), "CUDA must decline remap order=3");
-        const Image got_cuda = eng.run(v, ops);
-        require(eng.explain().find("backend=cpu") != std::string::npos, "CUDA remap order=3 must fall back to CPU");
-        assert_close_f32(got_cuda.data(), ref.data(), n, 1e-5f, "CUDA remap order=3 fallback mismatch");
-#endif
+        if (test_cuda) {
+            EnvGuard::set("cuda");
+            require(!gpu_supports(v, ops), "CUDA must decline remap order=3");
+            const Image got_cuda = eng.run(v, ops);
+            require(eng.explain().find("backend=cpu") != std::string::npos, "CUDA remap order=3 must fall back to CPU");
+            assert_close_f32(got_cuda.data(), ref.data(), n, 1e-5f, "CUDA remap order=3 fallback mismatch");
+        }
     }
 
     // NaN output declines without corrupting caller buffer, and falls back to CPU in ImageEngine
@@ -401,7 +401,7 @@ void test_fallbacks_and_validation() {
         t.aux_dtype = DType::f32;
         const Transform ops[] = {t};
         std::vector<float> out(16, 99.0f);
-        if (vulkan_available()) {
+        if (test_vulkan) {
             require(!vulkan_run(v, ops, out.data()), "vulkan_run must decline NaN in binary_pointwise min");
             for (float x : out) require(x == 99.0f, "vulkan_run touched output buffer on NaN");
             EnvGuard::set("vulkan");
@@ -409,17 +409,17 @@ void test_fallbacks_and_validation() {
             require(eng.explain().find("cuda fallback") != std::string::npos, "expected NaN fallback in explain()");
             require(std::isnan(static_cast<const float*>(got.data())[4]), "CPU fallback must preserve NaN");
         }
-#if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
-        EnvGuard::set("cuda");
-        if (gpu_available()) {
-            std::fill(out.begin(), out.end(), 99.0f);
-            require(!gpu_run(v, ops, out.data()), "gpu_run must decline NaN in binary_pointwise min");
-            for (float x : out) require(x == 99.0f, "gpu_run touched output buffer on NaN");
-            const Image got = eng.run(v, ops);
-            require(eng.explain().find("cuda fallback") != std::string::npos, "expected CUDA NaN fallback");
-            require(std::isnan(static_cast<const float*>(got.data())[4]), "CUDA CPU fallback must preserve NaN");
+        if (test_cuda) {
+            EnvGuard::set("cuda");
+            if (gpu_available()) {
+                std::fill(out.begin(), out.end(), 99.0f);
+                require(!gpu_run(v, ops, out.data()), "gpu_run must decline NaN in binary_pointwise min");
+                for (float x : out) require(x == 99.0f, "gpu_run touched output buffer on NaN");
+                const Image got = eng.run(v, ops);
+                require(eng.explain().find("cuda fallback") != std::string::npos, "expected CUDA NaN fallback");
+                require(std::isnan(static_cast<const float*>(got.data())[4]), "CUDA CPU fallback must preserve NaN");
+            }
         }
-#endif
     }
 
     // Invalid input exceptions
@@ -483,34 +483,40 @@ int main() {
     std::cout << std::unitbuf;
     EnvGuard guard;
     try {
-        if (vulkan_available()) {
+        const bool test_vulkan = guard.saved != "cuda" && vulkan_available();
+        if (test_vulkan) {
             std::cout << "Testing Vulkan GPU dispatch on: " << vulkan_name() << '\n';
             verify_masks_for_backend("vulkan", "backend=vulkan", guard.saved == "vulkan");
             verify_all_six_ops_for_backend("vulkan", "backend=vulkan");
             std::cout << "  [PASS] Vulkan dispatch and CPU parity\n";
-        } else {
+        } else if (guard.saved != "cuda") {
             require(guard.saved != "vulkan", "SLIMCV_PIPELINE_BACKEND=vulkan requires a Vulkan compute device");
             std::cout << "Vulkan compute device not available; skipping Vulkan dispatch assertions.\n";
         }
 
 #if defined(SLIMCV_PIPELINE_CUDA) && SLIMCV_PIPELINE_CUDA
-        EnvGuard::set("cuda");
-        if (gpu_available()) {
-            std::cout << "Testing CUDA GPU dispatch on: " << gpu_name() << '\n';
-            verify_masks_for_backend("cuda", "backend=cuda", false);
-            verify_all_six_ops_for_backend("cuda", "backend=cuda");
-            test_auto_dispatch_threshold();
-            std::cout << "  [PASS] CUDA dispatch, CPU parity and auto cost threshold\n";
-        } else {
-            require(guard.saved != "cuda", "SLIMCV_PIPELINE_BACKEND=cuda requires a working CUDA device");
-            std::cout << "CUDA device not available; skipping CUDA dispatch assertions.\n";
+        const bool test_cuda = guard.saved != "vulkan";
+        if (test_cuda) {
+            EnvGuard::set("cuda");
+            if (gpu_available()) {
+                std::cout << "Testing CUDA GPU dispatch on: " << gpu_name() << '\n';
+                verify_masks_for_backend("cuda", "backend=cuda", false);
+                verify_all_six_ops_for_backend("cuda", "backend=cuda");
+                test_auto_dispatch_threshold();
+                std::cout << "  [PASS] CUDA dispatch, CPU parity and auto cost threshold\n";
+            } else {
+                require(guard.saved != "cuda", "SLIMCV_PIPELINE_BACKEND=cuda requires a working CUDA device");
+                std::cout << "CUDA device not available; skipping CUDA dispatch assertions.\n";
+            }
         }
 #else
+        constexpr bool test_cuda = false;
         require(guard.saved != "cuda", "SLIMCV_PIPELINE_BACKEND=cuda requires a CUDA build");
-        std::cout << "CUDA disabled at build time; skipping CUDA dispatch assertions.\n";
+        if (guard.saved != "vulkan")
+            std::cout << "CUDA disabled at build time; skipping CUDA dispatch assertions.\n";
 #endif
 
-        test_fallbacks_and_validation();
+        test_fallbacks_and_validation(test_vulkan, test_cuda);
         std::cout << "  [PASS] Fallbacks and invalid-input validation\n";
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
