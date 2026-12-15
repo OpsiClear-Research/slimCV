@@ -63,6 +63,8 @@ def test_threshold_mean_dtype(reference, dtype):
     pytest.param(np.array(5.5, dtype=np.float32), id="zero-dimensional"),
     pytest.param(np.array([[1 + 2j, 2 - 4j]], dtype=np.complex64), id="complex"),
     pytest.param(np.ma.array([[1, 10]], mask=[[False, True]]), id="masked"),
+    pytest.param(np.ma.array([[1, 10]], mask=[[False, True]], dtype=np.int32), id="masked-int32"),
+    pytest.param(np.ma.array([[1, 10]], mask=[[False, True]], dtype=np.float32), id="masked-float32"),
 ])
 def test_threshold_mean_values_and_warnings(reference, image):
     expected, expected_warnings = observe_mean(reference, image)

@@ -2001,7 +2001,9 @@ void bind_api_filters(nb::module_& m) {
             auto a = b::as_array(image);
             b::check_array_storage_with_buffers(a);
             const auto count = std::size_t(a.size());
-            if (count > 0 && b::is_aligned_c(a) && b::is_native_byteorder(a.dtype()) && !b::has_metadata(a.dtype())) {
+            // Raw storage omits subclass semantics such as MaskedArray's mask.
+            if (b::is_exact_ndarray(image) && count > 0 && b::is_aligned_c(a) &&
+                b::is_native_byteorder(a.dtype()) && !b::has_metadata(a.dtype())) {
                 const int tnum = a.dtype().num();
                 const auto float_mean = [&]<class T>() -> object {
                     const auto* data = static_cast<const T*>(a.data());
